@@ -118,13 +118,18 @@ function AdminClientBalanceView() {
   }), []);
   /**
    * 网址变了（带参数时点左边菜单「客户余额」、浏览器前进 / 后退）：同一页只换参数 Next 不重建页面、state 都留着（Next 16.3 实测）。
-   * 这里只把「看哪些客户」这一块当重新打开：勾跟网址、搜索词清空、重拉列表；选中的客户（下面的流水）也清掉 —— 弹窗开着时不清，
-   * 弹窗里正在办的就是它（复审第 1 轮 Codex 必须修 2）。
+   * 这里只把「看哪些客户」这一块当重新打开：勾跟网址、搜索词清空、重拉列表；选中的客户（下面的流水）也清掉 —— 弹窗开着时先不清
+   * （弹窗里正在办的就是它，复审第 1 轮 Codex 必须修 2），等弹窗关了再说：没交就关（取消）才清；交过的（办成 / 没办成 /
+   * 不知道办成没有）留着 —— 正要看它的流水，「不知道办成没有」的提示就写着「关掉这个框就能看到流水」（复审第 3 轮 Codex 必须修）。
    * 弹窗、提交中、提交编号、办完的提示一律不跟着网址变（复审第 2 轮 Codex / dsh 必须修：第 1 轮改成按网址整页重建，
    * 加 / 减金额提交到一半按后退，「提交中」和提交编号都没了，再交一次就是第二笔；刚办完点菜单，办完的提示也没了）。
    */
   const dialogOpenRef = useRef(false);
   dialogOpenRef.current = dialog !== null;
+  /** 这个弹窗交过没有（点过「确认…」）：打开弹窗时归零 */
+  const dialogSubmittedRef = useRef(false);
+  /** 弹窗开着时网址变过：弹窗关了再看要不要清选中的客户 */
+  const clearSelectionOnCloseRef = useRef(false);
   const [listEpoch, setListEpoch] = useState(0);
   const urlSeenRef = useRef(urlOnlyNonZero);
   useEffect(() => {
@@ -132,9 +137,15 @@ function AdminClientBalanceView() {
     urlSeenRef.current = urlOnlyNonZero;
     setOnlyNonZero(urlOnlyNonZero);
     setKeyword("");
-    if (!dialogOpenRef.current) { setSelected(null); setSelectedBalance(null); }
+    if (dialogOpenRef.current) clearSelectionOnCloseRef.current = true;
+    else { setSelected(null); setSelectedBalance(null); }
     setListEpoch((n) => n + 1);
   }, [urlOnlyNonZero]);
+  useEffect(() => {
+    if (dialog !== null || !clearSelectionOnCloseRef.current) return;
+    clearSelectionOnCloseRef.current = false;
+    if (!dialogSubmittedRef.current) { setSelected(null); setSelectedBalance(null); }
+  }, [dialog]);
   // 第一次打开、勾上 / 取消「只看有余额的」、网址变了都重拉（唛头用输入框里现在的字；网址变了那次已经清空）
   useEffect(() => { void loader.search(keywordRef.current, onlyNonZero); }, [loader, onlyNonZero, listEpoch]);
   useLiveRefresh({ topics: ["wallet", "consolidation", "whr"], refresh: () => loader.refreshSilently() });
@@ -147,11 +158,13 @@ function AdminClientBalanceView() {
     setText("");
     setProof("");
     setDialogError("");
+    dialogSubmittedRef.current = false;
     setDialog({ kind, step: "fill", submitKey: newSubmitKey() });
   };
   const openReverse = (row: StaffWalletLedgerItem) => {
     setText("");
     setDialogError("");
+    dialogSubmittedRef.current = false;
     setDialog({ kind: "reverse", row, submitKey: newSubmitKey() });
   };
   const closeDialog = () => { if (!submitting) setDialog(null); };
@@ -196,6 +209,7 @@ function AdminClientBalanceView() {
   const submit = async () => {
     if (!dialog || !selected || submittingRef.current) return;
     submittingRef.current = true;
+    dialogSubmittedRef.current = true;
     setSubmitting(true);
     setDialogError("");
     // 这一次填的内容 → 用哪个提交编号（之前「不知道办成没有」的同样内容用回原来那个）

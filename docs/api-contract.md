@@ -1150,7 +1150,8 @@
   回 `clients`、`total`（这次列出来的条数）、`matched`（按搜索词搜到的客户数，不受开关影响）、`positiveCount` / `negativeCount`（搜到的里面余额大于 0 / 小于 0 的个数）。
 - `GET /staff/wallet/ledger?clientId=&page=&pageSize=`（员工、管理员）：这个客户的流水，新的在前、真分页（默认 50、最多 500），带 `balance`。每行 `{id,type,typeLabel,amount,balanceAfter,source,refNo,remark,operatorName?,createdAt,adjustment}`；`adjustment` = `{id,kind,canReverse,hasProof,reversed:{at,reason,byName?}|null}`（只有管理员调整的那几行有）。`operatorName` 和 `reversed.byName` 只给管理员（员工拿不到这两个字段）。
 
-- `GET /staff/wallet/balances`（员工页「客户余额」，只列有钱包的客户）：同样负数最前 → 多的在上 → 0 的；一样多按唛头（第 5 轮）。
+- `GET /staff/wallet/balances`（员工页「客户余额」，只列有钱包的客户）：同样负数最前 → 多的在上 → 0 的；一样多按唛头（第 5 轮）。2026-12-01 起只列**这家公司、角色是客户**的账号的钱包（封禁的照列；不是客户的账号、钱包记到别家公司的不列）。
+- 口径（2026-12-01，财务页「客户余额」卡片点进去看名单）：财务页 `GET /admin/finance/summary` 的 `balanceAmount`（人民币余额加起来，负数抵减）/ `balanceClientCount`（其中大于 0 的个数）、`GET /staff/wallet/clients`、`GET /staff/wallet/balances` 三处都只算**这家公司、角色是客户**的账号、人民币（`CONSOLIDATION_CURRENCY`）。卡片链到 `/admin/client-balance?onlyNonZero=1`：页面一进来就勾上「只看有余额的」；从左边菜单进来不带参数、不勾。连库测试 `test:wallet-adjust-db` 的 S2 钉住三处对得上。
 
 推送：三个写接口路径带 `/wallet/`，自动推「wallet」；请求里的 `clientId` 让它只推给这一个客户（员工、管理员照旧收全公司）。
 客户余额页（`/client/wallet/ledger`）：`typeLabel` 管理员充值 / 冲掉充值 / 管理员减金额，`source`「后台调整」；认不出的类型 / 来源一律写「其他」（原来会把英文代码原样给客户）。

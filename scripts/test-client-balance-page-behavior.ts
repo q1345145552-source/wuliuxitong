@@ -5,12 +5,19 @@
  * 页面、client-list-loader、request-gate、submit-keys、流水面板模块（只用到它的金额格式）都是真代码；
  * 只换掉网址（next/navigation）、接口（services/business-api，改成手动放行的假请求）、实时刷新、窄屏测量。
  *
+ * 从整页默认导出开始画（复审第 3 轮 dsh / Codex 建议）：根 → Suspense → 里面的组件，沿着「只有一个孩子」的那条链往下画；
+ * 链上的组件按「身份」（Suspense 的 key、类型、自己的 key）认，身份变了就像真 React 一样卸载重建（hooks 全扔掉）——
+ * 谁再把「按网址整页重建」加回去（不管加在哪一层），P3 / P4 / P6 / P7 都会红。
+ *
  * 钉住的（每条把修复改回去就红）：
  *   P1 网址带 ?onlyNonZero=1（财务页卡片点进来）→ 一进来就勾上、按「只看有余额的」拉；不带（左边菜单）→ 不勾，照 11-27 的默认
  *   P2 网址变了（同一页只换参数 Next 不重建）：勾跟网址、搜索词清空、选中的客户清掉、按新条件重拉（复审第 1 轮 Codex 必须修 2）
- *   P3 加金额提交到一半网址变了：弹窗、「提交中」、选中的客户都还在；回话来了照常提示、关弹窗；再换网址提示还在
+ *   P3 加金额提交到一半网址变了：弹窗、「提交中」、选中的客户都还在；回话来了照常提示、关弹窗、流水重拉；再换网址提示还在
  *      （复审第 2 轮 Codex / dsh 必须修：第 1 轮改成按网址整页重建，这些全没了，再交一次就是第二笔）
  *   P4 「不知道办成没有」以后网址变了、原样再交：用的还是原来那个提交编号（后端认得出是同一笔，不会加两遍）
+ *   P5 弹窗开着时网址变了、然后没交就取消：选中的客户跟着清掉，不用再换一次网址（复审第 3 轮 Codex 必须修）；
+ *      交过的（办成 / 不知道办成没有）关了弹窗还留着，正要看它的流水
+ *   P6 / P7 减金额、冲掉提交到一半网址变了：跟加金额一样，弹窗和「提交中」都在、只发一次、回话来了照常提示
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -32,13 +39,14 @@ function depsChanged(a: unknown[] | undefined, b: unknown[] | undefined): boolea
 }
 function effectHook(fn: any, deps: unknown[] | undefined, queue: Array<() => void>) {
   const i = idx++;
-  const h = hooks[i];
+  const store = hooks; // 记住是哪一层组件的 hooks（链上不止一个组件）
+  const h = store[i];
   if (!h || depsChanged(h.deps, deps)) {
     const prevCleanup = h?.cleanup;
-    hooks[i] = { deps, cleanup: undefined };
+    store[i] = { deps, cleanup: undefined };
     queue.push(() => {
       if (typeof prevCleanup === "function") prevCleanup();
-      hooks[i].cleanup = fn();
+      store[i].cleanup = fn();
     });
   }
 }
@@ -77,10 +85,32 @@ const jsxRuntime = {
   jsxs: (type: any, props: any, key?: any) => ({ type, props, key }),
   Fragment: "Fragment",
 };
+type Level = { identity: string; hooks: any[] };
+let levels: Level[] = [];
+function unmountFrom(depth: number) {
+  for (let d = levels.length - 1; d >= depth; d--) for (const h of levels[d].hooks) if (h && typeof h.cleanup === "function") h.cleanup();
+  levels = levels.slice(0, depth);
+}
 function renderOnce() {
-  idx = 0;
   dirty = false;
-  tree = Comp!(compProps);
+  let node: any = Comp!(compProps);
+  let depth = 0;
+  let prefix = "";
+  // 沿着「只有一个孩子」的那条链往下画：Suspense 透明，函数组件按身份认，身份变了就卸载重建（跟真 React 的 key 一样）
+  for (;;) {
+    if (node && node.type === "Suspense") { prefix += `Suspense(${node.key ?? ""})>`; node = node.props.children; continue; }
+    if (!node || typeof node.type !== "function") break;
+    const identity = `${prefix}${node.type.name}#${node.key ?? ""}`;
+    if (levels[depth] && levels[depth].identity !== identity) unmountFrom(depth);
+    if (!levels[depth]) levels[depth] = { identity, hooks: [] };
+    hooks = levels[depth].hooks;
+    idx = 0;
+    node = node.type(node.props ?? {});
+    depth++;
+    prefix = "";
+  }
+  if (levels.length > depth) unmountFrom(depth);
+  tree = node;
   const lay = pendingLayout; pendingLayout = [];
   lay.forEach((f) => f());
   const eff = pendingEffects; pendingEffects = [];
@@ -90,15 +120,15 @@ function flush() {
   let n = 0;
   while (dirty) { renderOnce(); if (++n > 50) throw new Error("render loop"); }
 }
-/** 外部条件变了（网址）要求重画一次 —— 同一页只换参数时 Next 也是这样：页面不重建、重画 */
+/** 外部条件变了（网址）要求重画一次 —— 同一页只换参数时 Next 也是这样：从根重画，组件身份没变就不重建 */
 function rerender() { dirty = true; flush(); }
 function mount(c: (p: any) => any, p: any) {
-  hooks = []; pendingLayout = []; pendingEffects = []; Comp = c; compProps = p;
+  levels = []; hooks = []; pendingLayout = []; pendingEffects = []; Comp = c; compProps = p;
   renderOnce();
   flush();
 }
 function unmount() {
-  for (const h of hooks) if (h && typeof h.cleanup === "function") h.cleanup();
+  unmountFrom(0);
   hooks = [];
 }
 function findAll(pred: (n: any) => boolean, root?: any): any[] {
@@ -173,9 +203,8 @@ function loadModule(abs: string): any {
 const pageMod = loadModule(path.join(SRC, "app/admin/client-balance/page.tsx"));
 const { SubmitOutcomeUnknownError } = loadModule(path.join(SRC, "modules/wallet/submit-keys.ts"));
 const LedgerPanel = loadModule(path.join(SRC, "modules/wallet/ClientLedgerPanel.tsx")).default;
-// 页面默认导出外面包了一层 Suspense（Next 16 用 useSearchParams 的规矩）：取出里面那个组件直接跑
-const outer = pageMod.default();
-const View = outer.props.children.type;
+// 从整页默认导出开始画（外面那层 Suspense 是 Next 16 用 useSearchParams 的规矩）
+const Page = pageMod.default;
 
 // ---------- 小工具 ----------
 const CLIENTS = [
@@ -202,6 +231,7 @@ const button = (text: string) => {
 const rowButton = (clientId: string) => findAll((n) => n.type === "button", findAll((n) => n.type === "tr" && n.key === clientId)[0])[0];
 const dialogs = () => findAll((n) => n.props?.role === "dialog");
 const panelFor = () => findAll((n) => n.type === LedgerPanel).map((n) => n.props.clientId);
+const panelReloadKey = () => findAll((n) => n.type === LedgerPanel)[0]?.props.reloadKey;
 const toastText = () => findAll((n) => n.props?.role === "status").map(textOf).join(" | ");
 /** 选中客户 → 打开「给客户加金额」→ 填金额 → 下一步：核对 → 确认加金额（停在等回话） */
 async function startTopup(clientId: string, amount: string) {
@@ -224,25 +254,25 @@ async function check(name: string, fn: () => Promise<void>): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  assert.equal(typeof View, "function", "页面结构变了：Suspense 里面不是一个组件");
+  assert.equal(typeof Page, "function", "页面没有默认导出");
 
   await check("P1 网址带 ?onlyNonZero=1（财务页卡片点进来）一进来就勾上、按「只看有余额的」拉；不带（左边菜单）不勾", async () => {
     search = "?onlyNonZero=1";
-    mount(View, {});
+    mount(Page, {});
     assert.deepEqual(open("list").map((c) => c.args), [["", true]], "一进来就按「只看有余额的」拉");
     assert.equal(checkbox().props.checked, true);
     await answerLists();
     assert.deepEqual(findAll((n) => n.type === "tr" && n.key).map((n) => n.key), ["ZZB", "ZZA"]);
     unmount(); calls.length = 0;
     search = "";
-    mount(View, {});
+    mount(Page, {});
     assert.deepEqual(open("list").map((c) => c.args), [["", false]], "从菜单进来不勾");
     assert.equal(checkbox().props.checked, false);
   });
 
   await check("P2 网址变了（点菜单 / 后退，同一页不重建）：勾跟网址、搜索词清空、选中的客户清掉、按新条件重拉", async () => {
     search = "?onlyNonZero=1";
-    mount(View, {});
+    mount(Page, {});
     await answerLists();
     searchBox().props.onChange({ target: { value: "ZZ" } });
     flush();
@@ -279,7 +309,7 @@ async function main(): Promise<void> {
 
   await check("P3 加金额提交到一半网址变了：弹窗、「提交中」、选中的客户都还在；回话来了照常提示、关弹窗；再换网址提示还在", async () => {
     search = "";
-    mount(View, {});
+    mount(Page, {});
     await answerLists();
     await startTopup("ZZA", "100");
     assert.equal(open("topup").length, 1, "加金额的请求发出去了、还没回话");
@@ -291,12 +321,14 @@ async function main(): Promise<void> {
     assert.ok(findAll((n) => n.type === "button" && textOf(n) === "提交中…").length === 1, "「提交中…」还在，挡着再点");
     assert.deepEqual(panelFor(), ["ZZA"], "弹窗开着时选中的客户不清（正在办的就是它）");
     assert.equal(checkbox().props.checked, true, "列表那一块照样跟着网址");
+    const keyBefore = panelReloadKey();
     const t = open("topup")[0];
     t.done = true;
     t.resolve({ adjustment: { id: "adj1", kind: "topup", clientId: "ZZA", amount: 100, remark: "", hasProof: false, createdAt: "2026-12-01T01:00:00.000Z" }, balanceAfter: 600, duplicate: false });
     await settle();
     assert.equal(dialogs().length, 0, "办完关弹窗");
     assert.match(toastText(), /已给 ZZA 加 ¥100\.00，现在余额 ¥600\.00/, "办完的提示看得到");
+    assert.equal(panelReloadKey(), keyBefore + 1, "办完下面的流水重拉一次（看得到刚加的那一笔）");
     assert.ok(open("list").length >= 1, "办完重拉列表");
     await answerLists();
     search = ""; // 刚办完就点了左边菜单「客户余额」
@@ -304,11 +336,12 @@ async function main(): Promise<void> {
     assert.match(toastText(), /已给 ZZA 加 ¥100\.00/, "换了网址，办完的提示还在（原来整页重建就没了，容易以为没办成再交一次）");
     assert.deepEqual(panelFor(), [], "弹窗关了，换网址就清掉选中的客户");
     assert.equal(open("topup").length, 0, "只发了一次加金额");
+    assert.equal(calls.filter((c) => c.fn === "topup").length, 1, "只发了一次加金额");
   });
 
   await check("P4 「不知道办成没有」以后网址变了、原样再交：还是原来那个提交编号（后端认得出是同一笔，不会加两遍）", async () => {
     search = "";
-    mount(View, {});
+    mount(Page, {});
     await answerLists();
     await startTopup("ZZA", "50");
     const first = open("topup")[0];
@@ -326,6 +359,101 @@ async function main(): Promise<void> {
     assert.equal(again.length, 1, "原样再点了一次");
     assert.equal(again[0].args[0].submitKey, firstKey, "还是原来那个提交编号（换成新编号就是第二笔）");
     assert.equal(again[0].args[0].amount, "50");
+  });
+
+  await check("P5 弹窗开着时网址变了、没交就取消：选中的客户跟着清掉（不用再换一次网址）；交过的关了弹窗还留着", async () => {
+    search = "";
+    mount(Page, {});
+    await answerLists();
+    rowButton("ZZC").props.onClick(); // 余额 0 的客户
+    flush();
+    button("给客户加金额").props.onClick();
+    flush();
+    search = "?onlyNonZero=1"; // 弹窗开着时浏览器前进到卡片那一页
+    rerender();
+    await answerLists();
+    assert.equal(dialogs().length, 1, "弹窗还在");
+    assert.deepEqual(panelFor(), ["ZZC"], "弹窗开着时先不清");
+    assert.ok(!findAll((n) => n.type === "tr" && n.key).some((n) => n.key === "ZZC"), "列表里已经没有 ZZC（只看有余额的）");
+    button("取消").props.onClick();
+    flush();
+    assert.equal(dialogs().length, 0);
+    assert.deepEqual(panelFor(), [], "没交就取消：选中的客户跟着清掉，下面不再挂着一个名单里没有的客户");
+    // 交过的：不知道办成没有 → 关掉弹窗还留着（提示写着「关掉这个框就能看到流水」）
+    rowButton("ZZA").props.onClick();
+    flush();
+    await startTopup("ZZA", "20");
+    search = "";
+    rerender();
+    const t = open("topup")[0];
+    t.done = true;
+    t.reject(new SubmitOutcomeUnknownError("20 秒没回话"));
+    await settle();
+    assert.match(textOf(dialogs()[0]), /关掉这个框就能看到流水/);
+    button("返回修改").props.onClick();
+    flush();
+    button("取消").props.onClick();
+    flush();
+    assert.equal(dialogs().length, 0);
+    assert.deepEqual(panelFor(), ["ZZA"], "交过的（不知道办成没有）关了弹窗还留着，好看它的流水");
+  });
+
+  await check("P6 减金额提交到一半网址变了：弹窗和「提交中」都在、只发一次；回话来了照常提示；交过的关了还留着", async () => {
+    search = "?onlyNonZero=1";
+    mount(Page, {});
+    await answerLists();
+    rowButton("ZZA").props.onClick();
+    flush();
+    button("减金额").props.onClick();
+    flush();
+    findAll((n) => n.type === "input" && n.props.inputMode === "decimal")[0].props.onChange({ target: { value: "30" } });
+    findAll((n) => n.type === "textarea")[0].props.onChange({ target: { value: "退给客户" } });
+    flush();
+    button("下一步：核对").props.onClick();
+    flush();
+    await button("确认减金额").props.onClick();
+    flush();
+    assert.equal(open("deduct").length, 1);
+    search = "";
+    rerender();
+    assert.equal(dialogs().length, 1, "弹窗还在");
+    assert.ok(findAll((n) => n.type === "button" && textOf(n) === "提交中…").length === 1, "「提交中…」还在");
+    const d = open("deduct")[0];
+    d.done = true;
+    d.resolve({ adjustment: { id: "adj2", kind: "deduct", clientId: "ZZA", amount: 30, remark: "退给客户", hasProof: false, createdAt: "2026-12-01T01:00:00.000Z" }, balanceAfter: 470, duplicate: false });
+    await settle();
+    assert.equal(dialogs().length, 0);
+    assert.match(toastText(), /已从 ZZA 的余额减 ¥30\.00，现在余额 ¥470\.00/);
+    assert.deepEqual(panelFor(), ["ZZA"], "交过的（办成了）关了弹窗还留着");
+    assert.equal(calls.filter((c) => c.fn === "deduct").length, 1, "只发了一次减金额");
+  });
+
+  await check("P7 冲掉提交到一半网址变了：弹窗和「提交中」都在、只发一次；回话来了照常提示", async () => {
+    search = "";
+    mount(Page, {});
+    await answerLists();
+    rowButton("ZZA").props.onClick();
+    flush();
+    const row = { id: "L1", type: "admin_topup", typeLabel: "管理员充值", amount: 100, balanceAfter: 600, source: "后台调整", refNo: "", remark: "", createdAt: "2026-12-01T01:00:00.000Z", adjustment: { id: "adj9", kind: "topup", canReverse: true, hasProof: false, reversed: null } };
+    findAll((n) => n.type === LedgerPanel)[0].props.onReverse(row);
+    flush();
+    findAll((n) => n.type === "textarea")[0].props.onChange({ target: { value: "加错了" } });
+    flush();
+    await button("确认冲掉").props.onClick();
+    flush();
+    assert.equal(open("reverse").length, 1);
+    assert.equal(open("reverse")[0].args[0].adjustmentId, "adj9");
+    search = "?onlyNonZero=1";
+    rerender();
+    assert.equal(dialogs().length, 1, "弹窗还在");
+    assert.ok(findAll((n) => n.type === "button" && textOf(n) === "提交中…").length === 1, "「提交中…」还在");
+    const r = open("reverse")[0];
+    r.done = true;
+    r.resolve({ adjustmentId: "adj9", clientId: "ZZA", amount: 100, reason: "加错了", reversedAt: "2026-12-01T02:00:00.000Z", balanceAfter: 400, duplicate: false });
+    await settle();
+    assert.equal(dialogs().length, 0);
+    assert.match(toastText(), /已冲掉那一笔 ¥100\.00，现在余额 ¥400\.00/);
+    assert.equal(calls.filter((c) => c.fn === "reverse").length, 1, "只发了一次冲掉");
   });
 
   console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
