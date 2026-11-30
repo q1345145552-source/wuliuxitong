@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchFinanceSummary, type FinanceSummary } from "../../../services/business-api";
 import { useLiveRefresh } from "../../../modules/realtime/useRealtime";
@@ -78,15 +79,24 @@ export default function AdminFinancePage() {
             { label: "待收款", value: money(data.receivableAmount), sub: `${data.receivableCount} 张 · 货已到仓待付款` },
             { label: "已收款", value: money(data.receivedAmount), sub: `${data.receivedCount} 张` },
             // 2026-11-27 余额不只付集货了（运费账单也从这里扣），「充值未用」会误导；合计是所有客户余额加起来（负数的已经抵掉）
-            { label: "客户余额", value: money(data.balanceAmount), sub: `${data.balanceClientCount} 个客户账上还有钱（负数余额已抵减）` },
+            // 2026-12-01 老板「我要求点进去能看到」是哪几个客户：整张卡片点了打开「客户余额」页，带 onlyNonZero=1 一进去就只列余额不是 0 的
+            // （含负数 —— 跟这里的合计是同一批人）。从左边菜单进那一页照旧不勾（2026-11-27 老板定的默认）
+            { label: "客户余额", value: money(data.balanceAmount), sub: `${data.balanceClientCount} 个客户账上还有钱（负数余额已抵减）`, href: "/admin/client-balance?onlyNonZero=1", hint: "查看是哪几个客户 →" },
             { label: "未到收款环节", value: money(data.notYetAmount), sub: `${data.notYetCount} 张 · 还没到该收钱的环节` },
-          ].map((kpi) => (
-            <div key={kpi.label} style={{ border: "1px solid var(--hairline)", borderRadius: "var(--radius-md)", padding: 16, background: "var(--canvas)" }}>
-              <div style={{ fontSize: 12, color: "var(--ink-mute)", fontWeight: 500 }}>{kpi.label}</div>
-              <div style={{ fontSize: 22, fontWeight: 700, color: "var(--ink-legacy)", marginTop: 4 }}>{kpi.value}</div>
-              <div style={{ fontSize: 11, color: "var(--ink-mute)", marginTop: 4 }}>{kpi.sub}</div>
-            </div>
-          ))}
+          ].map((kpi) => {
+            const box = { border: "1px solid var(--hairline)", borderRadius: "var(--radius-md)", padding: 16, background: "var(--canvas)" } as const;
+            const body = (
+              <>
+                <div style={{ fontSize: 12, color: "var(--ink-mute)", fontWeight: 500 }}>{kpi.label}</div>
+                <div style={{ fontSize: 22, fontWeight: 700, color: "var(--ink-legacy)", marginTop: 4 }}>{kpi.value}</div>
+                <div style={{ fontSize: 11, color: "var(--ink-mute)", marginTop: 4 }}>{kpi.sub}</div>
+                {kpi.hint ? <div style={{ fontSize: 12, color: "var(--c-blue)", marginTop: 6 }}>{kpi.hint}</div> : null}
+              </>
+            );
+            return kpi.href
+              ? <Link key={kpi.label} href={kpi.href} style={{ ...box, display: "block", color: "inherit", textDecoration: "none" }}>{body}</Link>
+              : <div key={kpi.label} style={box}>{body}</div>;
+          })}
         </div>
       )}
 

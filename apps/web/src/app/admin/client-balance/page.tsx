@@ -9,9 +9,11 @@
  *   · 每一笔「管理员充值」后面有「冲掉」：整笔冲，必须写原因，不够冲也照冲成负数
  *   · 防连点：弹窗打开时生成一次性提交编号，后端按它去重（同一个编号再来回第一次的结果）；提交中按钮禁用
  *   · 金额格子默认空着，不预先填数
+ *   · 网址带 ?onlyNonZero=1（财务页「客户余额」那张卡片点进来，2026-12-01）一进来就勾上「只看有余额的」；从左边菜单进来不带，照旧不勾
  * 客户只显示唛头，不带名字（2026-09-19「显示唛头就行了」）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   adminWalletDeduct,
   adminWalletReverse,
@@ -51,7 +53,19 @@ type Dialog =
   | { kind: "topup" | "deduct"; step: "fill" | "confirm"; submitKey: string }
   | { kind: "reverse"; row: StaffWalletLedgerItem; submitKey: string };
 
+/**
+ * 网址上的 ?onlyNonZero=1 用 useSearchParams 读（2026-12-01）。Next 16 规定用它的组件要包一层 Suspense（不包 next build 会报错），
+ * 写法照 staff/chat。
+ */
 export default function AdminClientBalancePage() {
+  return (
+    <Suspense fallback={<p style={{ color: "var(--t-muted)", fontSize: 13 }}>加载中…</p>}>
+      <AdminClientBalanceView />
+    </Suspense>
+  );
+}
+
+function AdminClientBalanceView() {
   const [keyword, setKeyword] = useState("");
   const [clients, setClients] = useState<StaffWalletClientItem[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -75,8 +89,15 @@ export default function AdminClientBalancePage() {
    */
   const uncertain = useMemo(() => createUncertainStore(browserStorage()), []);
 
-  /** 「只看有余额的」（余额不是 0 的，含负数）。默认不勾（2026-11-27 老板） */
-  const [onlyNonZero, setOnlyNonZero] = useState(false);
+  /**
+   * 「只看有余额的」（余额不是 0 的，含负数）。从左边菜单进来默认不勾（2026-11-27 老板）；
+   * 财务页「客户余额」卡片点进来网址带 ?onlyNonZero=1，一进来就勾上（2026-12-01 老板「我要求点进去能看到」是哪几个客户）。
+   * 跟着网址走：同一页只换网址参数时页面不重建、state 留着（2026-12-01 在 Next 16.3 实测：带参数时点左边菜单「客户余额」、
+   * 再按浏览器后退，都是同一个页面），所以网址变了这里跟着把勾去掉 / 勾上。手动点勾不改网址。
+   */
+  const urlOnlyNonZero = useSearchParams().get("onlyNonZero") === "1";
+  const [onlyNonZero, setOnlyNonZero] = useState(urlOnlyNonZero);
+  useEffect(() => { setOnlyNonZero(urlOnlyNonZero); }, [urlOnlyNonZero]);
   /** 按唛头搜出来一共几个、其中余额大于 0 / 小于 0 的各几个（不受「只看有余额的」影响） */
   const [counts, setCounts] = useState<{ matched: number; positive: number; negative: number } | null>(null);
 

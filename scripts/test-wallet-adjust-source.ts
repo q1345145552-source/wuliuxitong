@@ -326,7 +326,8 @@ async function main(): Promise<void> {
     const r = code("apps/api/src/modules/wallet/admin-adjust-routes.ts");
     assert.match(r, /const shown = sortByBalanceForList\(onlyNonZero \? rows\.filter\(\(r\) => !r\.balance\.isZero\(\)\) : rows, \(r\) => r\.balance\);/);
     assert.match(code("apps/api/src/modules/admin/routes.ts"), /const entries = sortByBalanceForList\(\[\.\.\.map\.entries\(\)\], \(\[, b\]\) => new Prisma\.Decimal\(b\.cny\)\);/, "员工那份也排");
-    assert.match(page, /const \[onlyNonZero, setOnlyNonZero\] = useState\(false\);/, "默认不勾");
+    // 默认不勾 = 网址不带 onlyNonZero=1 就不勾（左边菜单的地址不带参数，W4 核了）；财务页卡片点进来带参数才勾（W11）
+    assert.match(page, /const urlOnlyNonZero = useSearchParams\(\)\.get\("onlyNonZero"\) === "1";\s*const \[onlyNonZero, setOnlyNonZero\] = useState\(urlOnlyNonZero\);\s*useEffect\(\(\) => \{ setOnlyNonZero\(urlOnlyNonZero\); \}, \[urlOnlyNonZero\]\);/, "默认不勾：网址带 onlyNonZero=1 才勾，网址变了跟着变");
     assert.match(page, /<input type="checkbox" checked=\{onlyNonZero\} onChange=\{\(e\) => setOnlyNonZero\(e\.target\.checked\)\} \/>\s*只看有余额的（含负数）/);
     assert.match(page, /fetchStaffWalletClients\(keywordRef\.current, onlyNonZeroRef\.current\)/);
     assert.match(page, /useEffect\(\(\) => \{ void loadClients\(\); \}, \[loadClients, onlyNonZero\]\);/);
@@ -337,6 +338,26 @@ async function main(): Promise<void> {
     assert.match(api, /if \(onlyNonZero\) q\.set\("onlyNonZero", "1"\);/);
     assert.match(api, /export async function fetchStaffWalletClients\(keyword\?: string, onlyNonZero = false\)/);
     for (const k of ["matched", "positiveCount", "negativeCount"]) assert.match(r, new RegExp(`\\b${k}[,:]`), `后端给了 ${k}`);
+  });
+
+  await check("W11 财务页「客户余额」卡片点了打开客户余额页、一进去只列有余额的（2026-12-01 老板「我要求点进去能看到」）；只有这一张能点；客户余额页读网址参数那层包了 Suspense", () => {
+    const fin = code("apps/web/src/app/admin/finance/page.tsx");
+    assert.match(fin, /import Link from "next\/link";/);
+    assert.match(fin, /\{ label: "客户余额", value: money\(data\.balanceAmount\), sub: `\$\{data\.balanceClientCount\} 个客户账上还有钱（负数余额已抵减）`, href: "\/admin\/client-balance\?onlyNonZero=1", hint: "查看是哪几个客户 →" \}/);
+    assert.equal((fin.match(/\bhref: "/g) ?? []).length, 1, "只有客户余额那一张卡片能点");
+    assert.match(fin, /\{kpi\.hint \? <div style=\{\{ fontSize: 12, color: "var\(--c-blue\)", marginTop: 6 \}\}>\{kpi\.hint\}<\/div> : null\}/, "卡片上写着能点开看");
+    assert.match(fin, /return kpi\.href\s*\? <Link key=\{kpi\.label\} href=\{kpi\.href\} style=\{\{ \.\.\.box, display: "block", color: "inherit", textDecoration: "none" \}\}>\{body\}<\/Link>\s*: <div key=\{kpi\.label\} style=\{box\}>\{body\}<\/div>;/);
+    // 卡片带的参数就是客户余额页认的那个（参数名 / 值写错了不会报错，只会点进去还是满屏 0 —— 教训 16）
+    const href = /href: "(\/admin\/client-balance\?[^"]+)"/.exec(fin)?.[1] ?? "";
+    const u = new URL(href, "http://x");
+    assert.equal(u.pathname, "/admin/client-balance");
+    assert.equal(u.searchParams.get("onlyNonZero"), "1");
+    assert.match(page, /useSearchParams\(\)\.get\("onlyNonZero"\) === "1"/);
+    // 用 useSearchParams 的组件包在 Suspense 里（不包 next build 报错，照 staff/chat）
+    assert.match(page, /import \{ useSearchParams \} from "next\/navigation";/);
+    assert.match(page, /export default function AdminClientBalancePage\(\) \{\s*return \(\s*<Suspense fallback=\{<p style=\{\{ color: "var\(--t-muted\)", fontSize: 13 \}\}>加载中…<\/p>\}>\s*<AdminClientBalanceView \/>\s*<\/Suspense>\s*\);\s*\}/);
+    assert.equal((page.match(/useSearchParams\(\)/g) ?? []).length, 1, "只在 AdminClientBalanceView 里读一次");
+    assert.ok(page.indexOf("useSearchParams()") > page.indexOf("function AdminClientBalanceView() {"), "读参数在 Suspense 里面那个组件里");
   });
 
   await check("W5 「集货余额」给人看的字一个不剩（注释、标识符、老测试的历史数据不算）；菜单 / 标题改名；代理入口改名但照旧关着", () => {
