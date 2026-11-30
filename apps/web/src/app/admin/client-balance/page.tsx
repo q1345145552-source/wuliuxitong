@@ -208,7 +208,7 @@ function AdminClientBalanceView() {
   const submittingRef = useRef(false);
   const submit = async () => {
     if (!dialog || !selected || submittingRef.current) return;
-    // 冲掉没有「核对」那一步，原因在这里先查：没写原因就不算交过，也不闪「提交中…」
+    // 冲掉没有「核对」那一步，原因在这里先查：没写原因就不算交过、一个请求都不发
     // （复审第 4 轮 Codex / dsh 必须修：原来先记了「交过」再查原因，空原因点一下再取消，选中的客户就不清了）
     if (dialog.kind === "reverse" && !text.trim()) { setDialogError("请写冲掉的原因"); return; }
     submittingRef.current = true;

@@ -19,7 +19,7 @@
  *   P5 弹窗开着时网址变了、然后没交就取消：选中的客户跟着清掉，不用再换一次网址（复审第 3 轮 Codex 必须修）；
  *      交过的（办成 / 不知道办成没有）关了弹窗还留着，正要看它的流水
  *   P6 / P7 减金额、冲掉提交到一半网址变了：跟加金额一样，弹窗和「提交中」都在、只发一次、回话来了照常提示
- *   P8 冲掉弹窗没写原因就点「确认冲掉」：一个请求都没发、不闪「提交中…」、不算交过 —— 换过网址再取消照样清（复审第 4 轮必须修）
+ *   P8 冲掉弹窗没写原因就点「确认冲掉」：一个请求都没发、不算交过 —— 换过网址再取消照样清（复审第 4 轮必须修）
  *   P9 弹窗开着时网址变两次再取消：清；清完再开一个弹窗、网址不变就取消：不清（「关了再清」那笔只用一次）
  */
 import assert from "node:assert/strict";
@@ -463,7 +463,7 @@ async function main(): Promise<void> {
     assert.equal(calls.filter((c) => c.fn === "reverse").length, 1, "只发了一次冲掉");
   });
 
-  await check("P8 冲掉弹窗没写原因就点「确认冲掉」：一个请求都没发、不闪「提交中…」、不算交过 —— 换过网址再取消照样清", async () => {
+  await check("P8 冲掉弹窗没写原因就点「确认冲掉」：一个请求都没发、不算交过 —— 换过网址再取消照样清", async () => {
     search = "";
     mount(Page, {});
     await answerLists();
@@ -479,7 +479,7 @@ async function main(): Promise<void> {
     flush();
     assert.equal(calls.filter((c) => c.fn === "reverse").length, 0, "没写原因：一个冲掉请求都没发");
     assert.match(textOf(dialogs()[0]), /请写冲掉的原因/);
-    assert.equal(findAll((n) => n.type === "button" && textOf(n) === "提交中…").length, 0, "不闪「提交中…」");
+    assert.equal(findAll((n) => n.type === "button" && textOf(n) === "提交中…").length, 0, "停在「确认冲掉」，没进提交中（这条看的是点完以后的样子；中间闪不闪这里测不到，React 本来就一次画完）");
     button("取消").props.onClick();
     flush();
     assert.equal(dialogs().length, 0);
