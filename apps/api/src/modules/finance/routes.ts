@@ -1,6 +1,7 @@
 import { prisma } from "../../db/prisma";
 import type { MinimalHttpApp } from "../../server";
 import { ok, requireRole } from "../core/http-utils";
+import { CONSOLIDATION_CURRENCY } from "../wallet/consolidation-balance";
 import { whrBucket, taskBucket, isDead, type Bucket } from "./money-rules";
 
 /* ==========================================================================
@@ -95,8 +96,11 @@ export function registerFinanceRoutes(app: MinimalHttpApp): void {
           planCustomer: { select: { clientId: true, plan: { select: { status: true } } } },
         },
       }),
+      // 「客户余额」卡片点进去就是客户余额页的名单（2026-12-01），两边得是同一批人：
+      // 跟 GET /staff/wallet/clients 一样只算这家公司、角色是客户的账号（封禁的也算），币种同 CONSOLIDATION_CURRENCY。
+      // 系统里建钱包行的路都先核了「是这家公司的客户」，这里再卡一道，防老数据 / 手改的库让卡片和名单对不上（复审 Codex 必须修 1）
       prisma.clientWalletAccount.findMany({
-        where: { companyId: auth.companyId, currency: "CNY" },
+        where: { companyId: auth.companyId, currency: CONSOLIDATION_CURRENCY, client: { companyId: auth.companyId, role: "client" } },
         select: { clientId: true, balance: true },
       }),
     ]);

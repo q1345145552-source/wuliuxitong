@@ -12,7 +12,7 @@
  *   · 网址带 ?onlyNonZero=1（财务页「客户余额」那张卡片点进来，2026-12-01）一进来就勾上「只看有余额的」；从左边菜单进来不带，照旧不勾
  * 客户只显示唛头，不带名字（2026-09-19「显示唛头就行了」）。
  */
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   adminWalletDeduct,
@@ -24,6 +24,7 @@ import {
 } from "../../../services/business-api";
 import { useLiveRefresh } from "../../../modules/realtime/useRealtime";
 import ClientLedgerPanel, { beijingTime, yuan } from "../../../modules/wallet/ClientLedgerPanel";
+import { createClientListLoader } from "../../../modules/wallet/client-list-loader";
 import { useNarrowBox } from "../../../modules/wallet/useNarrowBox";
 import {
   contentKeyOf,
@@ -60,12 +61,23 @@ type Dialog =
 export default function AdminClientBalancePage() {
   return (
     <Suspense fallback={<p style={{ color: "var(--t-muted)", fontSize: 13 }}>加载中…</p>}>
-      <AdminClientBalanceView />
+      <AdminClientBalanceFromUrl />
     </Suspense>
   );
 }
 
-function AdminClientBalanceView() {
+/**
+ * 网址变了就当重新打开这一页（2026-12-01 复审 Codex 必须修 2）：同一页只换网址参数时 Next 不重建页面、state 都留着
+ * （Next 16.3 实测：带参数时点左边菜单「客户余额」、再按浏览器后退，都还是同一个页面）——之前搜的唛头、选中的客户、
+ * 流水、开着的弹窗都还在，卡片点进来那份名单可能只剩一部分。这里拿参数当 key：参数一变 React 整个重建，
+ * 跟从别的页面点进来一模一样。手动点勾不改网址、不重建。
+ */
+function AdminClientBalanceFromUrl() {
+  const onlyNonZero = useSearchParams().get("onlyNonZero") === "1";
+  return <AdminClientBalanceView key={onlyNonZero ? "only-non-zero" : "all"} initialOnlyNonZero={onlyNonZero} />;
+}
+
+function AdminClientBalanceView({ initialOnlyNonZero }: { initialOnlyNonZero: boolean }) {
   const [keyword, setKeyword] = useState("");
   const [clients, setClients] = useState<StaffWalletClientItem[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -92,38 +104,32 @@ function AdminClientBalanceView() {
   /**
    * 「只看有余额的」（余额不是 0 的，含负数）。从左边菜单进来默认不勾（2026-11-27 老板）；
    * 财务页「客户余额」卡片点进来网址带 ?onlyNonZero=1，一进来就勾上（2026-12-01 老板「我要求点进去能看到」是哪几个客户）。
-   * 跟着网址走：同一页只换网址参数时页面不重建、state 留着（2026-12-01 在 Next 16.3 实测：带参数时点左边菜单「客户余额」、
-   * 再按浏览器后退，都是同一个页面），所以网址变了这里跟着把勾去掉 / 勾上。手动点勾不改网址。
+   * 网址变了整页重建（见 AdminClientBalanceFromUrl），这里只管初值。
    */
-  const urlOnlyNonZero = useSearchParams().get("onlyNonZero") === "1";
-  const [onlyNonZero, setOnlyNonZero] = useState(urlOnlyNonZero);
-  useEffect(() => { setOnlyNonZero(urlOnlyNonZero); }, [urlOnlyNonZero]);
+  const [onlyNonZero, setOnlyNonZero] = useState(initialOnlyNonZero);
   /** 按唛头搜出来一共几个、其中余额大于 0 / 小于 0 的各几个（不受「只看有余额的」影响） */
   const [counts, setCounts] = useState<{ matched: number; positive: number; negative: number } | null>(null);
+  /** 现在显示的这份列表是不是按「只看有余额的」拉回来的 ——「下面只列出…」按它写：新条件还在路上 / 失败了时，勾选框跟列表不是一回事（复审 dsh 建议 4） */
+  const [shownOnlyNonZero, setShownOnlyNonZero] = useState(false);
 
-  const listSeq = useRef(0);
   const keywordRef = useRef(keyword);
   keywordRef.current = keyword;
-  const onlyNonZeroRef = useRef(onlyNonZero);
-  onlyNonZeroRef.current = onlyNonZero;
-  const loadClients = useCallback(async (opts?: { silent?: boolean }) => {
-    const mine = ++listSeq.current;
-    try {
-      // 顺序后端排好了（负数最前 → 有余额的多的在上 → 0 的按唛头），这里照原样显示，不再自己排
-      const data = await fetchStaffWalletClients(keywordRef.current, onlyNonZeroRef.current);
-      if (mine !== listSeq.current) return;
+  /* 取数（2026-12-01 复审 Codex 必须修 3）：前台查询和实时推送的静默刷新共用一个 loader —— 成功才作废、失败的谁也不作废，
+     静默刷新按上次查的条件重拉（见 client-list-loader.ts）。组件活着就一直用同一个 loader */
+  const loader = useMemo(() => createClientListLoader({
+    // 顺序后端排好了（负数最前 → 有余额的多的在上 → 0 的按唛头），这里照原样显示，不再自己排
+    fetchList: (q) => fetchStaffWalletClients(q.keyword, q.onlyNonZero),
+    onData: (data, q) => {
       setClients(data.clients);
       setCounts({ matched: data.matched, positive: data.positiveCount, negative: data.negativeCount });
+      setShownOnlyNonZero(q.onlyNonZero);
       setLoaded(true);
-      setListError("");
-    } catch (e) {
-      if (mine !== listSeq.current || opts?.silent) return;
-      setListError(e instanceof Error ? e.message : "客户没加载出来");
-    }
-  }, []);
-  // 第一次打开、勾上 / 取消「只看有余额的」都重拉
-  useEffect(() => { void loadClients(); }, [loadClients, onlyNonZero]);
-  useLiveRefresh({ topics: ["wallet", "consolidation", "whr"], refresh: () => loadClients({ silent: true }) });
+    },
+    onError: setListError,
+  }), []);
+  // 第一次打开、勾上 / 取消「只看有余额的」都重拉（唛头用输入框里现在的字）
+  useEffect(() => { void loader.search(keywordRef.current, onlyNonZero); }, [loader, onlyNonZero]);
+  useLiveRefresh({ topics: ["wallet", "consolidation", "whr"], refresh: () => loader.refreshSilently() });
 
   const selectedClient = useMemo(() => clients.find((c) => c.clientId === selected) ?? null, [clients, selected]);
   const currentBalance = selectedBalance ?? selectedClient?.balance ?? null;
@@ -216,14 +222,14 @@ function AdminClientBalanceView() {
       }
       setDialog(null);
       setReloadKey((k) => k + 1);
-      void loadClients({ silent: true });
+      void loader.refreshSilently();
     } catch (e) {
       if (e instanceof SubmitOutcomeUnknownError) {
         // 不知道办成没有：记下「这个内容 → 这个编号」，同样的内容再交还用它；流水和余额马上重拉一次给人看
         uncertain.remember(ck, submitKey);
         setDialogError(`${e.message}。关掉这个框就能看到流水`);
         setReloadKey((k) => k + 1);
-        void loadClients({ silent: true });
+        void loader.refreshSilently();
       } else {
         // 后端明确说没办（带原因）：照原因改，改完再交就是新的一笔
         uncertain.forget(ck);
@@ -256,9 +262,9 @@ function AdminClientBalanceView() {
 
       <section style={box} ref={listBoxRef}>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-          <input aria-label="按唛头搜客户" value={keyword} onChange={(e) => setKeyword(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void loadClients(); }}
+          <input aria-label="按唛头搜客户" value={keyword} onChange={(e) => setKeyword(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void loader.search(keyword, onlyNonZero); }}
             placeholder="按唛头搜…" style={{ ...input, width: 220 }} />
-          <button type="button" style={btn} onClick={() => void loadClients()}>搜索</button>
+          <button type="button" style={btn} onClick={() => void loader.search(keyword, onlyNonZero)}>搜索</button>
           <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
             <input type="checkbox" checked={onlyNonZero} onChange={(e) => setOnlyNonZero(e.target.checked)} />
             只看有余额的（含负数）
@@ -271,12 +277,12 @@ function AdminClientBalanceView() {
             <div style={{ fontSize: 12, color: "var(--t-strong)", marginBottom: 6 }}>
               共 {counts?.matched ?? clients.length} 个客户
               {counts ? `，其中有余额的 ${counts.positive} 个${counts.negative > 0 ? `、负数的 ${counts.negative} 个` : ""}` : ""}
-              {onlyNonZero ? ` · 下面只列出余额不是 0 的 ${clients.length} 个` : ""}
+              {shownOnlyNonZero ? ` · 下面只列出余额不是 0 的 ${clients.length} 个` : ""}
               <span style={{ color: "var(--t-muted)" }}>（负数的排最前，再是余额多的，余额是 0 的在后面）</span>
             </div>
             {clients.length === 0 ? (
               <p style={{ color: "var(--t-muted)", fontSize: 13 }}>
-                {onlyNonZero && (counts?.matched ?? 0) > 0 ? "搜到的客户余额都是 0；把「只看有余额的」去掉勾就能看到他们" : "没有找到客户"}
+                {shownOnlyNonZero && (counts?.matched ?? 0) > 0 ? "搜到的客户余额都是 0；把「只看有余额的」去掉勾就能看到他们" : "没有找到客户"}
               </p>
             ) : narrow ? (
               <div style={{ display: "grid", gap: 8, maxHeight: 420, overflowY: "auto" }}>

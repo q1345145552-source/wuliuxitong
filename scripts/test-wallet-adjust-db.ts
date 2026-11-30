@@ -13,6 +13,7 @@
  *   权限   员工 / 客户调加减冲 403；别家公司的客户 404；员工看流水看不到操作人；水单只给管理员
  *   流水   财务 /ledger 里三种流水的 refType / refId / remark / operatorName；客户页中文名、来源「后台调整」、不漏英文
  *   老路   客户提交充值 → 管理员通过照旧
+ *   卡片   财务页「客户余额」卡片的合计 / 人数 = 点进去「只看有余额的」列出来的那批人（不是客户的账号、别家公司的客户、别的币种不算；2026-12-01）
  *
  * 用法：npm run test:wallet-adjust-db
  */
@@ -117,6 +118,7 @@ async function main(): Promise<void> {
     (await import("../apps/api/src/modules/consolidation/routes")).registerConsolidationRoutes(fake);
     (await import("../apps/api/src/modules/client-compliance/routes")).registerClientComplianceRoutes(fake);
     (await import("../apps/api/src/modules/admin/routes")).registerAdminRoutes(fake);
+    (await import("../apps/api/src/modules/finance/routes")).registerFinanceRoutes(fake);
     async function call(key: string, auth: Row, body: Row = {}, query: Row = {}): Promise<{ status: number; out: any }> {
       const handler = routes.get(key);
       assert.ok(handler, `没有这个接口：${key}`);
@@ -556,6 +558,38 @@ async function main(): Promise<void> {
       assert.equal((await call("GET /staff/wallet/clients", SADMIN, {}, { onlyNonZero: "yes" })).status, 400);
       const staffList = await ok200(call("GET /staff/wallet/balances", { ...SADMIN, role: "staff" }));
       assert.deepEqual(staffList.balances.map((b: Row) => b.clientId), ["ZZSE", "ZZSC", "ZZSB", "ZZSD", "ZZSG", "ZZSF"], "员工那份（只列有钱包的）同样排");
+    });
+
+    await test("S2 财务页「客户余额」卡片 = 点进去的名单（2026-12-01）：合计 = 「只看有余额的」列出来的余额加起来、人数 = 有余额的个数；不是客户的账号、别家公司的客户、别的币种都不算，封禁的客户照算", async () => {
+      const KCO = "zz_wadj_card";
+      const KADMIN = { userId: "zz_wadj_kadmin", companyId: KCO, role: "admin", name: "卡片管理员", agentId: null };
+      await mkUser(KADMIN.userId, "admin", KCO);
+      // [账号, 角色, 账号在哪家公司, 钱包余额]；钱包都记在 KCO、CNY
+      const rows: Array<[string, string, string, string]> = [
+        ["ZZKA", "client", KCO, "300.00"],
+        ["ZZKB", "client", KCO, "-45.50"],
+        ["ZZKC", "client", KCO, "0.00"],
+        ["ZZKS", "staff", KCO, "100.00"], // 不是客户的账号有钱包（老数据 / 手改的库；系统自己建钱包都先核了是客户）
+        ["ZZKO", "client", OTHER_CO, "70.00"], // 别家公司的客户，钱包却记在这家
+      ];
+      for (const [id, role, co, b] of rows) {
+        await mkUser(id, role, co);
+        await db.clientWalletAccount.create({ data: { clientId: id, companyId: KCO, currency: "CNY", balance: b } });
+      }
+      await db.user.create({ data: { id: "ZZKX", companyId: KCO, role: "client", name: "封禁的", phone: "000", status: "inactive", passwordHash: "x" } });
+      await db.clientWalletAccount.create({ data: { clientId: "ZZKX", companyId: KCO, currency: "CNY", balance: "12.00" } });
+      await mkUser("ZZKN", "client", KCO); // 没钱包
+      await db.clientWalletAccount.create({ data: { clientId: "ZZKA", companyId: KCO, currency: "THB", balance: "999.00" } }); // 别的币种
+
+      const card = await ok200(call("GET /admin/finance/summary", KADMIN));
+      const list = await ok200(call("GET /staff/wallet/clients", KADMIN, {}, { onlyNonZero: "1" }));
+      assert.deepEqual(list.clients.map((c: Row) => c.clientId), ["ZZKB", "ZZKA", "ZZKX"], "点进去列的是这家公司的客户（含封禁的）");
+      const listCents = list.clients.reduce((s: number, c: Row) => s + Math.round(c.balance * 100), 0);
+      assert.equal(Math.round(card.balanceAmount * 100), listCents, "卡片合计 = 名单上的余额加起来");
+      assert.equal(card.balanceAmount, 266.5);
+      assert.equal(card.balanceClientCount, list.positiveCount, "卡片人数 = 名单上有余额的个数");
+      assert.equal(card.balanceClientCount, 2);
+      assert.equal((await call("GET /admin/finance/summary", { ...KADMIN, role: "staff" })).status, 403, "财务汇总照旧只给管理员");
     });
 
     console.log("\n【审查补的（2026-11-27）】");

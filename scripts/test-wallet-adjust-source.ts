@@ -148,7 +148,7 @@ async function main(): Promise<void> {
     // 交出去用哪个编号：同样的内容之前「不知道办成没有」→ 用回原来那个（2026-11-27 审查第 1 条）
     assert.match(page, /const ck = contentKeyOf\(content\);\s*const submitKey = pickSubmitKey\(uncertain, ck, dialog\.submitKey\);/);
     for (const fn of ["adminWalletTopup", "adminWalletDeduct", "adminWalletReverse"]) assert.match(page, new RegExp(`await ${fn}\\(\\{[^}]*submitKey \\}\\);\\s*uncertain\\.forget\\(ck\\);`), `${fn}：成功（含重复回话）才把记录清掉`);
-    assert.match(page, /if \(e instanceof SubmitOutcomeUnknownError\) \{\s*uncertain\.remember\(ck, submitKey\);[\s\S]*?setReloadKey\(\(k\) => k \+ 1\);\s*void loadClients\(\{ silent: true \}\);\s*\} else \{\s*uncertain\.forget\(ck\);/, "不知道办成没有：记下编号、重拉流水和余额；明确没办：清掉");
+    assert.match(page, /if \(e instanceof SubmitOutcomeUnknownError\) \{\s*uncertain\.remember\(ck, submitKey\);[\s\S]*?setReloadKey\(\(k\) => k \+ 1\);\s*void loader\.refreshSilently\(\);\s*\} else \{\s*uncertain\.forget\(ck\);/, "不知道办成没有：记下编号、重拉流水和余额；明确没办：清掉");
     // 两步：先「下一步：核对」，核对那一步大字显示唛头和金额，才有「确认加金额」
     assert.match(page, />下一步：核对</);
     assert.match(page, /请再核对一遍[\s\S]*?唛头：<strong style=\{\{ fontSize: 18 \}\}>\{selected\}<\/strong>[\s\S]*?<strong style=\{\{ fontSize: 22,[^}]*\}\}>\{parsedAmount === null \? "—" : yuan\(parsedAmount\)\}<\/strong>/);
@@ -326,25 +326,47 @@ async function main(): Promise<void> {
     const r = code("apps/api/src/modules/wallet/admin-adjust-routes.ts");
     assert.match(r, /const shown = sortByBalanceForList\(onlyNonZero \? rows\.filter\(\(r\) => !r\.balance\.isZero\(\)\) : rows, \(r\) => r\.balance\);/);
     assert.match(code("apps/api/src/modules/admin/routes.ts"), /const entries = sortByBalanceForList\(\[\.\.\.map\.entries\(\)\], \(\[, b\]\) => new Prisma\.Decimal\(b\.cny\)\);/, "员工那份也排");
-    // 默认不勾 = 网址不带 onlyNonZero=1 就不勾（左边菜单的地址不带参数，W4 核了）；财务页卡片点进来带参数才勾（W11）
-    assert.match(page, /const urlOnlyNonZero = useSearchParams\(\)\.get\("onlyNonZero"\) === "1";\s*const \[onlyNonZero, setOnlyNonZero\] = useState\(urlOnlyNonZero\);\s*useEffect\(\(\) => \{ setOnlyNonZero\(urlOnlyNonZero\); \}, \[urlOnlyNonZero\]\);/, "默认不勾：网址带 onlyNonZero=1 才勾，网址变了跟着变");
+    // 默认不勾 = 网址不带 onlyNonZero=1 就不勾（左边菜单的地址不带参数，W4 核了）；财务页卡片点进来带参数才勾（W11）。
+    // 网址变了整页按 key 重建（W11），页面里只认传进来的初值，不再自己跟网址
+    assert.match(page, /const \[onlyNonZero, setOnlyNonZero\] = useState\(initialOnlyNonZero\);/, "默认不勾：初值就是网址带没带 onlyNonZero=1");
+    assert.doesNotMatch(page, /setOnlyNonZero\((true|false|urlOnlyNonZero)\)/, "页面里不偷偷改勾");
     assert.match(page, /<input type="checkbox" checked=\{onlyNonZero\} onChange=\{\(e\) => setOnlyNonZero\(e\.target\.checked\)\} \/>\s*只看有余额的（含负数）/);
-    assert.match(page, /fetchStaffWalletClients\(keywordRef\.current, onlyNonZeroRef\.current\)/);
-    assert.match(page, /useEffect\(\(\) => \{ void loadClients\(\); \}, \[loadClients, onlyNonZero\]\);/);
+    // 取数走 client-list-loader（成功才作废，W12 真跑）：查什么就按什么查；勾一变、第一次打开都重拉；推送按上次查的条件重拉
+    assert.match(page, /fetchList: \(q\) => fetchStaffWalletClients\(q\.keyword, q\.onlyNonZero\),/);
+    assert.match(page, /useEffect\(\(\) => \{ void loader\.search\(keywordRef\.current, onlyNonZero\); \}, \[loader, onlyNonZero\]\);/);
+    assert.match(page, /useLiveRefresh\(\{ topics: \["wallet", "consolidation", "whr"\], refresh: \(\) => loader\.refreshSilently\(\) \}\);/);
+    assert.match(page, /if \(e\.key === "Enter"\) void loader\.search\(keyword, onlyNonZero\);/, "回车按输入框里的唛头 + 现在的勾查");
+    assert.match(page, /onClick=\{\(\) => void loader\.search\(keyword, onlyNonZero\)\}>搜索</, "搜索按钮同上");
+    assert.equal((page.match(/void loader\.refreshSilently\(\);/g) ?? []).length, 2, "办完一笔、不知道办成没有：列表都按上次查的条件悄悄重拉");
+    assert.doesNotMatch(page, /listSeq|loadClients|onlyNonZeroRef/, "老的「只认最新一次」一处不剩");
+    // 「下面只列出…」和空列表的提示按「现在显示的这份是怎么拉回来的」写，不按勾选框现在的样子
+    assert.match(page, /onData: \(data, q\) => \{\s*setClients\(data\.clients\);\s*setCounts\(\{ matched: data\.matched, positive: data\.positiveCount, negative: data\.negativeCount \}\);\s*setShownOnlyNonZero\(q\.onlyNonZero\);\s*setLoaded\(true\);\s*\},\s*onError: setListError,/);
+    assert.match(page, /\{shownOnlyNonZero \? ` · 下面只列出余额不是 0 的 \$\{clients\.length\} 个` : ""\}/);
     assert.match(page, /，其中有余额的 \$\{counts\.positive\} 个\$\{counts\.negative > 0 \? `、负数的 \$\{counts\.negative\} 个` : ""\}/, "负数是 0 时不写后半句");
     assert.doesNotMatch(page, /clients\.sort\(|\[\.\.\.clients\]\.sort/, "页面不自己排");
-    assert.match(page, /onlyNonZero && \(counts\?\.matched \?\? 0\) > 0 \? "搜到的客户余额都是 0；把「只看有余额的」去掉勾就能看到他们" : "没有找到客户"/, "勾着开关、搜到的都是 0 时说清楚");
+    assert.match(page, /shownOnlyNonZero && \(counts\?\.matched \?\? 0\) > 0 \? "搜到的客户余额都是 0；把「只看有余额的」去掉勾就能看到他们" : "没有找到客户"/, "勾着开关、搜到的都是 0 时说清楚");
     const api = read("apps/web/src/services/business-api.ts");
     assert.match(api, /if \(onlyNonZero\) q\.set\("onlyNonZero", "1"\);/);
     assert.match(api, /export async function fetchStaffWalletClients\(keyword\?: string, onlyNonZero = false\)/);
     for (const k of ["matched", "positiveCount", "negativeCount"]) assert.match(r, new RegExp(`\\b${k}[,:]`), `后端给了 ${k}`);
   });
 
-  await check("W11 财务页「客户余额」卡片点了打开客户余额页、一进去只列有余额的（2026-12-01 老板「我要求点进去能看到」）；只有这一张能点；客户余额页读网址参数那层包了 Suspense", () => {
+  await check("W11 财务页「客户余额」卡片点了打开客户余额页、一进去只列有余额的（2026-12-01 老板「我要求点进去能看到」）；只有这一张能点；网址变了整页重建；读网址参数那层包了 Suspense", () => {
     const fin = code("apps/web/src/app/admin/finance/page.tsx");
     assert.match(fin, /import Link from "next\/link";/);
     assert.match(fin, /\{ label: "客户余额", value: money\(data\.balanceAmount\), sub: `\$\{data\.balanceClientCount\} 个客户账上还有钱（负数余额已抵减）`, href: "\/admin\/client-balance\?onlyNonZero=1", hint: "查看是哪几个客户 →" \}/);
-    assert.equal((fin.match(/\bhref: "/g) ?? []).length, 1, "只有客户余额那一张卡片能点");
+    // 只有这一张能点（复审 dsh 建议 5：只数 href 字面量不够 —— 别的卡片用变量 href、onClick、router 跳也得抓到）
+    const rest = fin.replace('href: "/admin/client-balance?onlyNonZero=1"', "").replace("return kpi.href", "").replace("href={kpi.href}", "");
+    assert.doesNotMatch(rest, /\bhref\b/, "href 只在客户余额那条数据和那一个 <Link> 上");
+    assert.equal((fin.match(/<Link\b/g) ?? []).length, 1, "整页只有一个 <Link>");
+    const kpiBlock = fin.slice(fin.indexOf('{ label: "待收款"'), fin.indexOf(": <div key={kpi.label} style={box}>{body}</div>;"));
+    assert.ok(kpiBlock.includes('label: "未到收款环节"'), "截到了四张卡片那一段");
+    assert.doesNotMatch(kpiBlock, /onClick|onKeyDown|onPointer|role=/, "卡片上没有别的点法");
+    assert.doesNotMatch(fin, /useRouter|router\.|location\.(href|assign|replace)|window\.open/, "财务页没有别的跳转（翻页按钮只换页码）");
+    for (const label of ["待收款", "已收款", "未到收款环节"]) {
+      const row = new RegExp(`\\{ label: "${label}",[^\\n]*\\}`).exec(fin)?.[0] ?? "";
+      assert.ok(row && !/href|hint/.test(row), `「${label}」那张不能点`);
+    }
     assert.match(fin, /\{kpi\.hint \? <div style=\{\{ fontSize: 12, color: "var\(--c-blue\)", marginTop: 6 \}\}>\{kpi\.hint\}<\/div> : null\}/, "卡片上写着能点开看");
     assert.match(fin, /return kpi\.href\s*\? <Link key=\{kpi\.label\} href=\{kpi\.href\} style=\{\{ \.\.\.box, display: "block", color: "inherit", textDecoration: "none" \}\}>\{body\}<\/Link>\s*: <div key=\{kpi\.label\} style=\{box\}>\{body\}<\/div>;/);
     // 卡片带的参数就是客户余额页认的那个（参数名 / 值写错了不会报错，只会点进去还是满屏 0 —— 教训 16）
@@ -352,12 +374,89 @@ async function main(): Promise<void> {
     const u = new URL(href, "http://x");
     assert.equal(u.pathname, "/admin/client-balance");
     assert.equal(u.searchParams.get("onlyNonZero"), "1");
-    assert.match(page, /useSearchParams\(\)\.get\("onlyNonZero"\) === "1"/);
+    // 网址变了整页重建（复审 Codex 必须修 2）：参数当 key，变了就跟从别的页面点进来一样（搜索词、选中的客户、流水、弹窗都清掉）
+    assert.match(page, /function AdminClientBalanceFromUrl\(\) \{\s*const onlyNonZero = useSearchParams\(\)\.get\("onlyNonZero"\) === "1";\s*return <AdminClientBalanceView key=\{onlyNonZero \? "only-non-zero" : "all"\} initialOnlyNonZero=\{onlyNonZero\} \/>;\s*\}/);
+    assert.match(page, /function AdminClientBalanceView\(\{ initialOnlyNonZero \}: \{ initialOnlyNonZero: boolean \}\) \{/);
     // 用 useSearchParams 的组件包在 Suspense 里（不包 next build 报错，照 staff/chat）
     assert.match(page, /import \{ useSearchParams \} from "next\/navigation";/);
-    assert.match(page, /export default function AdminClientBalancePage\(\) \{\s*return \(\s*<Suspense fallback=\{<p style=\{\{ color: "var\(--t-muted\)", fontSize: 13 \}\}>加载中…<\/p>\}>\s*<AdminClientBalanceView \/>\s*<\/Suspense>\s*\);\s*\}/);
-    assert.equal((page.match(/useSearchParams\(\)/g) ?? []).length, 1, "只在 AdminClientBalanceView 里读一次");
-    assert.ok(page.indexOf("useSearchParams()") > page.indexOf("function AdminClientBalanceView() {"), "读参数在 Suspense 里面那个组件里");
+    assert.match(page, /export default function AdminClientBalancePage\(\) \{\s*return \(\s*<Suspense fallback=\{<p style=\{\{ color: "var\(--t-muted\)", fontSize: 13 \}\}>加载中…<\/p>\}>\s*<AdminClientBalanceFromUrl \/>\s*<\/Suspense>\s*\);\s*\}/);
+    assert.equal((page.match(/useSearchParams\(\)/g) ?? []).length, 1, "只在 AdminClientBalanceFromUrl 里读一次");
+    const readAt = page.indexOf("useSearchParams()");
+    assert.ok(readAt > page.indexOf("function AdminClientBalanceFromUrl() {") && readAt < page.indexOf("function AdminClientBalanceView("), "读参数在 Suspense 里面那个组件里");
+  });
+
+  await check("W12 行为：客户列表成功才作废（前台在路上、推送的静默刷新失败不作废它）；晚到的旧条件用不上；推送按上次查的条件重拉；只在该说的时候报错；「下面只列出…」按拉回来的条件写", async () => {
+    const { createClientListLoader } = await import("../apps/web/src/modules/wallet/client-list-loader");
+    type Q = { keyword: string; onlyNonZero: boolean };
+    type Pending = { q: Q; resolve: (v: string) => void; reject: (e: Error) => void };
+    const pending: Pending[] = [];
+    const shown: Array<{ tag: string; onlyNonZero: boolean }> = [];
+    const errors: string[] = [];
+    const loader = createClientListLoader<string>({
+      fetchList: (q) => new Promise((resolve, reject) => pending.push({ q, resolve, reject })),
+      onData: (tag, q) => shown.push({ tag, onlyNonZero: q.onlyNonZero }),
+      onError: (m) => errors.push(m),
+    });
+    const lastError = () => errors.filter((m) => m !== "").at(-1) ?? null;
+    // 还没查过：推送来了不拉
+    await loader.refreshSilently();
+    assert.equal(pending.length, 0, "还没查过不拉");
+    // 复审说的那个时序：前台 A（打开时、卡片带勾）在路上，推送触发的静默刷新 B 后发、失败了；A 晚回 —— A 要用上（原来被扔掉，一直「加载中」）
+    const a = loader.search("", true);
+    const b = loader.refreshSilently();
+    assert.deepEqual(pending[1].q, { keyword: "", onlyNonZero: true }, "静默刷新按上次查的条件");
+    pending[1].reject(new Error("推送那次断了"));
+    await b;
+    pending[0].resolve("A");
+    await a;
+    assert.deepEqual(shown, [{ tag: "A", onlyNonZero: true }], "前台 A 用上了");
+    assert.equal(lastError(), null, "静默失败不吭声");
+    // 换条件：前台 C（去掉勾）在路上，又点了搜索 D（唛头 ZZ、去掉勾）；D 先回、C 晚回 —— C 用不上，也不报错
+    const c = loader.search("", false);
+    const d = loader.search("ZZ", false);
+    pending[3].resolve("D");
+    await d;
+    pending[2].reject(new Error("C 失败"));
+    await c;
+    assert.deepEqual(shown.at(-1), { tag: "D", onlyNonZero: false });
+    assert.equal(lastError(), null, "已经不是现在要看的了，失败也不报");
+    const e = loader.search("ZZ", true);
+    const f = loader.search("ZZ", false);
+    pending[5].resolve("F");
+    await f;
+    pending[4].resolve("E-late");
+    await e;
+    assert.deepEqual(shown.at(-1), { tag: "F", onlyNonZero: false }, "晚到的旧条件不盖回去；「下面只列出…」跟着拉回来的条件（这份不带勾）");
+    // 推送按上次查的条件重拉（唛头 ZZ、不勾），不是输入框里的字；后发先回的静默结果用上了，比它旧的前台就不再盖回去
+    const g = loader.search("ZZ", false);
+    const s = loader.refreshSilently();
+    assert.deepEqual(pending[7].q, { keyword: "ZZ", onlyNonZero: false });
+    pending[7].resolve("S");
+    await s;
+    pending[6].resolve("G-older");
+    await g;
+    assert.deepEqual(shown.at(-1), { tag: "S", onlyNonZero: false }, "比已显示的旧的不再盖回去");
+    // 前台失败、还是现在要看的、没被更新的盖过 → 报出来；之后成功一次就清掉
+    const h = loader.search("XX", true);
+    pending[8].reject(new Error("客户没加载出来：网络断了"));
+    await h;
+    assert.equal(lastError(), "客户没加载出来：网络断了");
+    const i = loader.refreshSilently();
+    pending[9].resolve("I");
+    await i;
+    assert.equal(errors.at(-1), "", "用上了新结果就把报错清掉");
+    assert.deepEqual(shown.at(-1), { tag: "I", onlyNonZero: true });
+    assert.deepEqual(loader.current(), { keyword: "XX", onlyNonZero: true });
+    // 旧条件在新条件还没回来时就失败了：不报（现在要看的是新条件，报了就是报错地方）；新条件回来照常用上
+    const j = loader.search("OLD", false);
+    const k = loader.search("NEW", false);
+    const n = errors.length;
+    pending[10].reject(new Error("旧条件失败"));
+    await j;
+    assert.deepEqual(errors.slice(n).filter((m) => m !== ""), [], "旧条件失败不报");
+    pending[11].resolve("K");
+    await k;
+    assert.deepEqual(shown.at(-1), { tag: "K", onlyNonZero: false });
   });
 
   await check("W5 「集货余额」给人看的字一个不剩（注释、标识符、老测试的历史数据不算）；菜单 / 标题改名；代理入口改名但照旧关着", () => {
