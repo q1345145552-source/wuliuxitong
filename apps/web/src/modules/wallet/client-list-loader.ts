@@ -24,7 +24,7 @@ export interface ClientListLoaderHooks<D> {
   fetchList: (q: ClientListQuery) => Promise<D>;
   /** 结果用上了：q 是它按哪次查询拉回来的 */
   onData: (data: D, q: ClientListQuery) => void;
-  /** 前台失败的提示；用上了新结果时给 "" 清掉 */
+  /** 前台失败的提示；前台重新查、用上了新结果时给 "" 清掉 */
   onError: (message: string) => void;
 }
 
@@ -43,6 +43,9 @@ export function createClientListLoader<D>(hooks: ClientListLoaderHooks<D>): Clie
 
   const run = async (q: ClientListQuery, silent: boolean): Promise<void> => {
     const ticket = gate.begin(q);
+    // 前台重新查：上一次的报错先收起来（复审第 2 轮 Codex 建议 3：第一次打开就断网，恢复后点搜索，旧报错一直挂着、
+    // 「加载中…」也出不来）。这次再失败会重新报；静默刷新不动报错
+    if (!silent) hooks.onError("");
     try {
       const data = await hooks.fetchList(q);
       if (gate.accept(ticket, currentQuery)) {

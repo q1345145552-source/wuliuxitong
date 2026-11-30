@@ -61,23 +61,12 @@ type Dialog =
 export default function AdminClientBalancePage() {
   return (
     <Suspense fallback={<p style={{ color: "var(--t-muted)", fontSize: 13 }}>加载中…</p>}>
-      <AdminClientBalanceFromUrl />
+      <AdminClientBalanceView />
     </Suspense>
   );
 }
 
-/**
- * 网址变了就当重新打开这一页（2026-12-01 复审 Codex 必须修 2）：同一页只换网址参数时 Next 不重建页面、state 都留着
- * （Next 16.3 实测：带参数时点左边菜单「客户余额」、再按浏览器后退，都还是同一个页面）——之前搜的唛头、选中的客户、
- * 流水、开着的弹窗都还在，卡片点进来那份名单可能只剩一部分。这里拿参数当 key：参数一变 React 整个重建，
- * 跟从别的页面点进来一模一样。手动点勾不改网址、不重建。
- */
-function AdminClientBalanceFromUrl() {
-  const onlyNonZero = useSearchParams().get("onlyNonZero") === "1";
-  return <AdminClientBalanceView key={onlyNonZero ? "only-non-zero" : "all"} initialOnlyNonZero={onlyNonZero} />;
-}
-
-function AdminClientBalanceView({ initialOnlyNonZero }: { initialOnlyNonZero: boolean }) {
+function AdminClientBalanceView() {
   const [keyword, setKeyword] = useState("");
   const [clients, setClients] = useState<StaffWalletClientItem[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -104,9 +93,9 @@ function AdminClientBalanceView({ initialOnlyNonZero }: { initialOnlyNonZero: bo
   /**
    * 「只看有余额的」（余额不是 0 的，含负数）。从左边菜单进来默认不勾（2026-11-27 老板）；
    * 财务页「客户余额」卡片点进来网址带 ?onlyNonZero=1，一进来就勾上（2026-12-01 老板「我要求点进去能看到」是哪几个客户）。
-   * 网址变了整页重建（见 AdminClientBalanceFromUrl），这里只管初值。
    */
-  const [onlyNonZero, setOnlyNonZero] = useState(initialOnlyNonZero);
+  const urlOnlyNonZero = useSearchParams().get("onlyNonZero") === "1";
+  const [onlyNonZero, setOnlyNonZero] = useState(urlOnlyNonZero);
   /** 按唛头搜出来一共几个、其中余额大于 0 / 小于 0 的各几个（不受「只看有余额的」影响） */
   const [counts, setCounts] = useState<{ matched: number; positive: number; negative: number } | null>(null);
   /** 现在显示的这份列表是不是按「只看有余额的」拉回来的 ——「下面只列出…」按它写：新条件还在路上 / 失败了时，勾选框跟列表不是一回事（复审 dsh 建议 4） */
@@ -127,8 +116,27 @@ function AdminClientBalanceView({ initialOnlyNonZero }: { initialOnlyNonZero: bo
     },
     onError: setListError,
   }), []);
-  // 第一次打开、勾上 / 取消「只看有余额的」都重拉（唛头用输入框里现在的字）
-  useEffect(() => { void loader.search(keywordRef.current, onlyNonZero); }, [loader, onlyNonZero]);
+  /**
+   * 网址变了（带参数时点左边菜单「客户余额」、浏览器前进 / 后退）：同一页只换参数 Next 不重建页面、state 都留着（Next 16.3 实测）。
+   * 这里只把「看哪些客户」这一块当重新打开：勾跟网址、搜索词清空、重拉列表；选中的客户（下面的流水）也清掉 —— 弹窗开着时不清，
+   * 弹窗里正在办的就是它（复审第 1 轮 Codex 必须修 2）。
+   * 弹窗、提交中、提交编号、办完的提示一律不跟着网址变（复审第 2 轮 Codex / dsh 必须修：第 1 轮改成按网址整页重建，
+   * 加 / 减金额提交到一半按后退，「提交中」和提交编号都没了，再交一次就是第二笔；刚办完点菜单，办完的提示也没了）。
+   */
+  const dialogOpenRef = useRef(false);
+  dialogOpenRef.current = dialog !== null;
+  const [listEpoch, setListEpoch] = useState(0);
+  const urlSeenRef = useRef(urlOnlyNonZero);
+  useEffect(() => {
+    if (urlSeenRef.current === urlOnlyNonZero) return;
+    urlSeenRef.current = urlOnlyNonZero;
+    setOnlyNonZero(urlOnlyNonZero);
+    setKeyword("");
+    if (!dialogOpenRef.current) { setSelected(null); setSelectedBalance(null); }
+    setListEpoch((n) => n + 1);
+  }, [urlOnlyNonZero]);
+  // 第一次打开、勾上 / 取消「只看有余额的」、网址变了都重拉（唛头用输入框里现在的字；网址变了那次已经清空）
+  useEffect(() => { void loader.search(keywordRef.current, onlyNonZero); }, [loader, onlyNonZero, listEpoch]);
   useLiveRefresh({ topics: ["wallet", "consolidation", "whr"], refresh: () => loader.refreshSilently() });
 
   const selectedClient = useMemo(() => clients.find((c) => c.clientId === selected) ?? null, [clients, selected]);

@@ -560,7 +560,7 @@ async function main(): Promise<void> {
       assert.deepEqual(staffList.balances.map((b: Row) => b.clientId), ["ZZSE", "ZZSC", "ZZSB", "ZZSD", "ZZSG", "ZZSF"], "员工那份（只列有钱包的）同样排");
     });
 
-    await test("S2 财务页「客户余额」卡片 = 点进去的名单（2026-12-01）：合计 = 「只看有余额的」列出来的余额加起来、人数 = 有余额的个数；不是客户的账号、别家公司的客户、别的币种都不算，封禁的客户照算", async () => {
+    await test("S2 财务页「客户余额」卡片 = 点进去的名单 = 员工页「客户余额」（2026-12-01）：合计 = 「只看有余额的」列出来的余额加起来、人数 = 有余额的个数；不是客户的账号、别家公司的客户、记到别家公司的钱包、别的币种都不算，封禁的客户照算", async () => {
       const KCO = "zz_wadj_card";
       const KADMIN = { userId: "zz_wadj_kadmin", companyId: KCO, role: "admin", name: "卡片管理员", agentId: null };
       await mkUser(KADMIN.userId, "admin", KCO);
@@ -580,6 +580,8 @@ async function main(): Promise<void> {
       await db.clientWalletAccount.create({ data: { clientId: "ZZKX", companyId: KCO, currency: "CNY", balance: "12.00" } });
       await mkUser("ZZKN", "client", KCO); // 没钱包
       await db.clientWalletAccount.create({ data: { clientId: "ZZKA", companyId: KCO, currency: "THB", balance: "999.00" } }); // 别的币种
+      await mkUser("ZZKW", "client", KCO); // 这家公司的客户，钱包却记在别家公司（复审第 2 轮 Codex 建议 1：反方向也要钉住）
+      await db.clientWalletAccount.create({ data: { clientId: "ZZKW", companyId: OTHER_CO, currency: "CNY", balance: "33.00" } });
 
       const card = await ok200(call("GET /admin/finance/summary", KADMIN));
       const list = await ok200(call("GET /staff/wallet/clients", KADMIN, {}, { onlyNonZero: "1" }));
@@ -590,6 +592,12 @@ async function main(): Promise<void> {
       assert.equal(card.balanceClientCount, list.positiveCount, "卡片人数 = 名单上有余额的个数");
       assert.equal(card.balanceClientCount, 2);
       assert.equal((await call("GET /admin/finance/summary", { ...KADMIN, role: "staff" })).status, 403, "财务汇总照旧只给管理员");
+      // 员工页「客户余额」（/staff/wallet/balances，只列有钱包的）同一个口径（复审第 2 轮 dsh：别只改一半）
+      const staffList = await ok200(call("GET /staff/wallet/balances", { ...KADMIN, role: "staff" }));
+      assert.deepEqual(staffList.balances.map((b: Row) => b.clientId), ["ZZKB", "ZZKA", "ZZKX", "ZZKC"], "员工页不列员工账号 / 别家公司的客户 / 记到别家的钱包");
+      const staffCents = staffList.balances.reduce((s: number, b: Row) => s + Math.round(b.cny * 100), 0);
+      assert.equal(staffCents, Math.round(card.balanceAmount * 100), "员工页人民币余额加起来 = 卡片合计");
+      assert.equal(staffList.balances.find((b: Row) => b.clientId === "ZZKA")?.thb, 999, "泰铢那一列照旧");
     });
 
     console.log("\n【审查补的（2026-11-27）】");

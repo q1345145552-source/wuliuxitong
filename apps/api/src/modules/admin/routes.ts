@@ -2203,7 +2203,8 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
     const auth = requireRole(req, res, ["staff", "admin"]);
     if (!auth) return;
     const accounts = await prisma.clientWalletAccount.findMany({
-      where: { companyId: auth.companyId },
+      // 只列这家公司、角色是客户的账号（封禁的也列）—— 跟管理员「客户余额」页、财务页「客户余额」卡片同一个口径（2026-12-01 复审第 2 轮 dsh：别只改一半）
+      where: { companyId: auth.companyId, client: { companyId: auth.companyId, role: "client" } },
       orderBy: { clientId: "asc" },
       select: {
         clientId: true,
