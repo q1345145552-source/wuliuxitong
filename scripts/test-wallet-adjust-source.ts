@@ -154,11 +154,12 @@ async function main(): Promise<void> {
     assert.match(page, /请再核对一遍[\s\S]*?唛头：<strong style=\{\{ fontSize: 18 \}\}>\{selected\}<\/strong>[\s\S]*?<strong style=\{\{ fontSize: 22,[^}]*\}\}>\{parsedAmount === null \? "—" : yuan\(parsedAmount\)\}<\/strong>/);
     assert.match(page, /dialog\.kind !== "reverse" && dialog\.step === "fill" \? \(\s*<button type="button" style=\{primary\} onClick=\{goConfirm\}>下一步：核对<\/button>/);
     // 防连点
-    assert.match(page, /if \(!dialog \|\| !selected \|\| submittingRef\.current\) return;\s*submittingRef\.current = true;/);
+    // 冲掉的原因在记「交过」、开「提交中」之前查（复审第 4 轮必须修：空原因点一下不算交过、不闪「提交中…」）
+    assert.match(page, /if \(!dialog \|\| !selected \|\| submittingRef\.current\) return;\s*if \(dialog\.kind === "reverse" && !text\.trim\(\)\) \{ setDialogError\("请写冲掉的原因"\); return; \}\s*submittingRef\.current = true;\s*dialogSubmittedRef\.current = true;/);
     assert.match(page, /disabled=\{submitting\} onClick=\{\(\) => void submit\(\)\}/);
     // 减金额要原因、冲掉要原因
     assert.match(page, /if \(!text\.trim\(\)\) \{ setDialogError\("请写减金额的原因"\); return; \}/);
-    assert.match(page, /if \(!text\.trim\(\)\) \{ setDialogError\("请写冲掉的原因"\); return; \}/);
+    assert.equal((page.match(/请写冲掉的原因/g) ?? []).length, 1, "冲掉原因只在最前面查一处");
     // 只显示唛头：页面不读客户名字
     assert.doesNotMatch(page, /\.name\b|companyName/);
   });

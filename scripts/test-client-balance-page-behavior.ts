@@ -5,9 +5,10 @@
  * 页面、client-list-loader、request-gate、submit-keys、流水面板模块（只用到它的金额格式）都是真代码；
  * 只换掉网址（next/navigation）、接口（services/business-api，改成手动放行的假请求）、实时刷新、窄屏测量。
  *
- * 从整页默认导出开始画（复审第 3 轮 dsh / Codex 建议）：根 → Suspense → 里面的组件，沿着「只有一个孩子」的那条链往下画；
- * 链上的组件按「身份」（Suspense 的 key、类型、自己的 key）认，身份变了就像真 React 一样卸载重建（hooks 全扔掉）——
- * 谁再把「按网址整页重建」加回去（不管加在哪一层），P3 / P4 / P6 / P7 都会红。
+ * 从整页默认导出开始画（复审第 3 轮 dsh / Codex 建议）：默认导出 → Suspense → 里面的组件，沿着「只有一个孩子」的那条链往下画；
+ * 链上的组件（含默认导出自己）按「身份」（上面 Suspense 的 key、组件函数本身、自己的 key）认，身份变了就像真 React 一样卸载重建
+ * （hooks 全扔掉）—— 谁再在**这个页面文件里**把「按网址整页重建」加回去（加在 Suspense 上或里面那个组件上），P3～P7 都会红。
+ * 页面外面的包装层（app/layout、WorkbenchFrame）这里画不到；流水面板只看它拿到的 props，不跑它自己。
  *
  * 钉住的（每条把修复改回去就红）：
  *   P1 网址带 ?onlyNonZero=1（财务页卡片点进来）→ 一进来就勾上、按「只看有余额的」拉；不带（左边菜单）→ 不勾，照 11-27 的默认
@@ -18,6 +19,8 @@
  *   P5 弹窗开着时网址变了、然后没交就取消：选中的客户跟着清掉，不用再换一次网址（复审第 3 轮 Codex 必须修）；
  *      交过的（办成 / 不知道办成没有）关了弹窗还留着，正要看它的流水
  *   P6 / P7 减金额、冲掉提交到一半网址变了：跟加金额一样，弹窗和「提交中」都在、只发一次、回话来了照常提示
+ *   P8 冲掉弹窗没写原因就点「确认冲掉」：一个请求都没发、不闪「提交中…」、不算交过 —— 换过网址再取消照样清（复审第 4 轮必须修）
+ *   P9 弹窗开着时网址变两次再取消：清；清完再开一个弹窗、网址不变就取消：不清（「关了再清」那笔只用一次）
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -85,7 +88,7 @@ const jsxRuntime = {
   jsxs: (type: any, props: any, key?: any) => ({ type, props, key }),
   Fragment: "Fragment",
 };
-type Level = { identity: string; hooks: any[] };
+type Level = { type: Function; key: unknown; prefix: string; hooks: any[] };
 let levels: Level[] = [];
 function unmountFrom(depth: number) {
   for (let d = levels.length - 1; d >= depth; d--) for (const h of levels[d].hooks) if (h && typeof h.cleanup === "function") h.cleanup();
@@ -93,16 +96,17 @@ function unmountFrom(depth: number) {
 }
 function renderOnce() {
   dirty = false;
-  let node: any = Comp!(compProps);
+  let node: any = { type: Comp, props: compProps, key: null }; // 默认导出自己也算一层（它以后要是用了 hook 也有自己的格子）
   let depth = 0;
   let prefix = "";
-  // 沿着「只有一个孩子」的那条链往下画：Suspense 透明，函数组件按身份认，身份变了就卸载重建（跟真 React 的 key 一样）
+  // 沿着「只有一个孩子」的那条链往下画：Suspense 透明，函数组件按身份（上面 Suspense 的 key、组件函数本身、自己的 key）认，
+  // 身份变了就卸载重建（跟真 React 一样）
   for (;;) {
-    if (node && node.type === "Suspense") { prefix += `Suspense(${node.key ?? ""})>`; node = node.props.children; continue; }
+    if (node && node.type === "Suspense") { prefix += `Suspense(${String(node.key ?? "")})>`; node = node.props.children; continue; }
     if (!node || typeof node.type !== "function") break;
-    const identity = `${prefix}${node.type.name}#${node.key ?? ""}`;
-    if (levels[depth] && levels[depth].identity !== identity) unmountFrom(depth);
-    if (!levels[depth]) levels[depth] = { identity, hooks: [] };
+    const lv = levels[depth];
+    if (lv && (lv.type !== node.type || lv.key !== (node.key ?? null) || lv.prefix !== prefix)) unmountFrom(depth);
+    if (!levels[depth]) levels[depth] = { type: node.type, key: node.key ?? null, prefix, hooks: [] };
     hooks = levels[depth].hooks;
     idx = 0;
     node = node.type(node.props ?? {});
@@ -321,6 +325,8 @@ async function main(): Promise<void> {
     assert.ok(findAll((n) => n.type === "button" && textOf(n) === "提交中…").length === 1, "「提交中…」还在，挡着再点");
     assert.deepEqual(panelFor(), ["ZZA"], "弹窗开着时选中的客户不清（正在办的就是它）");
     assert.equal(checkbox().props.checked, true, "列表那一块照样跟着网址");
+    await answerLists(); // 换网址那次的重拉先答掉，下面才看得出「办完」自己有没有重拉（复审第 4 轮 Codex 建议 1）
+    const listCallsBefore = calls.filter((c) => c.fn === "list").length;
     const keyBefore = panelReloadKey();
     const t = open("topup")[0];
     t.done = true;
@@ -329,7 +335,8 @@ async function main(): Promise<void> {
     assert.equal(dialogs().length, 0, "办完关弹窗");
     assert.match(toastText(), /已给 ZZA 加 ¥100\.00，现在余额 ¥600\.00/, "办完的提示看得到");
     assert.equal(panelReloadKey(), keyBefore + 1, "办完下面的流水重拉一次（看得到刚加的那一笔）");
-    assert.ok(open("list").length >= 1, "办完重拉列表");
+    assert.equal(calls.filter((c) => c.fn === "list").length, listCallsBefore + 1, "办完列表正好重拉一次（余额变了）");
+    assert.deepEqual(open("list").map((c) => c.args), [["", true]], "按现在的条件重拉");
     await answerLists();
     search = ""; // 刚办完就点了左边菜单「客户余额」
     rerender();
@@ -454,6 +461,55 @@ async function main(): Promise<void> {
     assert.equal(dialogs().length, 0);
     assert.match(toastText(), /已冲掉那一笔 ¥100\.00，现在余额 ¥400\.00/);
     assert.equal(calls.filter((c) => c.fn === "reverse").length, 1, "只发了一次冲掉");
+  });
+
+  await check("P8 冲掉弹窗没写原因就点「确认冲掉」：一个请求都没发、不闪「提交中…」、不算交过 —— 换过网址再取消照样清", async () => {
+    search = "";
+    mount(Page, {});
+    await answerLists();
+    rowButton("ZZC").props.onClick();
+    flush();
+    const row = { id: "L2", type: "admin_topup", typeLabel: "管理员充值", amount: 10, balanceAfter: 0, source: "后台调整", refNo: "", remark: "", createdAt: "2026-12-01T01:00:00.000Z", adjustment: { id: "adj7", kind: "topup", canReverse: true, hasProof: false, reversed: null } };
+    findAll((n) => n.type === LedgerPanel)[0].props.onReverse(row);
+    flush();
+    search = "?onlyNonZero=1"; // 弹窗开着时前进到卡片那一页，ZZC 被筛掉
+    rerender();
+    await answerLists();
+    await button("确认冲掉").props.onClick(); // 原因空着
+    flush();
+    assert.equal(calls.filter((c) => c.fn === "reverse").length, 0, "没写原因：一个冲掉请求都没发");
+    assert.match(textOf(dialogs()[0]), /请写冲掉的原因/);
+    assert.equal(findAll((n) => n.type === "button" && textOf(n) === "提交中…").length, 0, "不闪「提交中…」");
+    button("取消").props.onClick();
+    flush();
+    assert.equal(dialogs().length, 0);
+    assert.deepEqual(panelFor(), [], "没真交过：取消后选中的客户照样清掉");
+  });
+
+  await check("P9 弹窗开着时网址变两次再取消：清；清完再开一个弹窗、网址不变就取消：不清（「关了再清」那笔只用一次）", async () => {
+    search = "";
+    mount(Page, {});
+    await answerLists();
+    rowButton("ZZA").props.onClick();
+    flush();
+    button("给客户加金额").props.onClick();
+    flush();
+    search = "?onlyNonZero=1";
+    rerender();
+    search = "";
+    rerender();
+    await answerLists();
+    assert.deepEqual(panelFor(), ["ZZA"], "弹窗开着时先不清");
+    button("取消").props.onClick();
+    flush();
+    assert.deepEqual(panelFor(), [], "网址变过：取消就清");
+    rowButton("ZZB").props.onClick();
+    flush();
+    button("给客户加金额").props.onClick();
+    flush();
+    button("取消").props.onClick();
+    flush();
+    assert.deepEqual(panelFor(), ["ZZB"], "这次网址没变：取消不清（上一笔「关了再清」已经用掉了）");
   });
 
   console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);
