@@ -1217,13 +1217,17 @@ const PAGE_CONCURRENCY = 4;
  * total 为 -1 = 后端没给总数，只知道「超过上限」。
  */
 export class ListTruncatedError extends Error {
-  constructor(public readonly path: string, public readonly items: unknown[], public readonly total: number, public readonly keptNewest: boolean) {
+  /**
+   * hidden：没拿回来的条数（按后端分页的总数和拿回来的条数算，-1 = 不知道）。尾端候选拿回来以后还要按规则筛掉零件分柜父单，
+   * 所以别拿筛后的 items.length 去减 total（复查 dsh 第 2 轮：会把按规则不列出的也算成「看不到」）。
+   */
+  constructor(public readonly path: string, public readonly items: unknown[], public readonly total: number, public readonly keptNewest: boolean, public readonly hidden: number) {
     const cap = MAX_PAGES * PAGE_SIZE;
-    const totalText = total >= 0 ? `一共 ${total} 条` : `超过 ${cap} 条`;
-    const hidden = total >= 0 ? `另外 ${Math.max(0, total - items.length)} 条` : "其余的";
-    super(keptNewest
-      ? `列表${totalText}，一次最多拿 ${cap} 条：这里只列出了最近建的 ${items.length} 条，更早建的${hidden}这里看不到`
-      : `列表${totalText}，一次最多拿 ${cap} 条：这里只列出了 ${items.length} 条，${hidden}这里看不到`);
+    super(total < 0
+      ? `列表超过 ${cap} 条（一次最多拿这么多），其余的这里看不到`
+      : keptNewest
+        ? `列表一共 ${total} 条，一次最多拿 ${cap} 条：最早建的 ${hidden} 条这里看不到`
+        : `列表一共 ${total} 条，一次最多拿 ${cap} 条：其余 ${hidden} 条这里看不到`);
   }
 }
 
@@ -1248,21 +1252,21 @@ interface FetchAllPagesOptions<T> {
   key?: (item: T) => string;
 }
 
-async function fetchListPage<T>(path: string, page: number, stable: boolean): Promise<{ items: T[]; total?: number }> {
+async function fetchListPage<T>(path: string, page: number, stable: boolean): Promise<{ items: T[]; total?: number; appliedOrder?: string }> {
   const sep = path.includes("?") ? "&" : "?";
   const response = await fetch(`${apiBaseUrl()}${path}${sep}pageSize=${PAGE_SIZE}&page=${page}${stable ? "&order=id" : ""}`, {
     method: "GET",
     headers: { ...authHeaders() },
   });
-  const data = await parseApiResponse<{ items: T[]; total?: number }>(response);
-  return { items: data.items ?? [], total: data.total };
+  const data = await parseApiResponse<{ items: T[]; total?: number; appliedOrder?: string }>(response);
+  return { items: data.items ?? [], total: data.total, appliedOrder: data.appliedOrder };
 }
 
 /**
  * 拉一遍：第 1 页先回来（知道一共几页），剩下的同时拉（2026-12-01 老板「用起来一点也不丝滑」：
  * 原来 8 页排着队一页一页拉，线上每页要半秒，点进「运单管理」、每次刷新都要等 4 秒左右）。
  */
-async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pages: T[][]; totals: number[]; truncated: boolean }> {
+async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pages: T[][]; totals: number[]; truncated: boolean; keptNewest: boolean }> {
   const first = await fetchListPage<T>(path, 1, stable);
   const pages: T[][] = [first.items];
   const totals: number[] = typeof first.total === "number" ? [first.total] : [];
@@ -1277,14 +1281,15 @@ async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pa
     }
     // 第 50 页也是满的：再探一下第 51 页，真有才算没拿全（正好 25000 条时不能误报，复查 Codex 第 1 轮）
     const truncated = last.length >= PAGE_SIZE && page >= MAX_PAGES && (await fetchListPage<T>(path, MAX_PAGES + 1, stable)).items.length > 0;
-    return { pages, totals, truncated };
+    return { pages, totals, truncated, keptNewest: false };
   }
   // 有些老接口是先分页、再做状态筛选，total 仍是筛选前总数 —— 页数按后端分页的总数算，两种接口都对
   const needPages = Math.ceil(first.total / PAGE_SIZE);
   const truncated = needPages > MAX_PAGES;
   // 超上限：按 id 翻页（id 从早到晚）时留最近建的那 50 页，第 1 页那份最早的不要了（复查 dsh 第 1 轮：原来留的是最早的 2.5 万条，
-  // 刚建的单反而选不到）；按后端默认顺序翻时照旧留前 50 页
-  const keepNewest = truncated && stable;
+  // 刚建的单反而选不到）；按后端默认顺序翻时照旧留前 50 页。
+  // 要后端亲口说「认了 order=id」才这么取（复查 dsh 第 2 轮：上线那一刻新前端碰上老后端，老后端按修改时间给，丢第 1 页等于丢了最近改的那批）
+  const keepNewest = truncated && stable && first.appliedOrder === "id";
   const rest: number[] = [];
   if (keepNewest) for (let page = needPages - MAX_PAGES + 1; page <= needPages; page++) rest.push(page);
   else for (let page = 2; page <= Math.min(needPages, MAX_PAGES); page++) rest.push(page);
@@ -1302,7 +1307,7 @@ async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pa
     pages.push(r.items);
     if (typeof r.total === "number") totals.push(r.total);
   }
-  return { pages, totals, truncated };
+  return { pages, totals, truncated, keptNewest: keepNewest };
 }
 
 async function fetchAllPages<T>(path: string, options: FetchAllPagesOptions<T> = {}): Promise<T[]> {
@@ -1311,7 +1316,7 @@ async function fetchAllPages<T>(path: string, options: FetchAllPagesOptions<T> =
   let attempt = 0;
   for (;;) {
     attempt += 1;
-    const { pages, totals, truncated } = await fetchAllPagesOnce<T>(path, stable);
+    const { pages, totals, truncated, keptNewest } = await fetchAllPagesOnce<T>(path, stable);
     // 按 id 去重：页与页交界处可能拿到同一张两次（拉的过程中有人建单 / 删单，后面整体错一格）
     const seen = new Set<string>();
     const all: T[] = [];
@@ -1327,9 +1332,9 @@ async function fetchAllPages<T>(path: string, options: FetchAllPagesOptions<T> =
     }
     if (truncated) {
       const total = totals.length > 0 ? Math.max(...totals) : -1;
-      const keptNewest = stable && totals.length > 0;
       if (stable) all.sort(compareUpdatedDescIdDesc);
-      const err = new ListTruncatedError(path, all, total, keptNewest);
+      // 看不到的条数 = 总数 − 拿回来去重后的条数（这时还没按规则筛，尾端候选筛父单是后面的事）
+      const err = new ListTruncatedError(path, all, total, keptNewest, total >= 0 ? Math.max(0, total - all.length) : -1);
       console.warn(`[列表没拿全] ${path} ${err.message}；请改用后端搜索`);
       if (options.onTruncated === "throw") throw err;
       return all;
@@ -1478,7 +1483,7 @@ async function lastmileCandidatesFrom(path: string, opts: { dropSplitParents?: b
     return toCandidates(await fetchAllPages<any>(path, { stable: true, exactTotal: true, onTruncated: "throw" }));
   } catch (e) {
     // 没拿全：拿到的那部分照样给页面，页面上明说「后面的选不到」
-    if (e instanceof ListTruncatedError) throw new ListTruncatedError(e.path, toCandidates(e.items as any[]), e.total, e.keptNewest);
+    if (e instanceof ListTruncatedError) throw new ListTruncatedError(e.path, toCandidates(e.items as any[]), e.total, e.keptNewest, e.hidden);
     throw e;
   }
 }

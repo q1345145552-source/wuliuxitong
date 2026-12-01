@@ -47,7 +47,7 @@ function loadWebModule(relative: string, fetchImpl: (input: any, init?: RequestI
 }
 
 /** 假后端：rows 是全部数据；按 order=id 排或按修改时间倒序；能在某一页之前插一手（模拟拉的过程中有人改单） */
-function fakeServer(opts: { rows: Row[]; withTotal?: boolean; totalOverride?: (rows: Row[]) => number; beforePage?: (page: number, attempt: number) => void; delayMs?: number; postFilter?: (row: Row) => boolean }) {
+function fakeServer(opts: { rows: Row[]; withTotal?: boolean; totalOverride?: (rows: Row[]) => number; beforePage?: (page: number, attempt: number) => void; delayMs?: number; postFilter?: (row: Row) => boolean; ignoreOrder?: boolean }) {
   const log: Array<{ path: string; page: number; order: string | null; status: string | null }> = [];
   let inFlight = 0;
   let maxInFlight = 0;
@@ -56,7 +56,7 @@ function fakeServer(opts: { rows: Row[]; withTotal?: boolean; totalOverride?: (r
     const url = new URL(String(input), "http://fixture");
     const page = Number(url.searchParams.get("page"));
     const pageSize = Number(url.searchParams.get("pageSize"));
-    const order = url.searchParams.get("order");
+    const order = opts.ignoreOrder ? null : url.searchParams.get("order");
     if (page === 1) attempt++;
     log.push({ path: url.pathname, page, order, status: url.searchParams.get("status") });
     inFlight++;
@@ -70,6 +70,7 @@ function fakeServer(opts: { rows: Row[]; withTotal?: boolean; totalOverride?: (r
     inFlight--;
     const data: Row = { items };
     if (opts.withTotal !== false) data.total = opts.totalOverride ? opts.totalOverride(opts.rows) : opts.rows.length;
+    if (order === "id") data.appliedOrder = "id"; // 新后端认了就说一声
     return new Response(JSON.stringify({ code: "OK", message: "success", data }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
   return { fetchImpl, log, get maxInFlight() { return maxInFlight; }, get attempts() { return attempt; } };
@@ -191,7 +192,7 @@ async function main() {
       assert.ok(ids.has("s25399"), "最新建的那张没拿到（复查 dsh 第 1 轮：原来留的是最早的 2.5 万条）");
       assert.ok(!ids.has("s00000") && !ids.has("s00499"), "最早的第 1 页还留着");
       assert.equal(list.length, 24_900);
-      assert.ok(warns.some((w) => w.includes("[列表没拿全]") && w.includes("最近建的")));
+      assert.ok(warns.some((w) => w.includes("[列表没拿全]") && w.includes("最早建的 500 条")), warns.join(" | "));
     }
     {
       const warns: string[] = [];
@@ -204,8 +205,43 @@ async function main() {
       assert.equal(caught.items.length, 24_900);
       assert.ok(caught.items.some((c: Row) => c.id === "s25399") && !caught.items.some((c: Row) => c.id === "s00000"), "尾端候选留的不是最近建的那一批");
       assert.ok(caught.items.every((c: Row) => typeof c.trackingNo === "string" && !("updatedAt" in c)), "抛出来的那部分不是工作台用的候选样子");
-      assert.match(caught.message, /一共 25400 条.*最近建的 24900 条.*更早建的另外 500 条/);
+      assert.match(caught.message, /一共 25400 条.*最早建的 500 条这里看不到/);
     }
+  });
+
+  await check("L7c 上线那一刻新前端碰上老后端（不认 order=id、也不说）：超上限时照老办法留前 50 页，不丢第 1 页、不说「最早建的」（复查 dsh 第 2 轮）", async () => {
+    const rows = makeRows(25_400);
+    const warns: string[] = [];
+    const srv = fakeServer({ rows, delayMs: 1, ignoreOrder: true });
+    const api = loadWebModule(API, srv.fetchImpl, warns);
+    const list: Row[] = await api.fetchStaffShipments();
+    assert.deepEqual(srv.log.map((x) => x.page).sort((a, b) => a - b), Array.from({ length: 50 }, (_, i) => i + 1), "老后端按修改时间给页，应照老办法拉前 50 页");
+    assert.equal(list.length, 25_000);
+    const w = warns.find((x) => x.includes("[列表没拿全]")) ?? "";
+    assert.match(w, /其余 400 条/);
+    assert.doesNotMatch(w, /最早建的/, "老后端没认按 id 排，不能说留的是最近建的");
+    // 尾端候选碰上老后端：照样抛、照样说
+    const srv2 = fakeServer({ rows, delayMs: 1, ignoreOrder: true });
+    const api2 = loadWebModule(API, srv2.fetchImpl, []);
+    let caught: any = null;
+    try { await api2.fetchLastmileShipments(); } catch (e) { caught = e; }
+    assert.ok(caught instanceof api2.ListTruncatedError);
+    assert.equal(caught.keptNewest, false);
+    assert.equal(caught.hidden, 400);
+  });
+
+  await check("L7d 尾端候选「看不到」的条数按没拿回来的算，不把按规则筛掉的零件分柜父单算进去（复查 dsh 第 2 轮）", async () => {
+    const rows = makeRows(25_400);
+    // 最近建的里有 100 张零件分柜父单：按规则本来就不列，但不是「看不到」
+    for (let i = 25_300; i < 25_400; i++) Object.assign(rows[i], { hasChildren: true, packageCount: 0, parentTrackingNo: null });
+    const srv = fakeServer({ rows, delayMs: 1 });
+    const api = loadWebModule(API, srv.fetchImpl, []);
+    let caught: any = null;
+    try { await api.fetchLastmileShipments(); } catch (e) { caught = e; }
+    assert.ok(caught instanceof api.ListTruncatedError);
+    assert.equal(caught.items.length, 24_800, "零件分柜父单没筛掉");
+    assert.equal(caught.hidden, 500, `看不到的应是最早建的 500 条，不是 ${caught.hidden}`);
+    assert.match(caught.message, /最早建的 500 条这里看不到/);
   });
 
   await check("L7b 不回 total 的接口：正好 25000 条不算没拿全（多探一页是空的）；25001 条才算，提示写「超过」不写「一共 0 条」", async () => {
@@ -377,16 +413,48 @@ async function main() {
   }
   const flush = () => new Promise((r) => setImmediate(r));
 
-  await check("O1 先发的 A 还在路上、后发的 B 先失败、A 后成功 → A 照样写进列表（原来被 B 作废、列表停在旧的 —— 复查 Codex 第 1 轮）", async () => {
+  await check("O1 先发的 A 还在路上、后发的 B 先失败、A 后成功 → A 照样写进列表；但 B 排的重试不取消（A 比 B 旧，可能是删单前的那份），重试成功才停、才清红字（复查 Codex 第 1 轮 + dsh 第 2 轮）", async () => {
     const { loader, state, ck } = makeLoader();
     const a = loader.load(); const b = loader.load().catch((e: unknown) => e);
     state.fetches[1].reject(new Error("断网")); await flush();
     assert.equal(state.failCount, 1);
-    state.fetches[0].resolve(["A"]);
+    assert.deepEqual(ck.pending(), [10_000]);
+    state.fetches[0].resolve(["A-删单前"]);
     assert.equal(await a, "applied");
-    assert.deepEqual(state.list, ["A"], "先发成功的那份没写进列表");
+    assert.deepEqual(state.list, ["A-删单前"], "先发成功的那份没写进列表");
     assert.ok((await b) instanceof Error);
-    assert.deepEqual(ck.pending(), [], "已经成功了，排着的重试没取消");
+    assert.deepEqual(ck.pending(), [10_000], "比失败那次旧的成功把重试取消了（刚删的单会一直留在列表里）");
+    assert.equal(state.retryApplied, 0);
+    await ck.advance(10_000);
+    assert.equal(state.fetches.length, 3, "重试没去拉");
+    state.fetches[2].resolve(["删单后"]); await flush(); await flush();
+    assert.deepEqual(state.list, ["删单后"]);
+    assert.equal(state.retryApplied, 1, "重试刷上了没清红字");
+    assert.deepEqual(ck.pending(), [], "补上了还在排重试");
+  });
+
+  await check("O1c 失败排了重试以后，比那次失败后发的一次（比如推送来的）成功了 → 排着的重试取消，不再白拉", async () => {
+    const { loader, state, ck } = makeLoader();
+    const b = loader.load().catch(() => {}); state.fetches[0].reject(new Error("断网")); await b;
+    assert.deepEqual(ck.pending(), [10_000]);
+    const c = loader.load(); state.fetches[1].resolve(["推送来的那次"]); assert.equal(await c, "applied");
+    assert.deepEqual(state.list, ["推送来的那次"]);
+    assert.deepEqual(ck.pending(), [], "已经补上了，排着的重试没取消（10 秒后还会白拉一遍整份订单）");
+    await ck.advance(60_000);
+    assert.equal(state.fetches.length, 2, "取消了还去拉");
+  });
+
+  await check("O1b 后发的还在路上时，先发的失败不报错、不排重试（让后发的那次说了算）；后发的再失败才报、才排（复查 dsh 第 2 轮）", async () => {
+    const { loader, state, ck } = makeLoader();
+    const a = loader.load(); const b = loader.load().catch((e: unknown) => e);
+    state.fetches[0].reject(new Error("开页那次失败"));
+    assert.equal(await a, "stale", "后发的还在路上，先发的失败不该抛（开页会写一条清不掉的「加载失败」）");
+    assert.equal(state.failCount, 0);
+    assert.deepEqual(ck.pending(), []);
+    state.fetches[1].reject(new Error("后发的也失败"));
+    assert.ok((await b) instanceof Error);
+    assert.equal(state.failCount, 1);
+    assert.deepEqual(ck.pending(), [10_000]);
   });
 
   await check("O2 后发的 B 先成功、先发的 A 后成功 → 不拿 A 的旧数盖 B，A 也算刷上了；后发成功以后先发的失败不报错", async () => {
@@ -469,6 +537,7 @@ async function main() {
     assert.match(body, /list\.sort\(compareAdminWaybillsByArrival\);\s*setOrderList\(list\);/, "写进列表前没按到仓日期排");
     assert.match(body, /orderListLoader\.start\(\);\s*return \(\) => orderListLoader\.stop\(\);/, "卸载时没停");
     assert.doesNotMatch(ADMIN, /orderListGate|createRequestGate\(\)\)\.current;\s*\n\s*\/\*\*\s*\n\s*\* 返回值告诉调用方/, "还留着老的「只认最新一次」门闩");
+    assert.match(ADMIN, /setToast\(`导入完成：成功 \$\{success\}，失败 \$\{fail\}，失败明细见弹窗`\);\s*\}\s*(\/\/[^\n]*\n\s*)*await loadOrders\(\)\.catch\(\(\) => \{\}\);/, "批量导入后刷新列表没接住报错（会冒「未处理的错误」）");
   });
 
   await check("S7 客户运单接口按建单时间翻页时有 id 兜底（建单时间并列跨页时一张拿两次、一张拿不到，复查 dsh 第 1 轮）", async () => {

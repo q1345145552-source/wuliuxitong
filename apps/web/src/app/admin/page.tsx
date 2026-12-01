@@ -3364,7 +3364,8 @@ export default function AdminHomePage() {
                   } else {
                     setToast(`导入完成：成功 ${success}，失败 ${fail}，失败明细见弹窗`);
                   }
-                  await loadOrders();
+                  // 列表这次没刷上不算导入失败：加载器失败后自己会排重试（推送断着时 10 秒兜底在拉），这里接住别冒「未处理的错误」（复查 dsh 第 2 轮）
+                  await loadOrders().catch(() => {});
                 }} style={{ border: "none", borderRadius: 8, padding: "8px 14px", background: "var(--c-blue)", color: "var(--white)", fontWeight: 600, cursor: "pointer" }}>
                   {batchLoading ? `导入中 ${batchProgress.current}/${batchRows.length}` : "开始导入"}
                 </button>

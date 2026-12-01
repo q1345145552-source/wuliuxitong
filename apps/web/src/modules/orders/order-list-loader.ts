@@ -41,6 +41,10 @@ export function createOrderListLoader<T>(hooks: OrderListLoaderHooks<T>) {
   let retryDelay = ORDER_RETRY_FIRST_MS;
   let retryTimer: unknown = null;
   let stopped = false;
+  /** 最近一次出发的号 */
+  let latestSeq = 0;
+  /** 排着重试的那次失败的号（0 = 没排）：只有不比它旧的成功才算「补上了」 */
+  let failureSeq = 0;
 
   const cancelRetry = () => {
     if (retryTimer !== null) clearTimer(retryTimer);
@@ -62,19 +66,29 @@ export function createOrderListLoader<T>(hooks: OrderListLoaderHooks<T>) {
 
   const load = async (): Promise<OrderListOutcome> => {
     const ticket = gate.begin(null);
+    latestSeq = ticket.seq;
     let list: T[];
     try {
       list = await hooks.fetchList();
     } catch (error) {
       if (gate.superseded(ticket)) return "applied"; // 比它后发的已经成功显示了：列表是新的，这次的失败不用说
+      // 比它后发的还在路上：让后发的那次说了算（成功就刷上了；失败它自己报、自己排重试），这次不报错、不排重试
+      //（复查 dsh 第 2 轮：开页那次失败、断线重连补拉的那次还在路上，原来会写一条清不掉的「加载失败」）
+      if (ticket.seq !== latestSeq) return "stale";
       hooks.onFail();
+      failureSeq = ticket.seq;
       scheduleRetry();
       throw error;
     }
     if (!gate.accept(ticket, null)) return gate.covered(ticket, null) ? "applied" : "stale";
     hooks.apply(list);
-    retryDelay = ORDER_RETRY_FIRST_MS;
-    cancelRetry();
+    // 只有不比那次失败旧的成功才算补上了：更早发出的成功（比如删单前就在路上的那次）照样写进列表，
+    // 但不能把删单后失败排的重试取消 —— 不然刚删的单又出现、也没人再拉（复查 dsh 第 2 轮）
+    if (ticket.seq >= failureSeq) {
+      failureSeq = 0;
+      retryDelay = ORDER_RETRY_FIRST_MS;
+      cancelRetry();
+    }
     return "applied";
   };
 

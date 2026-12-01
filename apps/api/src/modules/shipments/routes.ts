@@ -525,7 +525,8 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
     /* order=id（2026-12-01 全系统审查 A3）：前端「整份拉完」时按 id 翻页 —— 按修改时间排的话，拉第 1 页和第 3 页之间有人装柜 / 推状态，
        那几张就挪到最前面，后面几页整体错一格：有的两页都拿到、被改的那几张一页都没拿到。按 id 排不会挪。
        不传跟以前一样（按修改时间倒序）；前端拿回来会自己排回原来的顺序。 */
-    const orderBy: Prisma.ShipmentOrderByWithRelationInput[] = String(req.query.order ?? "").trim() === "id"
+    const orderById = String(req.query.order ?? "").trim() === "id";
+    const orderBy: Prisma.ShipmentOrderByWithRelationInput[] = orderById
       ? [{ id: "asc" }]
       : [{ updatedAt: "desc" }, { id: "desc" }];
     const [total, rows] = await prisma.$transaction(async (tx) => [
@@ -688,7 +689,8 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
       });
       return;
     }
-    ok(res, { items, page, pageSize, total });
+    // appliedOrder：认了 order=id 就说一声（老后端不说），前端据此判断超上限时能不能按「留最近建的」取页（2026-12-01 复查 dsh 第 2 轮）
+    ok(res, { items, page, pageSize, total, ...(orderById ? { appliedOrder: "id" } : {}) });
   });
 
   // 按需加载单个订单的产品图
