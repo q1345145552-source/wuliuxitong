@@ -1,8 +1,10 @@
-// Replace these conspicuous placeholders with verified operator details before publication.
+// Keep these company details consistent with the official website, doublehcargo.com.
 export const legalInfo = {
-  companyEn: "【待填：公司英文名】",
-  companyTh: "【待填：公司泰文名】",
-  address: "【待填：公司地址】",
-  email: "【待填：联系邮箱】",
+  companyEn: "Double H Cargo (Thailand) Co., Ltd.",
+  companyTh: "บริษัท ดับเบิ้ล เอช คาร์โก (ประเทศไทย) จำกัด",
+  addressTh: "44/34 ม. 5 ต.หนองป่าครั่ง อ.เมืองเชียงใหม่ จ.เชียงใหม่",
+  addressEn: "44/34 Moo 5, Nong Pa Khrang, Mueang Chiang Mai, Chiang Mai",
+  email: "admin@doublehcargo.com",
+  website: "https://doublehcargo.com",
   effectiveDate: "2026-12-01",
 } as const;

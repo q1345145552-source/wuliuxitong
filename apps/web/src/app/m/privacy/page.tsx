@@ -8,9 +8,17 @@ import styles from "./page.module.css";
 const sections = ["Who", "Collect", "No", "Use", "Share", "Keep", "Rights", "Children", "Changes", "Contact"] as const;
 
 export default function PrivacyPage() {
-  const { t } = useLanguage();
-  const text = (key: MessageKey) => t(key).replace(/\{(companyEn|companyTh|address|email)\}/g,
-    (_, field: "companyEn" | "companyTh" | "address" | "email") => legalInfo[field]);
+  const { language, t } = useLanguage();
+  const text = (key: MessageKey) => t(key).split(/(\{(?:companyEn|companyTh|address|email|website)\})/g).map((part, index) => {
+    switch (part) {
+      case "{companyEn}": return legalInfo.companyEn;
+      case "{companyTh}": return legalInfo.companyTh;
+      case "{address}": return language === "th" ? legalInfo.addressTh : legalInfo.addressEn;
+      case "{email}": return <a key={index} href={`mailto:${legalInfo.email}`}>{legalInfo.email}</a>;
+      case "{website}": return <a key={index} href={legalInfo.website} target="_blank" rel="noopener noreferrer">{legalInfo.website}</a>;
+      default: return part;
+    }
+  });
   return <main className={styles.policy}>
     <p>{t("privacyEffective")}: <time dateTime={legalInfo.effectiveDate}>{legalInfo.effectiveDate}</time></p>
     {sections.map(section => <section key={section}>
