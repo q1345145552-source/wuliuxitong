@@ -64,6 +64,13 @@
 - **审查**（老板「Double H 那部分也开个新 Claude 审一下」→ 一个 opus5-high 子代理只读，原文 `.audit/2026-12-01/agent-warehouse/claude-doubleh.md`）：**可以上线**，没有必须修。采纳：把 `test-mobile-orders` / `test-mobile-tracking` 登记进 package.json 和 ci.yml 构建组（核过只引 .ts）、两个测试失败时打出哪条红（改坏一处实测退出码 1、打出断言原文）。没采纳：选着仓搜别的仓单号显示「没有结果」（跟状态筛选一样按「且」叠、有清除）、认不出的仓不显示名字（Double H 只许泰文英文）。它还核到：那个窗口现在是 b51ba3e + 4afe88d + bf1a1af、没有没提交的；试合 `orders/routes.ts` 能自动合，`package.json` / `ci.yml` / `AgentShipments.tsx` 会冲突（都是代理那块，前两个两边都留）。
 - 12-02 只读：GitHub main、服务器都还是 b1da572，那个窗口还没推、没上线。
 
+## 合并（12-02，老板「那个窗口正在上线，你监控一下。好了你直接合」）
+- 那个窗口（`claude/phone-smooth`）12-02 北京 02:49 上线 `8831e7c`：服务器日志 DEPLOY_EXIT=0、HEAD 8831e7c、api / web 容器 UTC 12-01 18:49 新建 healthy（我盯日志的后台循环用了 `S="ssh …"; $S` 的写法，zsh 不拆变量，静默卡住了 —— 是那个窗口提醒的，已停；上线结果是直接 ssh 核的）。
+- 本机先提交 `dacf871`（就是上面那 23 个文件），再合 `8831e7c` → `d318c31`。冲突 4 处都两边留：`ci.yml`、`package.json`（它加的 `test:list-loading` + 我加的三个）、`journal.md`（我这段在上）、`AgentShipments.tsx`（它加的手机一单一块 + 我加的仓库）。它的手机卡片第一行补上仓库名：「深圳仓 · 到仓 2026-11-25 · 普货」，没仓库的单不显示空位。`orders/routes.ts` 自动合（它把 `/client/orders` 排序改成建单时间 + id，离我加的仓库筛选 10 多行）。
+- 合完页面真跑测试先红了一次（`window is not defined`：它新引的 `useIsPhone` 在假 React 里没有 window）→ 测试里替身掉 `useIsPhone` / `ShipmentPhoneList`，加 A9「手机上一单一块，卡片第一行带仓库名」→ 9/9。
+- 又合 GitHub `fc296fa`（8831e7c + 一条上线日志，只有 journal 冲突，两段都留、我这段在上）。
+- 合并后（d318c31，干净副本，一次性库 55533）：构建组 92/92（多了那个窗口的 `test:list-loading` 等）、连库组 44/44（fc296fa 只多日志，没重跑）。浏览器（Orca 内置，一次性库 55532 + 临时后台 4551 / 前端 3251，代理 zzagent）：电脑宽仓库下拉 + 仓库列在；390 宽是卡片、第一行带仓库名、没有大表头；控制台 0 条报错。都关了，`next-env.d.ts` 已还原。
+
 ## 没做 / 待办
-- 没提交、没推、没上线。`apps/web/next-env.d.ts` 是开发服务器改的，已还原、不进提交。
-- 老板说「上」时：先 `git fetch` 对齐 GitHub main（开工时 = b1da572），只提交上面 12 个文件，没有迁移。
+- 已提交 `dacf871`、合了 `8831e7c`（`d318c31`）和 `fc296fa`；**没推、没上线**。`apps/web/next-env.d.ts` 是开发服务器改的，已还原、不进提交。
+- 老板说「上」时：先 `git fetch` 看 GitHub main 还是不是 fc296fa（不是就再合一次、重跑），快进推到 main，服务器 `nohup setsid bash deploy.sh`；没有迁移。上完核：HEAD、容器、后端 0 报错、外网 /agent、/m 200；登录后的页面请老板（或用代理测试账号）选一个仓、导出一次、手机上看一眼卡片。
