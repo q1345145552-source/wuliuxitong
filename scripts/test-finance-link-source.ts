@@ -106,6 +106,8 @@ const FULL_ROW = {
   id: "order-id", orderNo: "ORD1", shipmentId: "ship-id", approvalStatus: "approved", itemName: "x", productQuantity: 1,
   lengthCm: "1", widthCm: "1", heightCm: "1", cargoType: "normal", shipDate: "2026-10-01", createdAt: "2026-10-01T03:15:00.000Z",
   receiverNameTh: "收件人", receiverPhoneTh: "0899", receiverAddressTh: "地址",
+  // 国内仓（2026-12-01 代理运单分仓库时加进 loadShipmentRows）：财务那份约定里没有，不许跟着带出去
+  warehouseId: "wh_yiwu_01",
   products: [{ itemName: "x", domesticTrackingNo: "SF1", productQuantity: 1, lengthCm: 50, widthCm: 40, heightCm: 30, packageCount: 2, weightKg: 9, cargoType: "normal" }],
   // 将来谁给那一行加了这些，也带不出去
   batchNo: "MEDU1234567", containerNo: "MEDU1234567", receivableAmountCny: 8765.43, operatorName: "员工", remark: "内部备注",
@@ -411,6 +413,16 @@ check("W3 代理端四个函数只加了 export，别的路由照旧用；列表
   assert.match(bodyOf("export async function loadAgentClients(", "function queryText"), /if \(!auth\.agentId \|\| !auth\.companyId\) return \[\];/, "agentId 为空必须回空，不能放大范围");
   // 普通客户拼的那个身份不带 agentId：行为上现在看不出差别（上面钉着只读这两个字段），这里点名防以后放大范围
   assert.ok(read("apps/api/src/modules/finance-link/routes.ts").includes('const agentId = link.role === "agent" ? link.agentId ?? "" : "";'));
+});
+
+check("W3b 财务运单列表只挑约定的四个筛选往下传：代理端 2026-12-01 起认「仓库」，财务自己的「仓」是海外仓编号，带进来会把单全筛没", () => {
+  const src = read("apps/api/src/modules/finance-link/routes.ts");
+  const picks = [...src.matchAll(/const filters = \{([^}]*)\};/g)];
+  assert.equal(picks.length, 1, "财务运单列表挑筛选的那一句找不到了，或者不止一处");
+  const keys = [...picks[0][1].matchAll(/(\w+):/g)].map((m) => m[1]).sort();
+  assert.deepEqual(keys, ["clientId", "keyword", "statusGroup", "trackingNo"]);
+  // 代理端那个读筛选的函数确实会读仓库 —— 所以上面这句只挑四个才要紧
+  assert.match(read("apps/api/src/modules/agent-portal/routes.ts"), /warehouseId: queryText\(req, "warehouseId", 40\)/);
 });
 
 check("W4 代理前缀保留字里有 login：授权页放 /login 下面不占新字", () => {

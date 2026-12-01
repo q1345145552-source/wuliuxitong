@@ -471,6 +471,89 @@ async function dbChecks(): Promise<void> {
       assert.equal(outRange.total, 0);
     });
 
+    await check("/agent/shipments 按仓库筛（2026-12-01 代理分仓库）：行里带订单上的仓（跟运单记的不一样时也是订单的）；列表、导出都在后端按仓筛、回包说按哪个仓筛的，能跟客户 / 状态 / 勾选叠；客户自己的 /client/orders（Double H 用）也按仓筛", async () => {
+      // 造临时数据也放进 try：建到一半出错，finally 照样清（dsh 审查第 3 轮）
+      try {
+        // 临时给甲客一加一张别的仓的已审单（测完删掉，后面的检查照旧只看到 ZZB3A1）。
+        // 夹具里乙的 ZZB3B1 也在 wh_zz_b3：甲按这个仓筛也只能出自己那张
+        await prisma.order.create({
+          data: {
+            id: `${P}o_a1w2`, companyId: CO, clientId: `${P}ca1`, warehouseId: "wh_zz_b3_two", itemName: "甲货品仓二", productQuantity: 1, packageCount: 2, packageUnit: "箱",
+            transportMode: "sea", receiverNameTh: "收件人", receiverPhoneTh: "0811111111", receiverAddressTh: "甲地址仓二", approvalStatus: "approved", shipDate: "2026-09-01",
+          },
+        });
+        await prisma.shipment.create({
+          data: { id: `${P}s_a1w2`, companyId: CO, orderId: `${P}o_a1w2`, trackingNo: "ZZB3A1W2", parentTrackingNo: null, currentStatus: "loaded", warehouseId: "wh_zz_b3_two" },
+        });
+        /* 再加一张「订单记 ord 仓、父运单记 ship 仓」的（2026-12-01 两家审查）：正常页面造不出来，专门钉住代理按**订单上的仓**走
+           （跟客户运单页同一个字段），以后谁把筛选或显示换成运单的仓，这里会红 */
+        await prisma.order.create({
+          data: {
+            id: `${P}o_a1w3`, companyId: CO, clientId: `${P}ca1`, warehouseId: "wh_zz_b3_ord", itemName: "甲货品仓三", productQuantity: 1, packageCount: 2, packageUnit: "箱",
+            transportMode: "sea", receiverNameTh: "收件人", receiverPhoneTh: "0811111111", receiverAddressTh: "甲地址仓三", approvalStatus: "approved", shipDate: "2026-09-01",
+          },
+        });
+        await prisma.shipment.create({
+          data: { id: `${P}s_a1w3`, companyId: CO, orderId: `${P}o_a1w3`, trackingNo: "ZZB3A1W3", parentTrackingNo: null, currentStatus: "loaded", warehouseId: "wh_zz_b3_ship" },
+        });
+        const nos = (d: any) => d.items.map((i: any) => i.trackingNo).sort();
+        const all = await okData(A, "/agent/shipments");
+        assert.deepEqual(nos(all), ["ZZB3A1", "ZZB3A1W2", "ZZB3A1W3"]);
+        assert.equal(all.appliedWarehouseId, null, "没筛仓：回包说 null（页面靠这个字段在不在认出老后台）");
+        const whOf = new Map(all.items.map((i: any) => [i.trackingNo, i.warehouseId]));
+        assert.equal(whOf.get("ZZB3A1"), "wh_zz_b3", "行里要带订单上的仓");
+        assert.equal(whOf.get("ZZB3A1W2"), "wh_zz_b3_two");
+        assert.equal(whOf.get("ZZB3A1W3"), "wh_zz_b3_ord", "订单和运单记的仓不一样时，显示订单上的");
+        const one = await okData(A, "/agent/shipments?warehouseId=wh_zz_b3");
+        assert.equal(one.total, 1, "total 要按仓筛完再数");
+        assert.deepEqual(nos(one), ["ZZB3A1"], "乙在同一个仓的单不许出来");
+        assert.equal(one.appliedWarehouseId, "wh_zz_b3", "回包要说按哪个仓筛的");
+        const two = await okData(A, "/agent/shipments?warehouseId=wh_zz_b3_two");
+        assert.equal(two.total, 1);
+        assert.deepEqual(nos(two), ["ZZB3A1W2"]);
+        const byOrder = await okData(A, "/agent/shipments?warehouseId=wh_zz_b3_ord");
+        assert.deepEqual(nos(byOrder), ["ZZB3A1W3"], "按订单上的仓筛得到");
+        const byShip = await okData(A, "/agent/shipments?warehouseId=wh_zz_b3_ship");
+        assert.equal(byShip.total, 0, "按运单上的仓筛不到（筛的是订单上的仓）");
+        const none = await okData(A, "/agent/shipments?warehouseId=wh_nope");
+        assert.equal(none.total, 0, "认不出的仓 = 查不到，不报错");
+        const blank = await okData(A, "/agent/shipments?warehouseId=%20");
+        assert.equal(blank.total, 3, "空着（只有空格）= 不筛");
+        assert.equal(blank.appliedWarehouseId, null, "只有空格 = 没筛，回包说 null");
+        const stacked = await okData(A, `/agent/shipments?warehouseId=wh_zz_b3_two&clientId=${P}ca1&statusGroup=transit`);
+        assert.deepEqual(nos(stacked), ["ZZB3A1W2"], "仓库 + 客户 + 状态都对上才出");
+        const otherClient = await okData(A, `/agent/shipments?warehouseId=wh_zz_b3_two&clientId=${P}ca2`);
+        assert.equal(otherClient.total, 0, "仓库对、客户不对 → 空");
+        const ex = await okData(A, "/agent/shipments/export-data?warehouseId=wh_zz_b3_two");
+        assert.deepEqual(nos(ex), ["ZZB3A1W2"], "导出跟列表同一套按仓筛");
+        assert.equal(ex.items[0].warehouseId, "wh_zz_b3_two", "导出的行也要带仓（「所属仓库」那一列）");
+        assert.equal(ex.appliedWarehouseId, "wh_zz_b3_two", "导出回包也要说按哪个仓筛的");
+        const exAll = await okData(A, "/agent/shipments/export-data");
+        assert.equal(exAll.appliedWarehouseId, null);
+        const exOrd = await okData(A, "/agent/shipments/export-data?warehouseId=wh_zz_b3_ord");
+        assert.deepEqual(nos(exOrd), ["ZZB3A1W3"], "导出也按订单上的仓");
+        assert.equal(exOrd.items[0].warehouseId, "wh_zz_b3_ord");
+        const exPicked = await okData(A, `/agent/shipments/export-data?warehouseId=wh_zz_b3&orderIds=${P}o_a1,${P}o_a1w2`);
+        assert.deepEqual(nos(exPicked), ["ZZB3A1"], "勾了两张、仓库只选一个：只导那个仓的");
+        // 客户自己的运单接口 /client/orders 也认仓库（2026-12-01 老板「Double H 那个也加上仓库」，Double H 运单列表用；湘泰客户端不传它）。
+        // 这三张都是甲客一的：按订单的仓在后台筛、total 是筛完的、认不出空、只有空格不筛、能跟状态叠
+        const cAll = await okData(tokens.client, "/client/orders");
+        assert.equal(cAll.total, 3);
+        const cTwo = await okData(tokens.client, "/client/orders?warehouseId=wh_zz_b3_two");
+        assert.equal(cTwo.total, 1, "客户接口的 total 要按仓筛完再数");
+        assert.deepEqual(nos(cTwo), ["ZZB3A1W2"]);
+        assert.equal(cTwo.items[0].warehouseId, "wh_zz_b3_two");
+        assert.deepEqual(nos(await okData(tokens.client, "/client/orders?warehouseId=wh_zz_b3_ord")), ["ZZB3A1W3"], "客户接口也按订单上的仓");
+        assert.equal((await okData(tokens.client, "/client/orders?warehouseId=wh_zz_b3_ship")).total, 0);
+        assert.equal((await okData(tokens.client, "/client/orders?warehouseId=wh_nope")).total, 0, "认不出的仓 = 查不到，不报错");
+        assert.equal((await okData(tokens.client, "/client/orders?warehouseId=%20")).total, 3, "只有空格 = 不筛");
+        assert.deepEqual(nos(await okData(tokens.client, "/client/orders?warehouseId=wh_zz_b3&statusGroup=transit")), ["ZZB3A1"], "仓库 + 状态都对上才出");
+      } finally {
+        await prisma.shipment.deleteMany({ where: { id: { in: [`${P}s_a1w2`, `${P}s_a1w3`] } } });
+        await prisma.order.deleteMany({ where: { id: { in: [`${P}o_a1w2`, `${P}o_a1w3`] } } });
+      }
+    });
+
     await check("/agent/shipments/track：自己的单给客户视角（柜号抹掉、无操作人、司机和签收照片照给）", async () => {
       const d = await okData(A, "/agent/shipments/track?trackingNo=ZZB3A1");
       assert.equal(d.viewerRole, "agent");

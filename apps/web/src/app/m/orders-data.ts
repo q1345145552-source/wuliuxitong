@@ -5,19 +5,21 @@ import { classifyStatusGroup, type ClientStatusGroup } from "../../../../../pack
 export const ORDER_PAGE_SIZE = 20;
 export type OrderFilter = "all" | ClientStatusGroup;
 // Keep only customer-visible fields in the in-memory list cache.
+// warehouseId (2026-12-01): the China warehouse the customer chose when booking; shown on the card and used as a filter.
 export type MobileOrder = {
   id: string; trackingNo: string; itemName: string; packageCount: number | null;
   packageUnit: string | null; transportMode: string; currentStatus: string | null;
-  statusGroup: ClientStatusGroup; updatedAt: string;
+  statusGroup: ClientStatusGroup; updatedAt: string; warehouseId: string;
 };
 type ApiOrder = MobileOrder & { logisticsRecords?: { changedAt: string }[] };
 type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number };
 
-export async function fetchMobileOrders(page: number, filter: OrderFilter, query: string, signal: AbortSignal, pageSize = ORDER_PAGE_SIZE) {
+export async function fetchMobileOrders(page: number, filter: OrderFilter, query: string, signal: AbortSignal, pageSize = ORDER_PAGE_SIZE, warehouse = "") {
   const number = query.trim();
   const fetchPage = (field?: "trackingNo" | "domesticTrackingNo") => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (filter !== "all") params.set("statusGroup", filter);
+    if (warehouse) params.set("warehouseId", warehouse);
     if (number && field) params.set(field, number);
     return requestMobileApi<OrderPage>(`/client/orders?${params}`, { signal });
   };
@@ -27,6 +29,9 @@ export async function fetchMobileOrders(page: number, filter: OrderFilter, query
   const items = new Map<string, MobileOrder>();
   for (const result of results) for (const row of result.items) {
     if (!row.trackingNo) continue;
+    // The API filters by warehouse; drop any other warehouse's row too, so an older API that ignores the
+    // parameter can never show another warehouse's cargo under this filter. Empty pages keep loading (see the list page).
+    if (warehouse && row.warehouseId !== warehouse) continue;
     const timestamps = [row.updatedAt, ...(row.logisticsRecords ?? []).map(log => log.changedAt)]
       .filter(value => Number.isFinite(Date.parse(value)));
     const updatedAt = timestamps.sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? "";
@@ -35,6 +40,7 @@ export async function fetchMobileOrders(page: number, filter: OrderFilter, query
       packageCount: row.packageCount, packageUnit: row.packageUnit,
       transportMode: row.transportMode, currentStatus: row.currentStatus,
       statusGroup: row.statusGroup ?? classifyStatusGroup(row.currentStatus), updatedAt,
+      warehouseId: row.warehouseId ?? "",
     });
   }
   return { items: [...items.values()], total: Math.max(...results.map(result => result.total)) };

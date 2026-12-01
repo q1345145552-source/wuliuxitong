@@ -119,6 +119,11 @@ export interface AgentShipmentItem {
   domesticTrackingNo: string | null;
   cargoType: string;
   shipDate: string | null;
+  /**
+   * 国内仓 id（wh_yiwu_01 …，2026-12-01 加），显示走 warehouseLabelFromId。
+   * 标成可选：上线那一刻前端可能先换、后端还是老的，没有这个字段时显示「—」，不许白屏（CLAUDE.md #22）
+   */
+  warehouseId?: string;
   receiverNameTh: string;
   receiverPhoneTh: string;
   receiverAddressTh: string;
@@ -135,6 +140,8 @@ export interface AgentShipmentQuery {
   keyword?: string;
   dateFrom?: string;
   dateTo?: string;
+  /** 国内仓 id，完全相等（2026-12-01 代理分仓库） */
+  warehouseId?: string;
 }
 export interface AgentShipmentList {
   items: AgentShipmentItem[];
@@ -142,13 +149,27 @@ export interface AgentShipmentList {
   pageSize: number;
   total: number;
   clients: Array<{ clientId: string; name: string }>;
+  /**
+   * 这次按哪个仓筛的（没筛 = null，2026-12-01）。**没有这个字段 = 后台还是老版本**（上线出问题退回旧版时）：
+   * 它不认仓库、给的是全部仓的单，页面选了仓时不能拿来显示 / 导出（见 isStaleWarehouseBackend）
+   */
+  appliedWarehouseId?: string | null;
+}
+/**
+ * 页面选了仓，后台却没按这个仓筛：回包里没有 appliedWarehouseId（老后台，2026-12-01 审查），
+ * 或者有、但跟选的不是同一个（审查第 3 轮加固：两边传错 / 转发改了参数）—— 都别把回来的单当成选的那个仓的。
+ * ⚠️ 只拿「这一次条件」的回包来问（列表那边先按条件对过，导出用的是这次导出的直接回包），所以比值不会误报。
+ */
+export function isStaleWarehouseBackend(selectedWarehouseId: string | undefined, reply: { appliedWarehouseId?: string | null } | null | undefined): boolean {
+  if (!selectedWarehouseId || !reply) return false;
+  return !("appliedWarehouseId" in reply) || reply.appliedWarehouseId !== selectedWarehouseId;
 }
 export function fetchAgentShipments(query: AgentShipmentQuery): Promise<AgentShipmentList> {
   return apiRequest<AgentShipmentList>(`${apiBaseUrl()}/agent/shipments${qs({ ...query })}`);
 }
 export function fetchAgentShipmentExportData(
   query: Omit<AgentShipmentQuery, "page" | "pageSize"> & { orderIds?: string[] },
-): Promise<{ items: AgentShipmentItem[]; total: number }> {
+): Promise<{ items: AgentShipmentItem[]; total: number; appliedWarehouseId?: string | null }> {
   const { orderIds, ...rest } = query;
   return apiRequest(`${apiBaseUrl()}/agent/shipments/export-data${qs({ ...rest, orderIds: orderIds?.length ? orderIds.join(",") : undefined })}`);
 }

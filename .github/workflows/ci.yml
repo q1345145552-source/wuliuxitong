@@ -410,6 +410,16 @@ jobs:
       # 网址变了只重置列表那一块，加 / 减金额提交到一半换网址，弹窗、「提交中」、提交编号、办完的提示都不丢（不然再交一次就是第二笔）
       - name: Test client balance page behavior
         run: npm run test:client-balance-page-behavior
+      # 代理「运单」页真跑（假 React + 真页面，2026-12-01 代理按仓库分）：换条件等结果 / 没取到时不摆上一个条件的单（不然选了深圳仓表格是别的仓的）、
+      # 悄悄重拉照旧、旧后台不认仓库时不显示不导出叫刷新、换仓回第 1 页清勾选、导出带仓和「所属仓库」
+      - name: Test agent shipments page behavior
+        run: npm run test:agent-shipments-page-behavior
+      # Double H 客户界面（/m）运单列表和详情（2026-12-01 加仓库时登记进来；Double H 别的 test-mobile-* 原来就没登记，没动）：
+      # 请求带仓库、页面自己挑掉别的仓的单（旧后台兜底）、缓存 key 和四处重置带仓库、详情一行仓库；不连库、只引 .ts（CLAUDE.md #46）
+      - name: Test Double H orders list
+        run: npm run test:mobile-orders
+      - name: Test Double H tracking detail
+        run: npm run test:mobile-tracking
       # 拆派仓只读接口到点就走（2026-10-14）：Node 22 的 fetch 带 redirect:"error" 时，读响应体中途碰上垃圾回收 abort() 就失灵、
       # 一挂 300 秒（10-12 这里 V9 等了 300333ms）。不连库：假服务器 + 强制回收内存，看是不是按时断开、连接真断了。
       # ⚠️ 只有 Node 22 照得出老毛病（本机 Node 24 照不出），所以这项必须在 CI 跑

@@ -141,6 +141,13 @@ interface ShipmentFilters {
   keyword?: string;
   dateFrom?: string;
   dateTo?: string;
+  /**
+   * 国内仓（wh_yiwu_01 …），完全相等（2026-12-01 老板：代理运单要跟员工 / 客户运单页一样能分仓库）。
+   * 按订单上的仓筛，跟客户运单页同一个字段；员工 / 超管列表用的是父运单上的仓。页面上能走到的改仓库的路
+   * （客户预报、员工建单 / 批量、确认收货、编辑运单框、到货通知）都是订单和父运单一起改（线上 12-01 查过 3525 张全一致）。
+   * 例外：只给超管的旧接口 /staff/orders/patch-shipment-bundle 不拦子单 id，手工拿子单 id 改仓会只改订单 + 子单（页面只传父单）。
+   */
+  warehouseId?: string;
 }
 
 /**
@@ -159,6 +166,7 @@ export async function listScopedOrderIds(
   const where: Prisma.OrderWhereInput = {
     companyId: auth.companyId,
     clientId: filters.clientId ? filters.clientId : { in: clientIds },
+    ...(filters.warehouseId ? { warehouseId: filters.warehouseId } : {}),
     approvalStatus: { in: VISIBLE_APPROVAL_STATUSES },
     /* 整柜的单不进代理端运单列表（老板 2026-09-23：不想混在一起）。
        ⚠️ 写成 AND 一条：下面 trackingNo 那行用的也是 `shipments` 键，直接加会被盖掉。
@@ -230,6 +238,8 @@ export async function loadShipmentRows(auth: AgentAuth, orderIds: string[], clie
       domesticTrackingNo: true,
       cargoType: true,
       shipDate: true,
+      // 国内仓（2026-12-01 代理分仓库）：列表「仓库」一列、导出「所属仓库」
+      warehouseId: true,
       receiverNameTh: true,
       receiverPhoneTh: true,
       receiverAddressTh: true,
@@ -312,6 +322,7 @@ export async function loadShipmentRows(auth: AgentAuth, orderIds: string[], clie
         domesticTrackingNo: ship?.currentStatus === "pendingInbound" ? ship.domesticTrackingNo : o.domesticTrackingNo,
         cargoType: o.cargoType,
         shipDate: o.shipDate,
+        warehouseId: o.warehouseId,
         receiverNameTh: o.receiverNameTh,
         receiverPhoneTh: o.receiverPhoneTh,
         receiverAddressTh: o.receiverAddressTh,
@@ -348,6 +359,10 @@ export function readShipmentFilters(req: HttpRequest): ShipmentFilters | string 
     keyword: queryText(req, "keyword", 60),
     dateFrom,
     dateTo,
+    /* 仓库只做完全相等、不校验：认不出的值等于查不到（跟员工 / 客户运单页一样），不报错。
+       ⚠️ 财务对接（finance-link/routes.ts 运单列表）也调这个函数，但它只挑四个筛选往下传，不会带上仓库 ——
+       财务那边自己的「仓」是海外仓编号，跟这里的国内仓不是一回事，别让它传进来。 */
+    warehouseId: queryText(req, "warehouseId", 40),
   };
 }
 
@@ -523,6 +538,9 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
       total: allIds.length,
       // 下拉筛选用：名下客户（唛头 + 名字）
       clients: clients.map((c) => ({ clientId: c.id, name: c.name })),
+      /* 这次按哪个仓筛的（没筛 = null，2026-12-01 审查）：页面选了仓、回包却没有这个字段 = 后台还是老版本（上线出问题退回旧版时），
+         老后台不认仓库、给的是全部仓的单 —— 页面据此不显示、叫刷新，不把全部仓的单当成那个仓的给人看 */
+      appliedWarehouseId: filters.warehouseId ?? null,
     });
   });
 
@@ -556,7 +574,8 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
     for (let i = 0; i < ids.length; i += 500) {
       items.push(...(await loadShipmentRows(auth, ids.slice(i, i + 500), clientNames)));
     }
-    ok(res, { items, total: items.length });
+    // appliedWarehouseId 同列表：页面选了仓、回包没有它 = 老后台，不生成文件（不把全部仓的单导成「那个仓的」）
+    ok(res, { items, total: items.length, appliedWarehouseId: filters.warehouseId ?? null });
   });
 
   /* ===== 物流轨迹（3.2 / 3.5 / 3.11）：先判归属，再给客户视角 ===== */

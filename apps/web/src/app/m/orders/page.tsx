@@ -6,6 +6,7 @@ import { useDemoState } from "../demo-state";
 import { useLanguage } from "../language-provider";
 import { fetchMobileOrders, mobileOrderDate, mobileStatusKey, mobileUnitKey, ORDER_PAGE_SIZE, type OrderFilter } from "../orders-data";
 import { emptyOrdersCache, useOrdersState } from "../orders-state";
+import { warehouses, warehouseKeys } from "../prealert-data";
 import s from "../subpages.module.css";
 
 function Orders() {
@@ -15,7 +16,9 @@ function Orders() {
   const { cache, setCache } = useOrdersState();
   const query = incoming !== list.source ? incoming : list.query;
   const filter = incoming !== list.source ? "all" : list.filter;
-  const key = JSON.stringify([filter, query.trim()]);
+  // China warehouse filter (2026-12-01): "" = all; a new incoming search starts from all warehouses, like the status filter.
+  const warehouse = incoming !== list.source ? "" : list.warehouse;
+  const key = JSON.stringify([filter, query.trim(), warehouse]);
   const saved = useRef(cache);
   saved.current = cache;
   const [loading, setLoading] = useState(false);
@@ -25,7 +28,7 @@ function Orders() {
   const hasMore = visible.page === 0 || visible.page * ORDER_PAGE_SIZE < visible.total;
 
   useEffect(() => {
-    if (incoming !== list.source) setList({ query: incoming, source: incoming, filter: "all", scroll: 0 });
+    if (incoming !== list.source) setList({ query: incoming, source: incoming, filter: "all", warehouse: "", scroll: 0 });
   }, [incoming, list.source, setList]);
 
   useLayoutEffect(() => {
@@ -51,7 +54,7 @@ function Orders() {
         let keepGoing: boolean;
         do {
           const page = current.page + 1;
-          const result = await fetchMobileOrders(page, filter, query, controller.signal);
+          const result = await fetchMobileOrders(page, filter, query, controller.signal, ORDER_PAGE_SIZE, warehouse);
           if (controller.signal.aborted) return;
           const merged = new Map(current.items.map(item => [item.trackingNo, item]));
           result.items.forEach(item => merged.set(item.trackingNo, item));
@@ -74,7 +77,7 @@ function Orders() {
     // Debounce typing; cancel both queued and in-flight work on a new filter/query.
     const timer = current.page === 0 ? window.setTimeout(() => { void load(); }, query.trim() ? 300 : 0) : undefined;
     return () => { window.clearTimeout(timer); controller.abort(); loadMore.current = null; };
-  }, [key, filter, query, setCache]);
+  }, [key, filter, query, warehouse, setCache]);
 
   useEffect(() => {
     if (loading || visible.error || !hasMore || !sentinel.current) return;
@@ -91,15 +94,16 @@ function Orders() {
   return <main className={s.content}>
     <div className={s.row}><h2>{t("myCargo")}</h2><Link href="/m/prealert">{t("newPrealert")}</Link></div>
     <label className={s.field}>{t("trackPlaceholder")}<input type="search" value={query} onChange={event => setList(value => ({ ...value, query: event.target.value, scroll: 0 }))} /></label>
+    <label className={s.field}>{t("warehouse")}<select value={warehouse} onChange={event => setList(value => ({ ...value, warehouse: event.target.value, scroll: 0 }))}><option value="">{t("all")}</option>{warehouses.map(w => <option key={w} value={w}>{t(warehouseKeys[w])}</option>)}</select></label>
     <div className={s.filters} role="group" aria-label={t("seeStatus")}>{(["all", "transit", "arrived", "delivered", "pending", "closed"] as const).map(value => <button key={value} aria-pressed={filter === value} onClick={() => changeFilter(value)}>{t(value)}</button>)}</div>
     <div className={s.stack}>{visible.items.map(order => <Link className={s.order} key={order.trackingNo} href={`/m/orders/${encodeURIComponent(order.trackingNo)}`} onClick={() => setList(value => ({ ...value, scroll: window.scrollY }))}>
       <div className={s.row}><strong>{order.trackingNo}</strong><span className={s.pill}>{t(mobileStatusKey(order.currentStatus, order.statusGroup))}</span></div>
-      <p>{order.itemName}</p><p>{order.packageCount ?? "—"} {t(mobileUnitKey(order.packageUnit, order.packageCount))} · {t(order.transportMode === "land" ? "road" : "sea")}</p>
+      <p>{order.itemName}</p><p>{order.packageCount ?? "—"} {t(mobileUnitKey(order.packageUnit, order.packageCount))} · {t(order.transportMode === "land" ? "road" : "sea")}{warehouseKeys[order.warehouseId] ? <> · {t(warehouseKeys[order.warehouseId])}</> : null}</p>
       <div className={s.row}><span>{t("orderUpdated")} <time dateTime={order.updatedAt || undefined}>{mobileOrderDate(order.updatedAt, language)}</time></span><span>{t("viewTrack")}</span></div>
     </Link>)}</div>
     {visible.error ? <div className={s.empty} role="alert"><p>{t("ordersFailed")}</p><button onClick={() => loadMore.current?.()}>{t("sessionRetry")}</button></div>
       : loading || visible.page === 0 ? <p className={s.hint} role="status" aria-busy="true">{t("ordersLoading")}</p>
-      : !visible.items.length && !hasMore ? <div className={s.empty}><h3>{t(query.trim() || filter !== "all" ? "noResults" : "ordersEmpty")}</h3>{(query.trim() || filter !== "all") && <><p>{t("checkNumber")}</p><button onClick={() => setList(value => ({ ...value, query: "", filter: "all", scroll: 0 }))}>{t("clear")}</button></>}</div> : null}
+      : !visible.items.length && !hasMore ? <div className={s.empty}><h3>{t(query.trim() || filter !== "all" || warehouse ? "noResults" : "ordersEmpty")}</h3>{(query.trim() || filter !== "all" || warehouse) && <><p>{t("checkNumber")}</p><button onClick={() => setList(value => ({ ...value, query: "", filter: "all", warehouse: "", scroll: 0 }))}>{t("clear")}</button></>}</div> : null}
     {!hasMore && !loading && !visible.error && <p className={s.hint} role="status">{t("ordersEnd")}</p>}
     <div ref={sentinel} aria-hidden="true" />
   </main>;

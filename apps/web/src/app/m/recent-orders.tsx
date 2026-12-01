@@ -13,7 +13,7 @@ export function RecentOrders() {
   const { items, error, retry } = useRecentOrders();
   const { setList } = useDemoState();
   return <section className={styles.recentPanel} aria-labelledby="recent-orders-title">
-    <div className={styles.sectionTitle}><h2 id="recent-orders-title">{t("recentOrders")}</h2><Link href="/m/orders" onClick={() => setList({ query: "", source: "", filter: "all", scroll: 0 })}>{t("viewAllOrders")}</Link></div>
+    <div className={styles.sectionTitle}><h2 id="recent-orders-title">{t("recentOrders")}</h2><Link href="/m/orders" onClick={() => setList({ query: "", source: "", filter: "all", warehouse: "", scroll: 0 })}>{t("viewAllOrders")}</Link></div>
     {items?.map(order => <Link className={styles.recentOrder} key={order.trackingNo} href={`/m/orders/${encodeURIComponent(order.trackingNo)}`}>
       <strong>{order.trackingNo}</strong>
       <span>{order.itemName}</span>

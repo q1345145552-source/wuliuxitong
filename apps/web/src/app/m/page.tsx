@@ -25,7 +25,7 @@ export default function MobileHome() {
     const number = query.trim();
     if (!number) { setInvalid(true); return; }
     setInvalid(false);
-    setList({ query: number, source: number, filter: "all", scroll: 0 });
+    setList({ query: number, source: number, filter: "all", warehouse: "", scroll: 0 });
     router.push(`/m/orders?q=${encodeURIComponent(number)}`);
   }
 

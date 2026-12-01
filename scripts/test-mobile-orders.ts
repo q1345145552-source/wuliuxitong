@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { fetchMobileOrders, mobileStatusKey, mobileOrderDate, mobileUnitKey } from "../apps/web/src/app/m/orders-data";
+import { readFileSync } from "node:fs";
+import { fetchMobileOrders, mobileStatusKey, mobileOrderDate, mobileUnitKey, ORDER_PAGE_SIZE } from "../apps/web/src/app/m/orders-data";
 import { SHIPMENT_STATUS_ZH } from "../apps/web/src/modules/shipment/shipment-status";
 import { dictionary } from "../apps/web/src/app/m/i18n";
 import { saveCustomerSession } from "../apps/web/src/app/m/customer-session";
@@ -52,7 +53,37 @@ async function main() {
     assert.equal(mobileOrderDate("2026-01-01T20:00:00Z", "en"), "02 Jan 2026");
     assert.equal(mobileUnitKey("箱"), "boxes");
     assert.equal(mobileUnitKey("bag"), "orderBags");
-    console.log(`PASS: page size, sparse-page totals, trimmed exact OR search, deduplication, privacy allowlist, all ${Object.keys(SHIPMENT_STATUS_ZH).length} status spellings, group fallback and Bangkok date`);
+    // China warehouse filter (2026-12-01): sent to the API, and any other warehouse's row is dropped too
+    // (an older API ignores the parameter); every row keeps its warehouseId for the card.
+    const sent: URL[] = [];
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input)); sent.push(url);
+      const row = (trackingNo: string, warehouseId: string) => ({ id: trackingNo, trackingNo, itemName: "x", packageCount: 1, packageUnit: "box",
+        transportMode: "sea", currentStatus: "loaded", statusGroup: "transit", updatedAt: "2026-01-01T00:00:00Z", warehouseId });
+      return Response.json({ code: "OK", data: { total: 2, page: 1, pageSize: 20, items: [row("YW1", "wh_yiwu_01"), row("SZ1", "wh_shenzhen_01")] } });
+    };
+    const yiwu = await fetchMobileOrders(1, "all", "", new AbortController().signal, ORDER_PAGE_SIZE, "wh_yiwu_01");
+    assert.equal(sent[0].searchParams.get("warehouseId"), "wh_yiwu_01");
+    assert.deepEqual(yiwu.items.map(o => o.trackingNo), ["YW1"], "another warehouse's row must not show under this filter");
+    assert.equal(yiwu.items[0].warehouseId, "wh_yiwu_01");
+    const everyWarehouse = await fetchMobileOrders(1, "all", "", new AbortController().signal);
+    assert.equal(sent[1].searchParams.has("warehouseId"), false);
+    assert.deepEqual(everyWarehouse.items.map(o => o.warehouseId), ["wh_yiwu_01", "wh_shenzhen_01"]);
+    await fetchMobileOrders(1, "all", "YW1", new AbortController().signal, ORDER_PAGE_SIZE, "wh_yiwu_01");
+    assert.deepEqual(sent.slice(2).map(u => u.searchParams.get("warehouseId")), ["wh_yiwu_01", "wh_yiwu_01"], "both exact number searches keep the warehouse");
+    // The list page wires the warehouse into the cache key, the request, the select, the card and every reset.
+    const page = readFileSync("apps/web/src/app/m/orders/page.tsx", "utf8");
+    assert.match(page, /const key = JSON\.stringify\(\[filter, query\.trim\(\), warehouse\]\);/);
+    assert.match(page, /fetchMobileOrders\(page, filter, query, controller\.signal, ORDER_PAGE_SIZE, warehouse\)/);
+    assert.match(page, /<select value=\{warehouse\} onChange=\{event => setList\(value => \(\{ \.\.\.value, warehouse: event\.target\.value, scroll: 0 \}\)\)\}><option value="">\{t\("all"\)\}<\/option>\{warehouses\.map\(/);
+    assert.match(page, /warehouseKeys\[order\.warehouseId\] \? <> · \{t\(warehouseKeys\[order\.warehouseId\]\)\}<\/> : null/);
+    assert.match(page, /\(query\.trim\(\) \|\| filter !== "all" \|\| warehouse\) &&/, "a warehouse-only empty result must offer Clear");
+    for (const file of ["apps/web/src/app/m/page.tsx", "apps/web/src/app/m/recent-orders.tsx", "apps/web/src/app/m/prealert/review/page.tsx", "apps/web/src/app/m/orders/page.tsx"]) {
+      const resets = readFileSync(file, "utf8").match(/setList\((?:value => \(\{ \.\.\.value, )?\{?[^)]*filter: "all"[^)]*\)/g) ?? [];
+      assert.ok(resets.length > 0, `${file}: list reset not found`);
+      for (const call of resets) assert.match(call, /warehouse: ""/, `${file} resets the list but keeps the warehouse`);
+    }
+    console.log(`PASS: page size, sparse-page totals, trimmed exact OR search, deduplication, privacy allowlist, all ${Object.keys(SHIPMENT_STATUS_ZH).length} status spellings, group fallback, Bangkok date, warehouse filter and resets`);
   } finally { globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
 }
-main().catch(() => { console.error("Mobile orders checks failed"); process.exitCode = 1; });
+main().catch((e) => { console.error("Mobile orders checks failed:", e instanceof Error ? e.message : e); process.exitCode = 1; });

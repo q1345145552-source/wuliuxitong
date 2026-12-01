@@ -6,6 +6,7 @@ import { useDemoState } from "../../demo-state";
 import { useLanguage } from "../../language-provider";
 import { MobileApiError } from "../../mobile-api";
 import { mobileUnitKey } from "../../orders-data";
+import { warehouseKeys } from "../../prealert-data";
 import { fetchMobileTracking, trackingStatus, trackingTime, type MobileTracking } from "../../tracking-data";
 import s from "../../subpages.module.css";
 
@@ -41,6 +42,7 @@ export default function Page() {
       <dt>{t("itemName")}</dt><dd>{order.itemName || "—"}</dd>
       <dt>{t("products")}</dt><dd>{order.products?.length ? order.products.map((product, i) => <p key={i}>{product.itemName} · {product.packageCount ?? "—"} {t(mobileUnitKey(order.packageUnit, product.packageCount))}</p>) : "—"}</dd>
       <dt>{t("trackingQuantity")}</dt><dd>{order.packageCount ?? "—"} {t(mobileUnitKey(order.packageUnit, order.packageCount))}</dd>
+      <dt>{t("warehouse")}</dt><dd>{order.warehouseId && warehouseKeys[order.warehouseId] ? t(warehouseKeys[order.warehouseId]) : "—"}</dd>
       <dt>{t("trackingRecipient")}</dt><dd>{order.receiverNameTh || "—"}</dd>
       <dt>{t("receiver")}</dt><dd>{order.receiverAddressTh || "—"}</dd>
     </dl></section>

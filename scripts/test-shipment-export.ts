@@ -40,6 +40,18 @@ function loadModule(rel: string): Record<string, any> {
   return moduleObject.exports;
 }
 
+/** 从一个文件里只抽出一个顶层函数编译来调（那个文件的 import 在测试里加载不了时用，比如 services/agent-api.ts 引了 core-api） */
+function loadFunction(rel: string, name: string): (...args: any[]) => any {
+  const sf = ts.createSourceFile(rel, read(rel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  let text = "";
+  sf.forEachChild((node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) text = node.getText(sf).replace(/^export\s+/, "");
+  });
+  assert.ok(text, `${rel} 里找不到函数 ${name}`);
+  const js = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return vm.runInNewContext(`${js}\n${name}`, {});
+}
+
 const filter = loadModule("apps/web/src/modules/shipment/export-filter.ts");
 const {
   EMPTY_SHIPMENT_FILTER, matchesShipmentFilter, mergeDateFrom, mergeDateTo, shipmentFilterDateInvalid,
@@ -230,17 +242,104 @@ check("8) 客户端导出的列 = 管理员那套去掉柜号（老板 2026-09-2
   }
 });
 
-check("9) 代理端导出：条件走弹窗，而且照旧没有柜号那一列", () => {
+check("9) 代理端导出：条件走弹窗，照旧没有柜号那一列；能按仓库导、多一列「所属仓库」（2026-12-01）", () => {
   const src = read("apps/web/src/components/agent/AgentShipments.tsx");
   assert.match(src, /statusGroup: \(exportCond\.statusGroup/, "代理导出没用弹窗里的分组");
   assert.match(src, /dateFrom: exportCond\.dateFrom \|\| undefined/, "代理导出没用弹窗里的日期");
   assert.match(src, /trackingNo: exportCond\.trackingNo\.trim\(\) \|\| undefined/, "代理导出没用弹窗里的运单号");
   assert.ok(!/filtersForExport/.test(src), "代理导出还在用列表上的条件");
   assert.ok(!/柜号:/.test(src), "代理导出里出现了柜号");
+  // 仓库：弹窗里能选、打开时带上列表选的仓、「清空条件」会清、真传给后端
+  assert.match(src, /\{ key: "warehouseId", label: "仓库", type: "select", options: \[\{ value: "", label: "全部" \}, \.\.\.WAREHOUSE_OPTIONS\] \}/, "代理导出条件里少了仓库，或者「全部」那项跟正式那几端写得不一样");
+  // 「跟正式的一样」：员工 / 管理员 / 客户导出弹窗的仓库那格都写「全部」（2026-12-01 dsh 审查）
+  for (const file of ["apps/web/src/app/staff/page.tsx", "apps/web/src/app/admin/page.tsx", "apps/web/src/app/client/page.tsx"]) {
+    assert.match(read(file), /key: "warehouseId", label: "仓库", type: "select", options: \[\{ value: "", label: "全部" \}/, `${file} 导出弹窗的仓库那格不是「全部」了，代理这边要跟着改`);
+  }
+  assert.match(src, /warehouseId: query\.warehouseId \?\? "",/, "打开导出弹窗时没把列表上选的仓库带进来");
+  assert.match(src, /warehouseId: exportCond\.warehouseId \|\| undefined,/, "代理导出没用弹窗里的仓库");
+  assert.match(src, /onClear=\{\(\) => \{[^}]*setExportCond\(\{[^}]*warehouseId: ""/, "导出弹窗「清空条件」没清仓库");
+  const excel = src.slice(src.indexOf("function toExcelRow"), src.indexOf("export default function"));
+  assert.match(excel, /所属仓库: o\.warehouseId \? warehouseLabelFromId\(o\.warehouseId\) : "-",\s*到仓日期:/, "导出要有「所属仓库」，放在到仓日期前面");
+});
+
+check("10) 代理运单列表能按仓库分（2026-12-01 老板：代理功能要跟正式的一样分仓库）：查询那排有仓库、清空条件清它、列表有一列仓库", () => {
+  const src = read("apps/web/src/components/agent/AgentShipments.tsx");
+  // 查询那排的仓库下拉：绑列表的查询条件，选了就查（跟「客户」下拉一个用法）
+  assert.match(src, /<select style=\{input\} value=\{query\.warehouseId \?\? ""\} onChange=\{\(e\) => updateQuery\(\{ warehouseId: e\.target\.value \|\| undefined \}\)\}>\s*<option value="">全部仓库<\/option>/, "查询那排没有仓库下拉，或者没绑上查询条件");
+  assert.match(src, /updateQuery\(\{ trackingNo: undefined, keyword: undefined, clientId: undefined, warehouseId: undefined, statusGroup: "all" \}\)/, "「清空条件」没把仓库清掉");
+  assert.match(src, /query\.clientId \|\| query\.warehouseId \|\|/, "只按仓库筛出空列表时，提示应该是「请调整查询条件」");
+  // 四个仓跟员工运单页那份一样（员工页以后加了仓，这里要跟着加）
+  const idsOf = (text: string) => [...text.matchAll(/"(wh_[a-z0-9_]+)"/g)].map((m) => m[1]);
+  const staff = read("apps/web/src/app/staff/page.tsx");
+  const staffAt = staff.indexOf("const warehouseOptions = [");
+  const agentAt = src.indexOf("const WAREHOUSE_OPTIONS");
+  assert.ok(staffAt > 0 && agentAt > 0, "找不到两边的仓库选项");
+  const staffBlock = staff.slice(staffAt, staff.indexOf("];", staffAt));
+  const staffIds = idsOf(staffBlock);
+  assert.equal(staffIds.length, 4, "员工页的仓库选项读错了");
+  const agentIds = idsOf(src.slice(agentAt, src.indexOf(".map(", agentAt)));
+  assert.deepEqual(agentIds, staffIds, "代理页的仓库选项跟员工运单页不一样");
+  // 名字也要一样（dsh 审查第 2 轮：只比 id 时，员工页改了名或者新仓写了中文名，代理这边还是旧名 / 原样的 id）
+  const staffPairs = [...staffBlock.matchAll(/\{ id: "(wh_[a-z0-9_]+)", label: "([^"]+)" \}/g)].map((m) => [m[1], m[2]]);
+  assert.equal(staffPairs.length, 4, "员工页的仓库名字读错了");
+  const labelOf = loadFunction("apps/web/src/modules/staff/utils.ts", "warehouseLabelFromId");
+  assert.deepEqual(agentIds.map((id) => [id, labelOf(id)]), staffPairs, "代理页显示的仓库名字跟员工运单页不一样");
+  // 列表：表头和数据行同一个位置（CLAUDE.md #10），仓库挨着到仓日期
+  const thead = src.slice(src.indexOf("<thead>"), src.indexOf("</thead>"));
+  const heads = [...thead.matchAll(/<th scope="col"[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1].replace(/<[^>]+>/g, "").trim());
+  const tbody = src.slice(src.indexOf("<tbody>"), src.indexOf("</tbody>"));
+  const cells = tbody.slice(tbody.indexOf("<tr key"), tbody.indexOf("</tr>")).split("<td ").slice(1);
+  assert.equal(cells.length, heads.length, `表头 ${heads.length} 列、数据行 ${cells.length} 格，对不上`);
+  const at = heads.indexOf("仓库");
+  assert.ok(at > 0, "列表没有「仓库」这一列");
+  assert.equal(heads[at + 1], "到仓日期", "「仓库」要挨着放在「到仓日期」前面");
+  assert.match(cells[at], /warehouseLabelFromId\(o\.warehouseId\)/, "「仓库」那一格显示的不是仓库");
+  assert.match(cells[at + 1], /o\.shipDate/, "「到仓日期」那一格错位了");
+});
+
+check("11) 代理按订单上的仓筛、回包说明按哪个仓筛的；页面选了仓、后台没说（老版本）就不显示、不导出（2026-12-01 审查）", () => {
+  const api = read("apps/api/src/modules/agent-portal/routes.ts");
+  // 后端这几句不连库也钉住（连库那项 CI 只在 test-db 组跑，dsh 审查）
+  assert.match(api, /\.\.\.\(filters\.warehouseId \? \{ warehouseId: filters\.warehouseId \} : \{\}\),/, "后端没按仓库筛");
+  assert.match(api, /warehouseId: queryText\(req, "warehouseId", 40\),/, "后端没读仓库参数");
+  const rows = api.slice(api.indexOf("export async function loadShipmentRows("), api.indexOf("export function readShipmentFilters"));
+  assert.match(rows, /\n\s+warehouseId: true,/, "行里没选订单的仓");
+  assert.match(rows, /warehouseId: o\.warehouseId,/, "行里的仓要取订单上的（跟客户运单页同一个字段），别换成运单的");
+  // 列表、导出各钉一次（dsh 审查第 2 轮：只数总数，删了导出那句、列表里多抄一句照样是 2）
+  const routeBlock = (start: string) => {
+    const at = api.indexOf(start);
+    assert.ok(at > 0, `找不到 ${start}`);
+    const next = api.indexOf("\n  app.", at + start.length);
+    return api.slice(at, next > at ? next : undefined);
+  };
+  assert.match(routeBlock('app.get("/agent/shipments", '), /appliedWarehouseId: filters\.warehouseId \?\? null/, "列表回包要说按哪个仓筛的");
+  assert.match(routeBlock('app.get("/agent/shipments/export-data", '), /appliedWarehouseId: filters\.warehouseId \?\? null/, "导出回包要说按哪个仓筛的");
+  // 判断「后台没按选的仓筛」的函数真跑一遍：字段不在（老后台）或者值对不上都算（审查第 3 轮加固：页面先按条件对过回包，比值不会误报）
+  const stale = loadFunction("apps/web/src/services/agent-api.ts", "isStaleWarehouseBackend");
+  assert.equal(stale(undefined, {}), false, "没选仓：老后台也照常显示");
+  assert.equal(stale("", {}), false);
+  assert.equal(stale(undefined, { appliedWarehouseId: null }), false);
+  assert.equal(stale("wh_yiwu_01", null), false, "还没数据时不算");
+  assert.equal(stale("wh_yiwu_01", undefined), false);
+  assert.equal(stale("wh_yiwu_01", {}), true, "选了仓、回包没这个字段 = 老后台");
+  assert.equal(stale("wh_yiwu_01", { items: [], total: 3 }), true);
+  assert.equal(stale("wh_yiwu_01", { appliedWarehouseId: "wh_yiwu_01" }), false, "后台说按的就是这个仓：正常");
+  assert.equal(stale("wh_yiwu_01", { appliedWarehouseId: null }), true, "选了仓、后台却说没筛：回来的是全部仓的");
+  assert.equal(stale("wh_yiwu_01", { appliedWarehouseId: "wh_guangzhou_01" }), true, "选了义乌、后台说按的广州：不是这个仓的单");
+  // 页面：列表和导出都用上了
+  const page = read("apps/web/src/components/agent/AgentShipments.tsx");
+  assert.match(page, /const staleBackend = isStaleWarehouseBackend\(query\.warehouseId, data\);/);
+  assert.match(page, /const items = staleBackend \? \[\] : data\?\.items \?\? \[\];/, "老后台给的全部仓的单不许显示");
+  assert.match(page, /\{staleBackend && !loading \? \(\s*<EmptyStateCard title="请刷新页面"/, "老后台时要叫刷新");
+  assert.match(page, /\{data && !loading && !staleBackend && items\.length === 0 \?/, "老后台时别显示「没有运单」");
+  const exp = page.slice(page.indexOf("const handleExport"), page.indexOf('const XLSX = await import("xlsx");'));
+  assert.ok(exp.length > 0, "找不到导出那段");
+  // 中间可以夹注释行
+  assert.match(exp, /if \(isStaleWarehouseBackend\(exportCond\.warehouseId \|\| undefined, result\)\) \{\s*(?:\/\/[^\n]*\n\s*)*setExportFeedback\([^)]*刷新[^)]*\);\s*return;\s*\}/, "导出要先判老后台、不生成文件");
 });
 
 if (failures > 0) {
   console.log(`❌ 失败 ${failures} 项`);
   process.exit(1);
 }
-console.log("✅ 运单导出：9 项全部通过");
+console.log("✅ 运单导出：11 项全部通过");

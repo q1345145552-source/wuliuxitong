@@ -11,10 +11,11 @@ type TrackResponse = {
   packageUnit: string | null; receiverNameTh: string | null; receiverAddressTh: string | null;
   partialAhead?: string; timeline: ApiEvent[]; children?: Child[]; lastmile?: { status: string } | null;
 };
-type OrderSummary = { trackingNo: string; transportMode: string; packageCount: number | null };
+type OrderSummary = { trackingNo: string; transportMode: string; packageCount: number | null; warehouseId?: string };
 export type MobileTracking = Omit<TrackResponse, "lastmile" | "timeline"> & {
   timeline: Event[];
-  parentTrackingNo: string | null; transportMode: string | null; packageCount: number | null;
+  // warehouseId (2026-12-01): the order's China warehouse (a child shipment shares its parent's order).
+  parentTrackingNo: string | null; transportMode: string | null; packageCount: number | null; warehouseId: string | null;
   lastmile: { status: MessageKey; changedAt: string | null } | null;
 };
 
@@ -57,7 +58,7 @@ export async function fetchMobileTracking(trackingNo: string, signal: AbortSigna
     packageUnit: raw.packageUnit, receiverNameTh: raw.receiverNameTh, receiverAddressTh: raw.receiverAddressTh,
     partialAhead: raw.partialAhead ? "partial" : undefined, timeline,
     children: (raw.children ?? []).map(row => ({ trackingNo: row.trackingNo, currentStatus: row.currentStatus, packageCount: row.packageCount })),
-    parentTrackingNo, transportMode: order?.transportMode ?? null, packageCount,
+    parentTrackingNo, transportMode: order?.transportMode ?? null, packageCount, warehouseId: order?.warehouseId ?? null,
     lastmile: raw.lastmile ? { status: deliveryStatus, changedAt: deliveryEvent?.changedAt ?? null } : null,
   };
 }

@@ -1362,6 +1362,10 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
     const domesticTrackingNo = req.query.domesticTrackingNo?.trim();
     /* 按运单 id 找这一票（2026-10-14 全系统审查）：客服对话里点运单卡片，卡片上的号可能是改号前的旧号，按号找会「没找到这票货」 */
     const shipmentIdQuery = req.query.shipmentId?.trim();
+    /* 按国内仓筛（2026-12-01 老板「Double H 那个也加上仓库」）：订单上的仓、完全相等、在 where 里筛（count 跟着准）；
+       认不出的值 = 查不到，不报错。跟上面状态 / 品名那几个「拉一页再筛」不一样，这个直接下推到数据库。
+       湘泰客户端自己在页面上筛、不传这个参数，不受影响；Double H（/m）运单列表传它。 */
+    const warehouseIdQuery = req.query.warehouseId?.trim().slice(0, 40);
 
     const where: Prisma.OrderWhereInput = {
       companyId: auth.companyId,
@@ -1373,6 +1377,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
          2026-09-28 审查（#4）实跑复现后加回来；scripts/test-audit-0927-fixes-db.ts 钉住。 */
       approvalStatus: { in: ["approved", "shipped", "received"] },
       clientId: auth.userId,
+      ...(warehouseIdQuery ? { warehouseId: warehouseIdQuery } : {}),
       // 运单号搜索下推到数据库：父单、子单任一命中都算，且 count 与列表口径一致
       ...(trackingNo ? { shipments: { some: { trackingNo } } } : {}),
       /* 整柜的单不进客户「我的运单」（老板 2026-09-23：不想混在一起），客户看「我的整柜」那一页。

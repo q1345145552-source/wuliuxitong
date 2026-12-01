@@ -916,7 +916,7 @@
 | `POST /integrations/finance/v1/link-requests` | | `{ warehouseRef, warehouseName }` | 201 `{ requestId, authorizeUrl, expiresAt }`（10 分钟过期） |
 | `POST /integrations/finance/v1/link-tokens` | | `{ requestId, code }` | 200 `{ token, authorizationId, account: { account, name, role } }`，token 只回这一次 |
 | `POST /integrations/finance/v1/link-tokens/revoke` | `X-Link-Token` | | 200 `{ ok: true }`，重复也 200；没带 `X-Link-Token` 400 |
-| `GET /integrations/finance/v1/waybills` | `X-Link-Token` | `page, pageSize（上限 100）, trackingNo, keyword, clientId, statusGroup`（筛选规则沿用 `/agent/shipments`，不接到仓日期）、`orderMonth`（2026-11-07 加，见下） | 200 `{ account: { account, role }, page, pageSize, total, clients, items }` |
+| `GET /integrations/finance/v1/waybills` | `X-Link-Token` | `page, pageSize（上限 100）, trackingNo, keyword, clientId, statusGroup`（筛选规则沿用 `/agent/shipments`，不接到仓日期，也不接仓库 —— 见第 30 节）、`orderMonth`（2026-11-07 加，见下） | 200 `{ account: { account, role }, page, pageSize, total, clients, items }` |
 | `GET /integrations/finance/v1/waybills/track` | `X-Link-Token` | `trackingNo` | 200 `{ trackingNo, currentStatus, statusZh, logs, children }` |
 
 **名字（2026-11-04 老板选全部填唛头）**：`account.name`、`clients[].name`、`clientName` 字段名沿用约定，值一律是唛头，客户名字不出物流系统。
@@ -1155,3 +1155,19 @@
 
 推送：三个写接口路径带 `/wallet/`，自动推「wallet」；请求里的 `clientId` 让它只推给这一个客户（员工、管理员照旧收全公司）。
 客户余额页（`/client/wallet/ledger`）：`typeLabel` 管理员充值 / 冲掉充值 / 管理员减金额，`source`「后台调整」；认不出的类型 / 来源一律写「其他」（原来会把英文代码原样给客户）。
+
+## 30. 代理运单按仓库分（2026-12-01，老板「代理功能好像没分仓库」→「应该是跟正式的一样」）
+
+- `GET /agent/shipments`、`GET /agent/shipments/export-data` 多一个查询参数 `warehouseId`（国内仓 id：`wh_yiwu_01` / `wh_guangzhou_01` / `wh_dongguan_01` / `wh_shenzhen_01`）：完全相等、在后端筛（列表 `total` 是按仓筛完的真实数）；能跟 `clientId`、`statusGroup`、`trackingNo`、`keyword`、日期、导出的 `orderIds` 叠。空着或只有空格 = 不筛；认不出的值 = 查不到（200、空列表），不报错。
+- 两个接口的 `items` 每一行多 `warehouseId`（订单上的仓，跟客户运单页 `/client/orders` 同一个字段；员工 / 超管列表用父运单上的仓。页面上能走到的改仓库的路都是订单和父运单一起改，线上 2026-12-01 查过 3525 张全一致；例外是只给超管的旧接口 `/staff/orders/patch-shipment-bundle` 不拦子单 id，手工拿子单 id 改仓会只改订单 + 子单，页面只传父单）。
+- 两个接口的回包多 `appliedWarehouseId`（这次按哪个仓筛的，没筛是 `null`）。页面选了仓、回包里**没有这个字段**（后台还是老版本，上线出问题退回旧版时；老后台不认仓库、给的是全部仓的单）或者**值跟选的不是同一个**（审查第 3 轮加固）：列表不显示、写「请刷新页面」（附「刷新后还这样，先把仓库选回「全部仓库」」），导出不生成文件、提示刷新（`isStaleWarehouseBackend`）。页面只拿对得上当前条件的回包来比，所以比值不会误报。
+- 页面：代理「运单」查询那排加「仓库」下拉（全部仓库 + 四个仓，同员工页 `ShipmentSearch`），列表在「到仓日期」前加一列「仓库」（手机上表格自动摊成一行一块，跟别的列一样），导出弹窗多「仓库」条件（「全部」+ 四个仓，同三端导出弹窗）、表里多一列「所属仓库」（列名同员工端导出）。
+- 页面（2026-12-01 审查第 2 轮）：每份结果记下按哪组条件取的，屏上只放对得上当前条件的；换条件 / 翻页等结果时、没取到时不摆上一个条件的单，只显示「加载中…」或「加载失败 + 重试」（原来 `useAgentLoad` 留着上一份，换客户 / 状态时也会摆旧单）。实时推送悄悄重拉是同一组条件，照旧刷新、失败照旧显示手上的。两个「客户」下拉用最后一次取到的名下客户。行为测试 `test:agent-shipments-page-behavior`。
+- 财务对接 `GET /integrations/finance/v1/waybills` **不接** `warehouseId`：它只挑 `trackingNo / clientId / statusGroup / keyword` 四个往下传（财务那边的「仓」是海外仓编号，不是这里的国内仓），`items` 也不带仓（`mapWaybillRow` 逐字段挑）。`test:finance-link-source` 的 W3b、V1 钉着。
+
+## 31. Double H 客户界面（/m）运单按仓库分（2026-12-01，老板「Double H 那个也加上仓库」）
+
+- `GET /client/orders` 多一个查询参数 `warehouseId`（国内仓 id）：订单上的仓、完全相等、在 where 里筛（`total` 是筛完的，跟状态 / 品名那几个「拉一页再在页里挑」不一样）；空着或只有空格 = 不筛；认不出的值 = 查不到（200、空列表）。湘泰客户端自己在页面上筛、不传它；Double H 运单列表传它。回包每行照旧有 `warehouseId`（原来就有）。
+- Double H 页面：运单列表搜索框下面加「China warehouse / คลังรับสินค้าในจีน」下拉（All + 四个仓，文字是 App 里原有的），卡片第三行加仓库名（「3 boxes · Sea freight · Guangzhou warehouse」），「没有结果」时只按仓库筛空了也给「Clear filters」、清除会把仓库一起清回 All；运单详情「Shipment information」加一行「China warehouse」（取自详情页本来就查的那条运单列表记录，子单跟父单同一个订单、同一个仓）。首页搜单号、交完预报单、首页「查看全部」、从外面带单号进来，列表条件重置时仓库都回到 All。
+- 旧后台兜底：页面选了仓、后台不认这个参数时，页面自己把别的仓的单挑掉（每行本来就带 `warehouseId`）；Double H 列表本来就会在挑完是空页时接着往下拉，不漏单。所以这里不需要代理那边的 `appliedWarehouseId`。
+- 测试：`test:mobile-orders`（请求带仓库、挑掉别的仓、每行带仓库、页面接线、四处重置）、`test:mobile-tracking`（详情带仓库、页面一行）——Double H 自带的这两个原来没登记，这次登记进 package.json 和 ci.yml 构建组（只引 .ts，不引 react）；Double H 别的 test-mobile-* 照旧没登记。后台按仓筛由 `test:agent-portal-isolation` 连库那项钉着。

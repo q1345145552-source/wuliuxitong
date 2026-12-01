@@ -24,7 +24,7 @@ export default function Page() {
     try {
       const result = await submitPrealert(attempt);
       setAttempt({ ...attempt, draft: emptyPrealert(), result }); setDraft(emptyPrealert());
-      setCache(emptyOrdersCache("")); setList({ query: "", source: "", filter: "all", scroll: 0 });
+      setCache(emptyOrdersCache("")); setList({ query: "", source: "", filter: "all", warehouse: "", scroll: 0 });
     } catch (e) { setError(prealertError(e)); }
     finally { locked.current = false; setBusy(false); }
   }
