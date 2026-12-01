@@ -1252,19 +1252,35 @@ interface FetchAllPagesOptions<T> {
   key?: (item: T) => string;
 }
 
-/** 一页 30 秒到点就断（同 core-api.ts 的 apiRequest）：请求卡住不回，整份就一直等着、失败也不报，列表没人再拉（复查 dsh 第 3 轮） */
-const LIST_PAGE_TIMEOUT_MS = 30_000;
+/**
+ * 一页 30 秒一点数据都没收到就断（2026-12-01 复查 dsh 第 3 轮：请求卡住不回，整份就一直等着、失败也不报，列表没人再拉）。
+ * 2026-12-02 第 4 轮：原来是 30 秒到点就断（不管有没有在收），慢网上 4 页一起拉、每页都在慢慢往下走也会被断，整份永远拉不下来；
+ * 改成「还在收就不断」：收到回话头、每收到一块内容都重新计时。
+ */
+const LIST_PAGE_IDLE_MS = 30_000;
 
 async function fetchListPage<T>(path: string, page: number, stable: boolean): Promise<{ items: T[]; total?: number; appliedOrder?: string }> {
   const sep = path.includes("?") ? "&" : "?";
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LIST_PAGE_TIMEOUT_MS);
+  let timer = setTimeout(() => controller.abort(), LIST_PAGE_IDLE_MS);
+  const stillReceiving = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), LIST_PAGE_IDLE_MS); };
   try {
     const response = await fetch(`${apiBaseUrl()}${path}${sep}pageSize=${PAGE_SIZE}&page=${page}${stable ? "&order=id" : ""}`, {
       method: "GET",
       headers: { ...authHeaders() },
       signal: controller.signal,
     });
+    stillReceiving();
+    // 另拿一份边收边重新计时；原件留给 parseApiResponse（它认原件来判断「登录失效要不要跳登录页」，不能换成新拼的）
+    const watch = response.clone().body;
+    if (watch && typeof watch.getReader === "function") {
+      const reader = watch.getReader();
+      for (;;) {
+        const { done } = await reader.read();
+        if (done) break;
+        stillReceiving();
+      }
+    }
     const data = await parseApiResponse<{ items: T[]; total?: number; appliedOrder?: string }>(response);
     return { items: data.items ?? [], total: data.total, appliedOrder: data.appliedOrder };
   } catch (e) {

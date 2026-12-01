@@ -189,11 +189,11 @@ const logisticsStatusOptions = SHIPMENT_STATUS_FILTER_OPTIONS;
  *  这一页没填到仓日期时显示建单日期（待入库的显示「—」），排序跟着它，不然显示「11-23」的单会排到最后（dsh 11-23 第 1 轮） */
 const compareAdminWaybillsByArrival = waybillArrivalComparator(adminArrivedDate);
 /**
- * 「订单列表没刷上」那几句页面底下的红字：列表后来刷上了（自动重试、推送、手动刷新、建单后的刷新）就清掉。
- * 2026-12-01 复查 dsh 第 3 轮：开页时订单列表单独失败原来写通用的「加载失败」，刷上了也清不掉 —— 又不能把「加载失败」放进来
- * （看板 / 名单失败也写那句，订单刷上了不该把它们的报错清掉），所以订单那份改写专门的「运单列表加载失败」；批量导入后刷新失败同理。
+ * 页面通用提示里「订单列表没刷上」那两句（建单后、手动刷新失败时各页面自己写的，带着「订单已创建」这种上下文）：列表后来刷上了就清掉。
+ * 「列表没刷上、稍后会自动重试」本身不写在通用提示里，单独一行 orderListNotice（2026-12-02 复查 dsh 第 3、4 轮：写在通用提示里
+ * 会被不相干的操作清掉、被看板 / 名单的「加载失败」盖掉，重试已经取消了也没人清）。通用「加载失败」不在这里：订单刷上了不该清别人的报错。
  */
-const STALE_ORDER_LIST_MESSAGE = /^(订单已创建，但列表刷新失败|刷新失败，已保留上次结果|运单列表加载失败|导入已完成，但列表这次没刷新上)/;
+const STALE_ORDER_LIST_MESSAGE = /^(订单已创建，但列表刷新失败|刷新失败，已保留上次结果)/;
 
 
 /** 中文状态 → 英文 status */
@@ -780,6 +780,8 @@ export default function AdminHomePage() {
   );
   const clientAgentLabel = clientAgentFilterLabel(clientAgentFilter, clientAgentOptions);
 
+  /** 「运单列表这次没拉下来（稍后会自动重试）」单独一行：失败时加载器写、补上了加载器清，页面别的提示动不到它（2026-12-02 复查 dsh 第 4 轮） */
+  const [orderListNotice, setOrderListNotice] = useState("");
   /* 运单列表怎么拉：门闩「成功才作废」+ 拉失败自己再试（10 秒、20 秒、40 秒，以后最多 60 秒一次），逻辑在 modules/orders/order-list-loader.ts。
      2026-12-01（复查 Codex / dsh 第 1 轮，CLAUDE.md 第 45 条）：原来是「只认最新一次」，后发的那次失败会把先发、已经成功的那份作废；
      推送连着时订单列表又不再定时重下（老板「电脑端也是…很卡顿」），失败一次以后没人改单就一直停在旧的 —— 拆出来真跑测试（scripts/test-list-loading.ts）。
@@ -794,9 +796,15 @@ export default function AdminHomePage() {
       setOrdersLoaded(true);
       setOrdersError(false);
     },
-    onFail: () => setOrdersError(true),
-    // 自动重试刷上了：清掉「列表刷新失败」那类旧话（同下面 clearStaleListError）
-    onRetryApplied: () => setMessage((m) => (STALE_ORDER_LIST_MESSAGE.test(m) ? "" : m)),
+    onFail: (error) => {
+      setOrdersError(true);
+      setOrderListNotice(`运单列表这次没拉下来：${error instanceof Error ? error.message : "未知错误"}（稍后会自动重试）`);
+    },
+    // 补上了（不管哪个入口刷上的）：单独那一行清掉，通用提示里「列表刷新失败」那两句也清（同下面 clearStaleListError）
+    onRecovered: () => {
+      setOrderListNotice("");
+      setMessage((m) => (STALE_ORDER_LIST_MESSAGE.test(m) ? "" : m));
+    },
     isLive: isRealtimeLive,
     isHidden: () => typeof document !== "undefined" && document.hidden,
     setTimer: (fn, ms) => window.setTimeout(fn, ms),
@@ -874,11 +882,9 @@ export default function AdminHomePage() {
           loadOpsOverview(),
           loadStaff(),
           loadClients(),
-          // 订单列表单独接住（2026-12-01 复查 dsh 第 3 轮）：失败了加载器自己会重试，这里写一句专门的话、失败当下就写，
-          // 后来刷上了（重试 / 推送 / 手动刷新）就清（STALE_ORDER_LIST_MESSAGE）；被更新的请求替代时 loadOrders 不抛、不写
-          loadOrders().catch((error: unknown) => {
-            setMessage(`运单列表加载失败：${error instanceof Error ? error.message : "未知错误"}（稍后会自动重试）`);
-          }),
+          // 订单列表单独接住（2026-12-01 复查 dsh 第 3 轮）：失败了加载器的 onFail 已经在单独那一行说了、也会自己重试，
+          // 不让它把整个开页打成通用的「加载失败」（那句订单刷上了也清不掉）
+          loadOrders().catch(() => { /* 见上 */ }),
           loadSessionMemory(),
           loadKnowledgeGaps(),
           fetchKnowledgeList().then(setKnowledgeItems),
@@ -2926,6 +2932,9 @@ export default function AdminHomePage() {
         onRatesReload={loadRates}
       />
 
+      {orderListNotice ? (
+        <p role="status" style={{ marginTop: 12, color: "var(--c-red-deep)" }}>{orderListNotice}</p>
+      ) : null}
       {message ? (
         <p style={{ marginTop: 12, color: message.includes("失败") ? "var(--c-red-deep)" : "var(--c-green-deep)" }}>{message}</p>
       ) : null}
@@ -3374,9 +3383,9 @@ export default function AdminHomePage() {
                   } else {
                     setToast(`导入完成：成功 ${success}，失败 ${fail}，失败明细见弹窗`);
                   }
-                  // 列表这次没刷上不算导入失败：加载器失败后自己会排重试（推送断着时 10 秒兜底在拉）；接住别冒「未处理的错误」（复查 dsh 第 2 轮），
-                  // 写一句「稍后会自动刷新」，刷上了就清（STALE_ORDER_LIST_MESSAGE，第 3 轮）
-                  await loadOrders().catch(() => setMessage("导入已完成，但列表这次没刷新上，稍后会自动刷新"));
+                  // 列表这次没刷上不算导入失败：加载器的 onFail 已经在单独那一行说了「稍后会自动重试」、也会自己重试；
+                  // 这里接住别冒「未处理的错误」（复查 dsh 第 2 轮）
+                  await loadOrders().catch(() => { /* 见上 */ });
                 }} style={{ border: "none", borderRadius: 8, padding: "8px 14px", background: "var(--c-blue)", color: "var(--white)", fontWeight: 600, cursor: "pointer" }}>
                   {batchLoading ? `导入中 ${batchProgress.current}/${batchRows.length}` : "开始导入"}
                 </button>

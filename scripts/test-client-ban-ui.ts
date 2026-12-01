@@ -117,8 +117,9 @@ check("U5 超管端：「创建订单」唛头框、「运单管理」改唛头�
   assert.ok(!/loadOrders|setShowCreateOrderModal|setToast|clearStaleListError/.test(createTry![1]), "建单的 try 里只能有 createStaffOrder：刷新列表放进去的话，刷新失败会被说成「创建失败」");
   assert.equal((modal.match(/\bsetMessage\(/g) ?? []).length, 1, "弹窗里写页面级 message 的只有「建成后刷新失败」那一句（不再一刀全清）");
   // 只清「列表刷新失败」类的话，别的报错不动；手动「刷新」刷上了也清（Claude 第 11 轮）
-  // 2026-12-01 起「哪几句算列表没刷上」放进页面顶上的 STALE_ORDER_LIST_MESSAGE（自动重试刷上了也要清同样几句；多了开页订单失败、批量导入后刷新失败两句）
-  assert.match(src, /const STALE_ORDER_LIST_MESSAGE = \/\^\(订单已创建，但列表刷新失败\|刷新失败，已保留上次结果\|运单列表加载失败\|导入已完成，但列表这次没刷新上\)\/;/);
+  // 2026-12-01 起「哪几句算列表没刷上」放进页面顶上的 STALE_ORDER_LIST_MESSAGE（列表补上了也要清同样两句）；
+  // 「列表没拉下来、稍后会自动重试」本身 12-02 起单独一行（orderListNotice），不在通用提示里
+  assert.match(src, /const STALE_ORDER_LIST_MESSAGE = \/\^\(订单已创建，但列表刷新失败\|刷新失败，已保留上次结果\)\/;/);
   assert.match(src, /const clearStaleListError = \(\) => setMessage\(\(m\) => \(STALE_ORDER_LIST_MESSAGE\.test\(m\) \? "" : m\)\);/);
   assert.match(src, /setToast\(outcome === "applied" \? "运单列表已刷新"[^\n]*\n\s*if \(outcome === "applied"\) clearStaleListError\(\);/, "手动刷新刷上了要清掉「列表刷新失败」那句");
   // 2026-12-01 起订单列表单独一份实时刷新（推送连着时不再 10 秒整份重下），写成 await；意思不变：自动刷上了也要清

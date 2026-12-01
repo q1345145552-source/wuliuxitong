@@ -420,13 +420,13 @@ async function main() {
   const LOADER = "apps/web/src/modules/orders/order-list-loader.ts";
   function makeLoader(opts: { live?: () => boolean; hidden?: () => boolean } = {}) {
     const ck = clock();
-    const state = { list: null as string[] | null, failCount: 0, retryApplied: 0, fetches: [] as Array<ReturnType<typeof deferred<string[]>>> };
+    const state = { list: null as string[] | null, failCount: 0, recovered: 0, fetches: [] as Array<ReturnType<typeof deferred<string[]>>> };
     const mod = loadWebModule(LOADER, async () => new Response("{}"), []);
     const loader = mod.createOrderListLoader({
       fetchList: () => { const d = deferred<string[]>(); state.fetches.push(d); return d.promise; },
       apply: (list: string[]) => { state.list = list; },
       onFail: () => { state.failCount++; },
-      onRetryApplied: () => { state.retryApplied++; },
+      onRecovered: () => { state.recovered++; },
       isLive: opts.live ?? (() => true),
       isHidden: opts.hidden ?? (() => false),
       setTimer: ck.setTimer,
@@ -448,12 +448,12 @@ async function main() {
     assert.deepEqual(state.list, ["A-删单前"], "先发成功的那份没写进列表");
     assert.ok((await b) instanceof Error);
     assert.deepEqual(ck.pending(), [10_000], "比失败那次旧的成功把重试取消了（刚删的单会一直留在列表里）");
-    assert.equal(state.retryApplied, 0);
+    assert.equal(state.recovered, 0, "比失败那次旧的成功不能算「补上了」（红字会被提前清掉）");
     await ck.advance(10_000);
     assert.equal(state.fetches.length, 3, "重试没去拉");
     state.fetches[2].resolve(["删单后"]); await flush(); await flush();
     assert.deepEqual(state.list, ["删单后"]);
-    assert.equal(state.retryApplied, 1, "重试刷上了没清红字");
+    assert.equal(state.recovered, 1, "重试刷上了没说「补上了」（红字清不掉）");
     assert.deepEqual(ck.pending(), [], "补上了还在排重试");
   });
 
@@ -464,6 +464,7 @@ async function main() {
     const c = loader.load(); state.fetches[1].resolve(["推送来的那次"]); assert.equal(await c, "applied");
     assert.deepEqual(state.list, ["推送来的那次"]);
     assert.deepEqual(ck.pending(), [], "已经补上了，排着的重试没取消（10 秒后还会白拉一遍整份订单）");
+    assert.equal(state.recovered, 1, "推送 / 删单 / 保存这些入口刷上了没说「补上了」：重试取消了、红字却没人清（复查 dsh 第 4 轮）");
     await ck.advance(60_000);
     assert.equal(state.fetches.length, 2, "取消了还去拉");
   });
@@ -508,7 +509,7 @@ async function main() {
     await ck.advance(60_000);
     state.fetches[6].resolve(["好了"]); await flush(); await flush();
     assert.deepEqual(state.list, ["好了"]);
-    assert.equal(state.retryApplied, 1, "自动重试刷上了没清「列表刷新失败」红字");
+    assert.equal(state.recovered, 1, "自动重试刷上了没说「补上了」");
     assert.deepEqual(ck.pending(), [], "成功了还在排重试");
     // 成功以后再失败：从 10 秒重新算
     const again = loader.load().catch(() => {}); state.fetches[7].reject(new Error("x")); await again;
@@ -561,18 +562,24 @@ async function main() {
     assert.match(body, /list\.sort\(compareAdminWaybillsByArrival\);\s*setOrderList\(list\);/, "写进列表前没按到仓日期排");
     assert.match(body, /orderListLoader\.start\(\);\s*return \(\) => orderListLoader\.stop\(\);/, "卸载时没停");
     assert.doesNotMatch(ADMIN, /orderListGate|createRequestGate\(\)\)\.current;\s*\n\s*\/\*\*\s*\n\s*\* 返回值告诉调用方/, "还留着老的「只认最新一次」门闩");
-    assert.match(ADMIN, /setToast\(`导入完成：成功 \$\{success\}，失败 \$\{fail\}，失败明细见弹窗`\);\s*\}\s*(\/\/[^\n]*\n\s*)*await loadOrders\(\)\.catch\(\(\) => setMessage\("导入已完成，但列表这次没刷新上，稍后会自动刷新"\)\);/, "批量导入后刷新列表没接住报错 / 没说一句「稍后会自动刷新」");
+    assert.match(ADMIN, /setToast\(`导入完成：成功 \$\{success\}，失败 \$\{fail\}，失败明细见弹窗`\);\s*\}\s*(\/\/[^\n]*\n\s*)*await loadOrders\(\)\.catch\(\(\) => \{ \/\* 见上 \*\/ \}\);/, "批量导入后刷新列表没接住报错（会冒「未处理的错误」；列表没刷上由加载器单独那一行说）");
     const all = ADMIN.slice(ADMIN.indexOf("const loadAll = useCallback("), ADMIN.indexOf("[session, loadOverview, loadOpsOverview, loadStaff, loadClients, loadOrders, loadSessionMemory, loadKnowledgeGaps]"));
-    assert.match(all, /loadOrders\(\)\.catch\(\(error: unknown\) => \{\s*setMessage\(`运单列表加载失败：\$\{error instanceof Error \? error\.message : "未知错误"\}（稍后会自动重试）`\);\s*\}\),/, "开页时订单列表失败没写专门的话（写通用「加载失败」的话，刷上了也清不掉 —— 复查 dsh 第 3 轮）");
-    assert.match(ADMIN, /onRetryApplied: \(\) => setMessage\(\(m\) => \(STALE_ORDER_LIST_MESSAGE\.test\(m\) \? "" : m\)\),/);
+    assert.match(all, /loadOrders\(\)\.catch\(\(\) => \{ \/\* 见上 \*\/ \}\),/, "开页时订单列表失败又写回通用「加载失败」了（刷上了清不掉 —— 复查 dsh 第 3 轮；第 4 轮起改由加载器写单独那一行）");
+    assert.match(body, /onFail: \(error\) => \{\s*setOrdersError\(true\);\s*setOrderListNotice\(`运单列表这次没拉下来：\$\{error instanceof Error \? error\.message : "未知错误"\}（稍后会自动重试）`\);\s*\},/, "失败时没写单独那一行");
+    assert.match(body, /onRecovered: \(\) => \{\s*setOrderListNotice\(""\);\s*setMessage\(\(m\) => \(STALE_ORDER_LIST_MESSAGE\.test\(m\) \? "" : m\)\);\s*\},/, "补上了没清单独那一行 / 通用提示里那两句");
+    // 单独那一行只有加载器写：页面别处不许 setOrderListNotice（不然又会被不相干的操作清掉 —— 复查 dsh 第 4 轮）
+    assert.equal((ADMIN.match(/setOrderListNotice\(/g) ?? []).length, 2, "单独那一行除了加载器的失败 / 补上了，别处也在写");
+    assert.match(ADMIN, /\{orderListNotice \? \(\s*<p role="status" style=\{\{ marginTop: 12, color: "var\(--c-red-deep\)" \}\}>\{orderListNotice\}<\/p>\s*\) : null\}/, "单独那一行没显示出来");
   });
 
-  await check("S8 列表每页请求 30 秒到点就断（卡住不回的话整份一直等着、失败也不报，列表没人再拉 —— 复查 dsh 第 3 轮）", async () => {
+  await check("S8 列表每页请求 30 秒一点数据都没收到才断（卡住不回会一直等、失败也不报 —— 第 3 轮；慢网还在收不能断 —— 第 4 轮）", async () => {
     const API_SRC = read("apps/web/src/services/business-api.ts");
     const fn = API_SRC.slice(API_SRC.indexOf("async function fetchListPage<T>("), API_SRC.indexOf("async function fetchAllPagesOnce<T>("));
-    assert.match(API_SRC, /const LIST_PAGE_TIMEOUT_MS = 30_000;/);
-    assert.match(fn, /const timer = setTimeout\(\(\) => controller\.abort\(\), LIST_PAGE_TIMEOUT_MS\);/);
+    assert.match(API_SRC, /const LIST_PAGE_IDLE_MS = 30_000;/);
     assert.match(fn, /signal: controller\.signal,/);
+    assert.match(fn, /stillReceiving\(\);\s*\/\/[^\n]*\n\s*const watch = response\.clone\(\)\.body;/, "收到回话头没重新计时，或者没另拿一份来看进度");
+    assert.match(fn, /const \{ done \} = await reader\.read\(\);\s*if \(done\) break;\s*stillReceiving\(\);/, "收到一块内容没重新计时");
+    assert.match(fn, /await parseApiResponse<\{[^}]*\}>\(response\);/, "解析的不是原件（登录失效跳登录页那套认原件）");
     assert.match(fn, /finally \{\s*clearTimeout\(timer\);\s*\}/);
     assert.match(fn, /if \(controller\.signal\.aborted\) throw new Error\("请求超时，请检查网络后重试"\);/);
   });
@@ -593,6 +600,42 @@ async function main() {
     pending.forEach((fn) => fn());
     const outcome = await Promise.race([p, new Promise((r) => setTimeout(() => r("挂住了：到点没断开"), 5000))]);
     assert.equal(outcome, "请求超时，请检查网络后重试");
+  });
+
+  await check("S8c 真跑：慢网上一页每 20 秒才来一块、一共 60 秒才收完 → 照样拉下来，不被 30 秒断掉（复查 dsh 第 4 轮）", async () => {
+    // 假时钟：setTimeout 记下到点时刻，advance 往前走、到点的才跑
+    let now = 0; let seq = 0; const timers = new Map<number, { at: number; fn: () => void }>();
+    const ck = {
+      setTimeout: (fn: () => void, ms: number) => { const id = ++seq; timers.set(id, { at: now + ms, fn }); return id; },
+      clearTimeout: (id: unknown) => { timers.delete(id as number); },
+      advance: async (ms: number) => { now += ms; for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); } await new Promise((r) => setImmediate(r)); },
+    };
+    const enc = new TextEncoder();
+    const page2 = JSON.stringify({ code: "OK", message: "success", data: { items: makeRows(1000).slice(500), total: 1000, appliedOrder: "id" } });
+    const parts = [page2.slice(0, 30), page2.slice(30, 60), page2.slice(60)];
+    // 放进对象里：变量写在回调里时，TS 会把它当成一直是 null（类型检查报「不能调用」）
+    const feed: { push: ((s: string | null) => void) | null } = { push: null };
+    const fetchImpl = async (input: any, init?: RequestInit) => {
+      const url = new URL(String(input), "http://fixture");
+      if (url.searchParams.get("page") === "1") return new Response(JSON.stringify({ code: "OK", message: "success", data: { items: makeRows(1000).slice(0, 500), total: 1000, appliedOrder: "id" } }), { status: 200 });
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          feed.push = (s) => { if (s === null) controller.close(); else controller.enqueue(enc.encode(s)); };
+          init?.signal?.addEventListener("abort", () => controller.error(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const api = loadWebModuleWithTimers(API, fetchImpl, ck);
+    let outcome: unknown = "还没回来";
+    const p = api.fetchStaffShipments().then((list: Row[]) => { outcome = list.length; }, (e: Error) => { outcome = e.message; });
+    for (let i = 0; i < 10 && !feed.push; i++) await new Promise((r) => setImmediate(r));
+    const push = feed.push;
+    assert.ok(push, "第 2 页没发出去");
+    for (const part of parts) { await ck.advance(20_000); push(part); await new Promise((r) => setImmediate(r)); }
+    await ck.advance(20_000); push(null);
+    await Promise.race([p, new Promise((r) => setTimeout(r, 5000))]);
+    assert.equal(outcome, 1000, `慢网还在收被断了（${outcome}）`);
   });
 
   await check("S7 客户运单接口按建单时间翻页时有 id 兜底（建单时间并列跨页时一张拿两次、一张拿不到，复查 dsh 第 1 轮）", async () => {
