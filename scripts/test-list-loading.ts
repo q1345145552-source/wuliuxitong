@@ -47,7 +47,7 @@ function loadWebModule(relative: string, fetchImpl: (input: any, init?: RequestI
 }
 
 /** 假后端：rows 是全部数据；按 order=id 排或按修改时间倒序；能在某一页之前插一手（模拟拉的过程中有人改单） */
-function fakeServer(opts: { rows: Row[]; withTotal?: boolean; totalOverride?: (rows: Row[]) => number; beforePage?: (page: number, attempt: number) => void; delayMs?: number }) {
+function fakeServer(opts: { rows: Row[]; withTotal?: boolean; totalOverride?: (rows: Row[]) => number; beforePage?: (page: number, attempt: number) => void; delayMs?: number; postFilter?: (row: Row) => boolean }) {
   const log: Array<{ path: string; page: number; order: string | null; status: string | null }> = [];
   let inFlight = 0;
   let maxInFlight = 0;
@@ -66,7 +66,7 @@ function fakeServer(opts: { rows: Row[]; withTotal?: boolean; totalOverride?: (r
     const sorted = [...opts.rows].sort(order === "id"
       ? (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
       : (a, b) => (a.updatedAt !== b.updatedAt ? (a.updatedAt < b.updatedAt ? 1 : -1) : a.id < b.id ? 1 : -1));
-    const items = sorted.slice((page - 1) * pageSize, page * pageSize);
+    const items = sorted.slice((page - 1) * pageSize, page * pageSize).filter(opts.postFilter ?? (() => true));
     inFlight--;
     const data: Row = { items };
     if (opts.withTotal !== false) data.total = opts.totalOverride ? opts.totalOverride(opts.rows) : opts.rows.length;
@@ -164,25 +164,34 @@ async function main() {
     assert.ok(warns.some((w) => w.includes("[列表对不上]")), "对不上没在控制台记");
   });
 
-  await check("L6 客户运单（先分页再筛状态的老接口，total 是筛之前的数）对不上也不重拉", async () => {
-    const srv = fakeServer({ rows: makeRows(700), totalOverride: () => 700 });
+  await check("L6 客户运单（先分页再筛状态的老接口，total 是筛之前的数）：回来的比 total 少也不重拉；同样的数据要是开了对总数会重拉", async () => {
+    // 1000 条里每 3 条筛掉 1 条（分页之后才筛，total 照旧报 1000）
+    const rows = makeRows(1000);
+    const postFilter = (r: Row) => Number(r.id.slice(1)) % 3 !== 0;
+    const srv = fakeServer({ rows, postFilter });
     const api = loadWebModule(API, srv.fetchImpl, []);
-    if (!api.fetchClientOrders) return;
-    // 客户运单接口返回的样子跟员工的不一样，这里只看拉了几遍
     await api.fetchClientOrders().catch(() => {});
-    assert.equal(srv.attempts, 1);
+    assert.equal(srv.attempts, 1, "客户运单误开了对总数（筛之前的 total 永远对不上，每次都白拉两遍）");
+    // 反过来证明这组数据确实对不上：员工运单（开了对总数）碰上同样的后端会重拉
+    const srv2 = fakeServer({ rows, postFilter });
+    const api2 = loadWebModule(API, srv2.fetchImpl, []);
+    await api2.fetchStaffShipments();
+    assert.equal(srv2.attempts, 2, "（这组假数据没造出对不上，L6 等于没测）");
   });
 
-  await check("L7 超过 50 页：运单列表给前 2.5 万条 + 控制台喊；尾端候选抛 ListTruncatedError（带着拿到的那部分、已排好已筛好）", async () => {
-    const rows = makeRows(25_400);
+  await check("L7 超过 50 页：按 id 翻页的留最近建的那一批（最早建的不要）；运单列表控制台喊，尾端候选抛 ListTruncatedError", async () => {
+    const rows = makeRows(25_400); // id s00000（最早）～ s25399（最新）
     {
       const warns: string[] = [];
       const srv = fakeServer({ rows, delayMs: 1 });
       const api = loadWebModule(API, srv.fetchImpl, warns);
       const list: Row[] = await api.fetchStaffShipments();
-      assert.equal(srv.log.length, 50, `拉了 ${srv.log.length} 页`);
-      assert.equal(list.length, 25_000);
-      assert.ok(warns.some((w) => w.includes("[列表没拿全]")));
+      const ids = new Set(Array.from(list, (r) => r.id));
+      assert.deepEqual(srv.log.map((x) => x.page).sort((a, b) => a - b), Array.from({ length: 51 }, (_, i) => i + 1), "该拉第 1 页（看总数）+ 最后 50 页");
+      assert.ok(ids.has("s25399"), "最新建的那张没拿到（复查 dsh 第 1 轮：原来留的是最早的 2.5 万条）");
+      assert.ok(!ids.has("s00000") && !ids.has("s00499"), "最早的第 1 页还留着");
+      assert.equal(list.length, 24_900);
+      assert.ok(warns.some((w) => w.includes("[列表没拿全]") && w.includes("最近建的")));
     }
     {
       const warns: string[] = [];
@@ -190,11 +199,34 @@ async function main() {
       const api = loadWebModule(API, srv.fetchImpl, warns);
       let caught: any = null;
       try { await api.fetchLastmileShipments(); } catch (e) { caught = e; }
-      assert.ok(caught instanceof api.ListTruncatedError, "尾端候选超了上限没抛 ListTruncatedError（会静默只给前一截，全系统审查 F2）");
+      assert.ok(caught instanceof api.ListTruncatedError, "尾端候选超了上限没抛 ListTruncatedError（会静默只给一截，全系统审查 F2）");
       assert.equal(caught.total, 25_400);
-      assert.equal(caught.items.length, 25_000);
+      assert.equal(caught.items.length, 24_900);
+      assert.ok(caught.items.some((c: Row) => c.id === "s25399") && !caught.items.some((c: Row) => c.id === "s00000"), "尾端候选留的不是最近建的那一批");
       assert.ok(caught.items.every((c: Row) => typeof c.trackingNo === "string" && !("updatedAt" in c)), "抛出来的那部分不是工作台用的候选样子");
-      assert.match(caught.message, /一共 25400 条/);
+      assert.match(caught.message, /一共 25400 条.*最近建的 24900 条.*更早建的另外 500 条/);
+    }
+  });
+
+  await check("L7b 不回 total 的接口：正好 25000 条不算没拿全（多探一页是空的）；25001 条才算，提示写「超过」不写「一共 0 条」", async () => {
+    {
+      const warns: string[] = [];
+      const srv = fakeServer({ rows: makeRows(25_000), withTotal: false, delayMs: 0 });
+      const api = loadWebModule(API, srv.fetchImpl, warns);
+      const list: Row[] = await api.fetchStaffShipments();
+      assert.equal(list.length, 25_000);
+      assert.ok(!warns.some((w) => w.includes("[列表没拿全]")), "正好 25000 条被误报成没拿全");
+      assert.equal(srv.log.length, 51, "第 50 页满了没多探一页");
+    }
+    {
+      const warns: string[] = [];
+      const srv = fakeServer({ rows: makeRows(25_001), withTotal: false, delayMs: 0 });
+      const api = loadWebModule(API, srv.fetchImpl, warns);
+      await api.fetchStaffShipments();
+      const w = warns.find((x) => x.includes("[列表没拿全]")) ?? "";
+      assert.ok(w, "25001 条没报没拿全");
+      assert.match(w, /超过 25000 条/);
+      assert.doesNotMatch(w, /一共 0 条/);
     }
   });
 
@@ -237,13 +269,16 @@ async function main() {
     const effect = STAFF.slice(STAFF.lastIndexOf("useEffect(", at), STAFF.indexOf("}, [activeSection]);", at) + 20);
     assert.match(effect, /void loadLmOrders\(\);\s*void loadLmShipments\(\);/);
     assert.match(effect, /\}, \[activeSection\]\);$/, "依赖不是「切了哪一栏」");
-    // 全文件拉候选的地方：这个 effect、推送刷新、工作台的重试按钮（onLoadShipments）
-    const calls = STAFF.match(/loadLmShipments\(/g) ?? [];
-    assert.equal(calls.length, 2, `loadLmShipments( 出现 ${calls.length} 次（应为：这个 effect 一次 + 尾端推送刷新一次）`);
+    // 全文件拉候选 / 派送单的地方（不算注释）：这个 effect 一次 + 尾端推送刷新一次；工作台的按钮是把函数传进去，不是调用
+    const code = STAFF.split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
+    for (const fn of ["loadLmShipments", "loadLmOrders"]) {
+      const calls = code.match(new RegExp(`${fn}\\(`, "g")) ?? [];
+      assert.equal(calls.length, 2, `${fn}( 出现 ${calls.length} 次（应为：这个 effect 一次 + 尾端推送刷新一次，别的地方一打开就拉了）`);
+    }
   });
 
   await check("S2 三处尾端候选（员工、超管、整柜）超了上限：拿到的那部分照样给、话写出来（静默刷新也写）", async () => {
-    for (const [name, src, setErr] of [["员工", STAFF, "setLmShipmentsError(e.message)"], ["超管", ADMIN, "setLmShipmentsError(e.message)"], ["整柜", FCL, "setLmError(e.message)"]] as const) {
+    for (const [name, src, setErr] of [["员工", STAFF, "setLmShipmentsError(e.message)"], ["超管", ADMIN, "setLmShipmentsError(e.message)"], ["整柜", FCL, "setLmShipmentsError(e.message)"]] as const) {
       const at = src.indexOf("if (e instanceof ListTruncatedError) {");
       assert.ok(at > 0, `${name}：没接住 ListTruncatedError`);
       const body = src.slice(at, src.indexOf("return;\n      }", at) + 8);
@@ -254,6 +289,18 @@ async function main() {
       const silentAt = src.indexOf("if (silent", at);
       assert.ok(silentAt < 0 || silentAt > at, `${name}：静默刷新时「没拿全」被吞了`);
     }
+  });
+
+  await check("S2b 整柜：派送单、可派送整柜各报各的错（原来共用一个，派送单刷成功会把「没拿全」抹掉 —— 复查 Codex 第 1 轮 + 全系统审查 B4）", async () => {
+    assert.doesNotMatch(FCL, /\blmError\b|setLmError\(/, "还有共用的 lmError");
+    const orders = FCL.slice(FCL.indexOf("const loadLmOrders = useCallback("), FCL.indexOf("const loadLmShipments = useCallback("));
+    assert.ok(orders.length > 50, "找不到整柜 loadLmOrders");
+    assert.doesNotMatch(orders, /setLmShipmentsError/, "派送单那份还在动候选的报错（刷成功会把「没拿全」抹掉）");
+    assert.match(orders, /setLmOrdersError\(""\)/);
+    const ships = FCL.slice(FCL.indexOf("const loadLmShipments = useCallback("), FCL.indexOf("}, [lmShipmentsGate]);"));
+    assert.match(ships, /setLmShipments\(list\);\s*\/\/[^\n]*\n\s*setLmShipmentsError\(""\);/, "候选完整拿全了没清掉上一次的「没拿全」");
+    assert.doesNotMatch(ships, /setLmOrdersError/, "候选那份在动派送单的报错");
+    assert.match(FCL, /shipmentsError=\{lmShipmentsError\}\s*ordersError=\{lmOrdersError\}/, "工作台两个报错位置没分开传");
   });
 
   await check("S3 派送工作台：列表有东西时，「没拿全」那句话照样显示在列表下面（原来只在列表空的时候显示）", async () => {
@@ -268,6 +315,168 @@ async function main() {
     const sel = 'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"])';
     assert.equal(CSS.split(sel).length - 1, 1, "这条规则不止一处");
     assert.ok(CSS.indexOf(sel) > at, "这条规则不在最后那个手机宽度段里");
+  });
+
+  await check("S5 手机「运单管理」收紧只认超管、员工两页：客户「我的运单查询」和创建预报单弹窗不吃（复查 Codex / dsh 第 1 轮）", async () => {
+    const CLIENT = read("apps/web/src/app/client/page.tsx");
+    const at = CSS.indexOf("手机「运单管理」第一屏多放几张单");
+    const end = CSS.indexOf("代理「运单」手机上", at);
+    assert.ok(at > 0 && end > at, "找不到那一段");
+    const block = CSS.slice(at, end);
+    const rules = block.split("\n").filter((l) => /\{/.test(l) && !/^\s*(\/\*|\*)/.test(l));
+    assert.ok(rules.length >= 10, "那一段的规则没找全");
+    for (const r of rules) {
+      assert.ok(r.includes(":is(.staff-shipment-workbench, .admin-shipment-workbench)"), `这条规则会碰到别的页：${r.trim()}`);
+      assert.doesNotMatch(r, /(^|[^-])\.shipment-workbench/, `这条规则写了通用的 .shipment-workbench（客户页也用）：${r.trim()}`);
+    }
+    assert.match(ADMIN, /<section id="orders" className="shipment-workbench admin-shipment-workbench"/, "超管运单管理没挂专用类名");
+    assert.doesNotMatch(CLIENT, /admin-shipment-workbench|staff-shipment-workbench/, "客户页挂上了超管 / 员工的类名");
+  });
+
+  // ---------- 超管订单列表加载器（真跑 modules/orders/order-list-loader.ts，假定时器）----------
+  type Timer = { at: number; fn: () => void; id: number };
+  function clock() {
+    let now = 0; let seq = 0; const timers: Timer[] = [];
+    return {
+      setTimer: (fn: () => void, ms: number) => { const t = { at: now + ms, fn, id: ++seq }; timers.push(t); return t.id; },
+      clearTimer: (id: unknown) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
+      pending: () => timers.map((t) => t.at - now).sort((a, b) => a - b),
+      /** 往前走 ms 毫秒，到点的定时器按先后跑 */
+      async advance(ms: number) {
+        const target = now + ms;
+        for (;;) {
+          timers.sort((a, b) => a.at - b.at);
+          const t = timers[0];
+          if (!t || t.at > target) break;
+          timers.shift(); now = t.at; t.fn();
+          await new Promise((r) => setImmediate(r));
+        }
+        now = target;
+        await new Promise((r) => setImmediate(r));
+      },
+    };
+  }
+  function deferred<T>() { let resolve!: (v: T) => void; let reject!: (e: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
+  const LOADER = "apps/web/src/modules/orders/order-list-loader.ts";
+  function makeLoader(opts: { live?: () => boolean; hidden?: () => boolean } = {}) {
+    const ck = clock();
+    const state = { list: null as string[] | null, failCount: 0, retryApplied: 0, fetches: [] as Array<ReturnType<typeof deferred<string[]>>> };
+    const mod = loadWebModule(LOADER, async () => new Response("{}"), []);
+    const loader = mod.createOrderListLoader({
+      fetchList: () => { const d = deferred<string[]>(); state.fetches.push(d); return d.promise; },
+      apply: (list: string[]) => { state.list = list; },
+      onFail: () => { state.failCount++; },
+      onRetryApplied: () => { state.retryApplied++; },
+      isLive: opts.live ?? (() => true),
+      isHidden: opts.hidden ?? (() => false),
+      setTimer: ck.setTimer,
+      clearTimer: ck.clearTimer,
+    });
+    loader.start();
+    return { loader, state, ck };
+  }
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  await check("O1 先发的 A 还在路上、后发的 B 先失败、A 后成功 → A 照样写进列表（原来被 B 作废、列表停在旧的 —— 复查 Codex 第 1 轮）", async () => {
+    const { loader, state, ck } = makeLoader();
+    const a = loader.load(); const b = loader.load().catch((e: unknown) => e);
+    state.fetches[1].reject(new Error("断网")); await flush();
+    assert.equal(state.failCount, 1);
+    state.fetches[0].resolve(["A"]);
+    assert.equal(await a, "applied");
+    assert.deepEqual(state.list, ["A"], "先发成功的那份没写进列表");
+    assert.ok((await b) instanceof Error);
+    assert.deepEqual(ck.pending(), [], "已经成功了，排着的重试没取消");
+  });
+
+  await check("O2 后发的 B 先成功、先发的 A 后成功 → 不拿 A 的旧数盖 B，A 也算刷上了；后发成功以后先发的失败不报错", async () => {
+    const { loader, state } = makeLoader();
+    const a = loader.load(); const b = loader.load();
+    state.fetches[1].resolve(["B"]); assert.equal(await b, "applied");
+    state.fetches[0].resolve(["A-旧"]); assert.equal(await a, "applied");
+    assert.deepEqual(state.list, ["B"], "旧的盖掉了新的");
+    const c = loader.load(); const d = loader.load();
+    state.fetches[3].resolve(["D"]); await d;
+    state.fetches[2].reject(new Error("超时"));
+    assert.equal(await c, "applied", "后发的已经成功显示了，先发那次的失败不该抛出来说「刷新失败」");
+    assert.equal(state.failCount, 0);
+  });
+
+  await check("O3 推送连着时拉失败：10 秒后自己再拉；又失败 20 秒、40 秒、以后 60 秒；拉成功就停，并清掉旧红字", async () => {
+    const { loader, state, ck } = makeLoader();
+    const first = loader.load().catch(() => {});
+    state.fetches[0].reject(new Error("500")); await first;
+    assert.deepEqual(ck.pending(), [10_000]);
+    for (const [i, wait] of [[1, 10_000], [2, 20_000], [3, 40_000], [4, 60_000], [5, 60_000]] as const) {
+      await ck.advance(wait);
+      assert.equal(state.fetches.length, i + 1, `第 ${i} 次重试没拉（等了 ${wait} 毫秒）`);
+      state.fetches[i].reject(new Error("还是 500")); await flush(); await flush();
+    }
+    assert.deepEqual(ck.pending(), [60_000], "重试间隔没封顶在 60 秒");
+    await ck.advance(60_000);
+    state.fetches[6].resolve(["好了"]); await flush(); await flush();
+    assert.deepEqual(state.list, ["好了"]);
+    assert.equal(state.retryApplied, 1, "自动重试刷上了没清「列表刷新失败」红字");
+    assert.deepEqual(ck.pending(), [], "成功了还在排重试");
+    // 成功以后再失败：从 10 秒重新算
+    const again = loader.load().catch(() => {}); state.fetches[7].reject(new Error("x")); await again;
+    assert.deepEqual(ck.pending(), [10_000], "成功过一次以后没从 10 秒重新算");
+  });
+
+  await check("O4 推送断着时不重复拉（页面 10 秒一次的兜底在拉）；网页在后台先不拉、回到眼前再拉", async () => {
+    {
+      let live = false;
+      const { loader, state, ck } = makeLoader({ live: () => live });
+      const p = loader.load().catch(() => {}); state.fetches[0].reject(new Error("x")); await p;
+      await ck.advance(10_000);
+      assert.equal(state.fetches.length, 1, "推送断着时自动重试也去拉了（跟 10 秒兜底重复）");
+      assert.deepEqual(ck.pending(), [], "推送断着时还在一直排");
+      live = true;
+    }
+    {
+      let hidden = true;
+      const { loader, state, ck } = makeLoader({ hidden: () => hidden });
+      const p = loader.load().catch(() => {}); state.fetches[0].reject(new Error("x")); await p;
+      await ck.advance(10_000);
+      assert.equal(state.fetches.length, 1, "网页在后台也去拉了");
+      assert.equal(ck.pending().length, 1, "网页在后台时没接着排");
+      hidden = false;
+      await ck.advance(20_000);
+      assert.equal(state.fetches.length, 2, "回到眼前没拉");
+    }
+  });
+
+  await check("O5 页面关了（stop）：排着的重试取消、之后不再排；重新挂上（start）照常", async () => {
+    const { loader, state, ck } = makeLoader();
+    const p = loader.load().catch(() => {}); state.fetches[0].reject(new Error("x")); await p;
+    loader.stop();
+    assert.deepEqual(ck.pending(), []);
+    const q = loader.load().catch(() => {}); state.fetches[1].reject(new Error("x")); await q;
+    assert.deepEqual(ck.pending(), [], "页面关了还在排重试");
+    loader.start();
+    const r = loader.load().catch(() => {}); state.fetches[2].reject(new Error("x")); await r;
+    assert.equal(ck.pending().length, 1);
+  });
+
+  await check("S6 超管页用这个加载器：推送连着没 / 网页在不在眼前接的是真的，卸载时停", async () => {
+    const at = ADMIN.indexOf("const orderListLoader = useMemo(() => createOrderListLoader<");
+    assert.ok(at > 0, "超管页没用 createOrderListLoader");
+    const body = ADMIN.slice(at, ADMIN.indexOf("const loadOrders = orderListLoader.load;", at));
+    assert.match(body, /fetchList: fetchAdminOrders,/);
+    assert.match(body, /isLive: isRealtimeLive,/);
+    assert.match(body, /isHidden: \(\) => typeof document !== "undefined" && document\.hidden,/);
+    assert.match(body, /setTimer: \(fn, ms\) => window\.setTimeout\(fn, ms\),\s*clearTimer: \(handle\) => window\.clearTimeout\(handle as number\),/, "没把浏览器的定时器接进去");
+    assert.match(body, /list\.sort\(compareAdminWaybillsByArrival\);\s*setOrderList\(list\);/, "写进列表前没按到仓日期排");
+    assert.match(body, /orderListLoader\.start\(\);\s*return \(\) => orderListLoader\.stop\(\);/, "卸载时没停");
+    assert.doesNotMatch(ADMIN, /orderListGate|createRequestGate\(\)\)\.current;\s*\n\s*\/\*\*\s*\n\s*\* 返回值告诉调用方/, "还留着老的「只认最新一次」门闩");
+  });
+
+  await check("S7 客户运单接口按建单时间翻页时有 id 兜底（建单时间并列跨页时一张拿两次、一张拿不到，复查 dsh 第 1 轮）", async () => {
+    const ORD = read("apps/api/src/modules/orders/routes.ts");
+    const at = ORD.indexOf('app.get("/client/orders"');
+    assert.ok(at > 0, "找不到 /client/orders");
+    const block = ORD.slice(at, ORD.indexOf("app.get(", at + 10) > 0 ? ORD.indexOf("app.get(", at + 10) : at + 6000);
+    assert.match(block, /prisma\.order\.findMany\(\{\s*where,[\s\S]{0,400}?orderBy: \[\{ createdAt: "asc" \}, \{ id: "asc" \}\],\s*skip:/, "客户运单翻页排序没有 id 兜底");
   });
 
   console.log(`\n通过 ${checks - failures} / 失败 ${failures}`);

@@ -1211,10 +1211,19 @@ const MAX_PAGES = 50;
 /** 第 1 页回来知道一共几页以后，剩下的几页同时拉几个（浏览器对同一个网站最多开 6 条连接，实时推送占 1 条） */
 const PAGE_CONCURRENCY = 4;
 
-/** 列表超过 50 页上限、后面的没拿回来（2026-12-01 全系统审查 F2：尾端派送原来写死 20 页、静默只给前 1 万条） */
+/**
+ * 列表超过 50 页上限、没全拿回来（2026-12-01 全系统审查 F2：尾端派送原来写死 20 页、静默只给前 1 万条）。
+ * keptNewest：按 id 翻页时留的是最近建的那一批（更早建的看不到，复查 dsh 第 1 轮：原来留的是最早的那批、丢了最新的）。
+ * total 为 -1 = 后端没给总数，只知道「超过上限」。
+ */
 export class ListTruncatedError extends Error {
-  constructor(public readonly path: string, public readonly items: unknown[], public readonly total: number) {
-    super(`列表一共 ${total} 条，超过了一次能拿的 ${MAX_PAGES * PAGE_SIZE} 条，只拿到前 ${items.length} 条，后面的这里看不到`);
+  constructor(public readonly path: string, public readonly items: unknown[], public readonly total: number, public readonly keptNewest: boolean) {
+    const cap = MAX_PAGES * PAGE_SIZE;
+    const totalText = total >= 0 ? `一共 ${total} 条` : `超过 ${cap} 条`;
+    const hidden = total >= 0 ? `另外 ${Math.max(0, total - items.length)} 条` : "其余的";
+    super(keptNewest
+      ? `列表${totalText}，一次最多拿 ${cap} 条：这里只列出了最近建的 ${items.length} 条，更早建的${hidden}这里看不到`
+      : `列表${totalText}，一次最多拿 ${cap} 条：这里只列出了 ${items.length} 条，${hidden}这里看不到`);
   }
 }
 
@@ -1266,13 +1275,20 @@ async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pa
       last = (await fetchListPage<T>(path, page, stable)).items;
       pages.push(last);
     }
-    return { pages, totals, truncated: last.length >= PAGE_SIZE && page >= MAX_PAGES };
+    // 第 50 页也是满的：再探一下第 51 页，真有才算没拿全（正好 25000 条时不能误报，复查 Codex 第 1 轮）
+    const truncated = last.length >= PAGE_SIZE && page >= MAX_PAGES && (await fetchListPage<T>(path, MAX_PAGES + 1, stable)).items.length > 0;
+    return { pages, totals, truncated };
   }
   // 有些老接口是先分页、再做状态筛选，total 仍是筛选前总数 —— 页数按后端分页的总数算，两种接口都对
   const needPages = Math.ceil(first.total / PAGE_SIZE);
-  const lastPage = Math.min(needPages, MAX_PAGES);
+  const truncated = needPages > MAX_PAGES;
+  // 超上限：按 id 翻页（id 从早到晚）时留最近建的那 50 页，第 1 页那份最早的不要了（复查 dsh 第 1 轮：原来留的是最早的 2.5 万条，
+  // 刚建的单反而选不到）；按后端默认顺序翻时照旧留前 50 页
+  const keepNewest = truncated && stable;
   const rest: number[] = [];
-  for (let page = 2; page <= lastPage; page++) rest.push(page);
+  if (keepNewest) for (let page = needPages - MAX_PAGES + 1; page <= needPages; page++) rest.push(page);
+  else for (let page = 2; page <= Math.min(needPages, MAX_PAGES); page++) rest.push(page);
+  if (keepNewest) pages.length = 0;
   const results: Array<{ items: T[]; total?: number }> = new Array(rest.length);
   let next = 0;
   const worker = async () => {
@@ -1286,7 +1302,7 @@ async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pa
     pages.push(r.items);
     if (typeof r.total === "number") totals.push(r.total);
   }
-  return { pages, totals, truncated: needPages > MAX_PAGES };
+  return { pages, totals, truncated };
 }
 
 async function fetchAllPages<T>(path: string, options: FetchAllPagesOptions<T> = {}): Promise<T[]> {
@@ -1310,14 +1326,17 @@ async function fetchAllPages<T>(path: string, options: FetchAllPagesOptions<T> =
       }
     }
     if (truncated) {
-      const total = Math.max(0, ...totals);
+      const total = totals.length > 0 ? Math.max(...totals) : -1;
+      const keptNewest = stable && totals.length > 0;
       if (stable) all.sort(compareUpdatedDescIdDesc);
-      console.warn(`[列表没拿全] ${path} 一共 ${total} 条，到了 ${MAX_PAGES} 页上限只拿了 ${all.length} 条，请改用后端搜索`);
-      if (options.onTruncated === "throw") throw new ListTruncatedError(path, all, total);
+      const err = new ListTruncatedError(path, all, total, keptNewest);
+      console.warn(`[列表没拿全] ${path} ${err.message}；请改用后端搜索`);
+      if (options.onTruncated === "throw") throw err;
       return all;
     }
     if (options.exactTotal && totals.length > 0) {
-      // 每一页报的总数都一样、去重后的条数也正好是它 = 这一遍拿全了，没漏也没重
+      // 每一页报的总数都一样、去重后的条数也正好是它 = 这一遍拿全了，没漏也没重。
+      // 做不到的一点：拉的那一两秒里正好一边删一张、一边建一张，总数不变，会漏一张、多一张已删的 —— 那两下都会推送，下一次刷新补齐
       const consistent = totals.every((t) => t === totals[0]) && all.length === totals[0];
       if (!consistent) {
         if (attempt < 2) continue;
@@ -1459,7 +1478,7 @@ async function lastmileCandidatesFrom(path: string, opts: { dropSplitParents?: b
     return toCandidates(await fetchAllPages<any>(path, { stable: true, exactTotal: true, onTruncated: "throw" }));
   } catch (e) {
     // 没拿全：拿到的那部分照样给页面，页面上明说「后面的选不到」
-    if (e instanceof ListTruncatedError) throw new ListTruncatedError(e.path, toCandidates(e.items as any[]), e.total);
+    if (e instanceof ListTruncatedError) throw new ListTruncatedError(e.path, toCandidates(e.items as any[]), e.total, e.keptNewest);
     throw e;
   }
 }

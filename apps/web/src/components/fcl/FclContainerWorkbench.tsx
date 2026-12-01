@@ -127,7 +127,10 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
   const [lmShipments, setLmShipments] = useState<LastmileShipmentOption[]>([]);
   const [lmOrders, setLmOrders] = useState<LastmileOrderItem[]>([]);
   const [lmLoading, setLmLoading] = useState(false);
-  const [lmError, setLmError] = useState("");
+  /* 派送单、可派送整柜各报各的错（2026-12-01 复查 Codex 第 1 轮 + 全系统审查 B4）：原来共用一个，派送单刷成功会把候选的报错 / 「没拿全」抹掉，
+     候选的错还会显示到派送单那块去 */
+  const [lmOrdersError, setLmOrdersError] = useState("");
+  const [lmShipmentsError, setLmShipmentsError] = useState("");
   const [rows, setRows] = useState<FclContainerRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState("");
@@ -252,31 +255,33 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       const list = (await fetchFclLastmileOrders()) as unknown as LastmileOrderItem[];
       if (!lmOrdersGate.accept(ticket, null)) return;
       setLmOrders(list);
-      setLmError("");
+      setLmOrdersError("");
     }
-    catch (e) { if (!lmOrdersGate.superseded(ticket)) setLmError(e instanceof Error ? e.message : "加载派送单失败"); }
+    catch (e) { if (!lmOrdersGate.superseded(ticket)) setLmOrdersError(e instanceof Error ? e.message : "加载派送单失败"); }
   }, [lmOrdersGate]);
   const loadLmShipments = useCallback(async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmShipmentsGate.begin(null);
     if (!silent) {
       setLmLoading(true);
-      setLmError("");
+      setLmShipmentsError("");
     }
     try {
       const list = (await fetchFclLastmileShipments()) as unknown as LastmileShipmentOption[];
       if (!lmShipmentsGate.accept(ticket, null)) return;
       setLmShipments(list);
+      // 完整拿全了：上一次「没拿全」/ 拉失败的话清掉（静默刷新也清，同员工 / 超管页）
+      setLmShipmentsError("");
     }
     catch (e) {
       // 超过一次能拿的上限（2026-12-01 全系统审查 F2，同普通尾端）：拿到的那部分照样能选，同时明说后面的选不到
       if (e instanceof ListTruncatedError) {
         if (!lmShipmentsGate.accept(ticket, null)) return;
         setLmShipments(e.items as LastmileShipmentOption[]);
-        setLmError(e.message);
+        setLmShipmentsError(e.message);
         return;
       }
-      if (!silent && !lmShipmentsGate.superseded(ticket)) setLmError(e instanceof Error ? e.message : "加载可派送整柜失败");
+      if (!silent && !lmShipmentsGate.superseded(ticket)) setLmShipmentsError(e instanceof Error ? e.message : "加载可派送整柜失败");
     }
     finally { if (!silent) setLmLoading(false); }
   }, [lmShipmentsGate]);
@@ -892,8 +897,8 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
             lmShipments={lmShipments}
             lmOrderList={lmOrders}
             shipmentsLoading={lmLoading}
-            shipmentsError={lmError}
-            ordersError={lmError}
+            shipmentsError={lmShipmentsError}
+            ordersError={lmOrdersError}
             onToast={setToast}
             onReloadOrders={loadLmOrders}
             onLoadShipments={loadLmShipments}

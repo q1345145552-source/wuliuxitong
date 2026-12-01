@@ -47,8 +47,10 @@ import { normalizeWarehouseId, strictPackageUnit, strictTransport, WAREHOUSE_NAM
 import { SHIPMENT_STATUS_FILTER_OPTIONS } from "../../modules/shipment/shipment-status";
 import ShippingConfig from "../../components/admin/ShippingConfig";
 import { createQueryGate, createRequestGate } from "../../modules/shared/request-gate";
+import { createOrderListLoader } from "../../modules/orders/order-list-loader";
 import { CLIENT_AGENT_FILTER_ALL, clientAgentFilterLabel, clientAgentFilterOptions, clientAgentFilterValue, filterAdminClients, parseClientAgentFilter, type ClientAgentFilter } from "../../modules/admin-clients/agent-filter";
 import { useLiveRefresh } from "../../modules/realtime/useRealtime";
+import { isRealtimeLive } from "../../services/realtime";
 import { useIsPhone } from "../../modules/layout/useIsPhone";
 import ShipmentPhoneList from "../../modules/shipment/ShipmentPhoneList";
 import PhoneSearchBar from "../../modules/shipment/PhoneSearchBar";
@@ -772,32 +774,33 @@ export default function AdminHomePage() {
   );
   const clientAgentLabel = clientAgentFilterLabel(clientAgentFilter, clientAgentOptions);
 
-  // 运单列表的门闩：10 秒轮询和手动「刷新」都走 loadOrders，慢的旧响应不许盖掉快的新响应（2026-09-05 复查补）
-  const orderListGate = useRef(createRequestGate()).current;
-  /**
-   * 返回值告诉调用方这次结果有没有真的写进列表（Codex 2026-09-06 复核 P2-1）：
-   *   applied = 写了；stale = 被更新的一次请求作废了（数据没写、失败也不抛）。
-   * 手动「刷新」只有 applied 才许说「已刷新」；作废那次的失败也不许冒充新结果的失败。
-   */
-  const loadOrders = useCallback(async (): Promise<"applied" | "stale"> => {
-    const ticket = orderListGate.begin();
-    let list: Awaited<ReturnType<typeof fetchAdminOrders>>;
-    try {
-      list = await fetchAdminOrders();
-    } catch (error) {
-      if (!orderListGate.isCurrent(ticket)) return "stale"; // 旧请求的失败不许污染新结果
-      setOrdersError(true);
-      throw error;
-    }
-    if (!orderListGate.isCurrent(ticket)) return "stale";
-    // 到仓日期新的在上、同一天晚录入的在上（2026-11-23 老板选 A；原来按运单号数字，各仓号码长短不一排乱了），同员工页；
-    // 排的是这一页「到仓日期」那一列显示的日期（没填退到建单日期，见 compareAdminWaybillsByArrival）
-    list.sort(compareAdminWaybillsByArrival);
-    setOrderList(list);
-    setOrdersLoaded(true);
-    setOrdersError(false);
-    return "applied";
-  }, []);
+  /* 运单列表怎么拉：门闩「成功才作废」+ 拉失败自己再试（10 秒、20 秒、40 秒，以后最多 60 秒一次），逻辑在 modules/orders/order-list-loader.ts。
+     2026-12-01（复查 Codex / dsh 第 1 轮，CLAUDE.md 第 45 条）：原来是「只认最新一次」，后发的那次失败会把先发、已经成功的那份作废；
+     推送连着时订单列表又不再定时重下（老板「电脑端也是…很卡顿」），失败一次以后没人改单就一直停在旧的 —— 拆出来真跑测试（scripts/test-list-loading.ts）。
+     返回值（Codex 2026-09-06 复核 P2-1）：applied = 刷上了（这次写进去了，或者比它后发的已经写进去）；失败照旧抛出。 */
+  const orderListLoader = useMemo(() => createOrderListLoader<Awaited<ReturnType<typeof fetchAdminOrders>>[number]>({
+    fetchList: fetchAdminOrders,
+    apply: (list) => {
+      // 到仓日期新的在上、同一天晚录入的在上（2026-11-23 老板选 A；原来按运单号数字，各仓号码长短不一排乱了），同员工页；
+      // 排的是这一页「到仓日期」那一列显示的日期（没填退到建单日期，见 compareAdminWaybillsByArrival）
+      list.sort(compareAdminWaybillsByArrival);
+      setOrderList(list);
+      setOrdersLoaded(true);
+      setOrdersError(false);
+    },
+    onFail: () => setOrdersError(true),
+    // 自动重试刷上了：清掉「列表刷新失败」那类旧话（同下面 clearStaleListError）
+    onRetryApplied: () => setMessage((m) => (/^(订单已创建，但列表刷新失败|刷新失败，已保留上次结果)/.test(m) ? "" : m)),
+    isLive: isRealtimeLive,
+    isHidden: () => typeof document !== "undefined" && document.hidden,
+    setTimer: (fn, ms) => window.setTimeout(fn, ms),
+    clearTimer: (handle) => window.clearTimeout(handle as number),
+  }), []);
+  useEffect(() => {
+    orderListLoader.start();
+    return () => orderListLoader.stop();
+  }, [orderListLoader]);
+  const loadOrders = orderListLoader.load;
 
   /**
    * 载入待编辑订单到表单，便于管理员修改客户端订单信息。
@@ -2037,7 +2040,7 @@ export default function AdminHomePage() {
       </section>
 
       {/* 4. 运单管理 */}
-      <section id="orders" className="shipment-workbench" aria-labelledby="admin-orders-heading" style={{ display: activeSection === "orders" ? "block" : "none" }}>
+      <section id="orders" className="shipment-workbench admin-shipment-workbench" aria-labelledby="admin-orders-heading" style={{ display: activeSection === "orders" ? "block" : "none" }}>
         <div className="shipment-heading">
           <div>
             <h2 id="admin-orders-heading">{SECTION_LABELS.orders}</h2>
