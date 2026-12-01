@@ -1,0 +1,24 @@
+import { clearCustomerSession, readCustomerSession } from "./customer-session";
+
+let pending: Promise<void> | null = null;
+
+// Single flight also covers rapid taps before React has disabled the button.
+export function logoutCustomer(): Promise<void> {
+  if (pending) return pending;
+  const session = readCustomerSession();
+  if (!session) return Promise.resolve();
+  pending = (async () => {
+    try {
+      await fetch("/auth/logout", {
+        method: "POST", headers: { Authorization: `Bearer ${session.token}` },
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(4000),
+      });
+    } catch {
+      // Offline or timed out: local sign-out must still finish.
+    } finally {
+      // A late response must not clear a different account selected elsewhere.
+      if (readCustomerSession()?.token === session.token) clearCustomerSession();
+    }
+  })().finally(() => { pending = null; });
+  return pending;
+}

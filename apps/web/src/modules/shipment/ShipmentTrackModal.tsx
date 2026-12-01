@@ -678,7 +678,7 @@ function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/tra
         padding: 16,
       }}
     >
-      <div style={{
+      <div role="dialog" aria-modal="true" aria-label="物流轨迹" style={{
         width: "100%",
         maxWidth: 600,
         maxHeight: "88vh",
@@ -707,6 +707,7 @@ function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/tra
             </div>
           </div>
           <button
+            aria-label="关闭物流轨迹"
             onClick={onClose}
             style={{
               width: 32,

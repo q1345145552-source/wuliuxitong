@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Double H</title>
+<style>
+html,body { margin:0; min-height:100%; background:#24394e; color:#fff; font:16px/1.65 Arial,Tahoma,sans-serif; }
+main { max-width:520px; margin:70px auto; padding:24px; }
+h1 { font-size:24px; margin:0 0 16px; }
+p { margin:0 0 18px; }
+a { display:inline-block; padding:12px 18px; margin:0 8px 12px 0; background:#fff; color:#24394e; border-radius:6px; text-decoration:none; }
+.english { color:#d9e3ed; }
+#outdated { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <p>Double H</p>
+  <div id="network">
+    <h1>เชื่อมต่อไม่ได้ <span lang="en">/ Unable to connect</span></h1>
+    <p>โปรดตรวจสอบ Wi-Fi หรืออินเทอร์เน็ตมือถือ แล้วลองอีกครั้ง</p>
+    <p class="english" lang="en">Check your Wi-Fi or mobile data, then tap Retry.</p>
+    <a id="retry" href="__DH_APP_URL__">ลองอีกครั้ง / Retry</a>
+  </div>
+  <div id="outdated">
+    <h1>โปรดอัปเดต WebView <span lang="en">/ Update WebView</span></h1>
+    <p>แอปนี้ต้องใช้ Android System WebView หรือ Chrome เวอร์ชัน 111 ขึ้นไป โปรดอัปเดตใน Google Play แล้วเปิดแอปอีกครั้ง</p>
+    <p class="english" lang="en">This app needs Android System WebView or Chrome 111 or newer. Update it in Google Play, then reopen the app.</p>
+    <a href="https://play.google.com/store/apps/details?id=com.google.android.webview">อัปเดต WebView / Update WebView</a>
+    <a href="https://play.google.com/store/apps/details?id=com.android.chrome">อัปเดต Chrome / Update Chrome</a>
+  </div>
+</main>
+<script>
+(function () {
+  var match = /Chrome\/(\d+)/.exec(navigator.userAgent);
+  var old = match && parseInt(match[1], 10) < 111;
+  document.getElementById("network").style.display = old ? "none" : "block";
+  document.getElementById("outdated").style.display = old ? "block" : "none";
+  document.getElementById("retry").onclick = function () {
+    window.location.replace(this.href);
+    return false;
+  };
+}());
+</script>
+</body>
+</html>

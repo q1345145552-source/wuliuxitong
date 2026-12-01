@@ -1,0 +1,108 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { Home, MessageCircle, Bell, UserRound, ArrowLeft } from "lucide-react";
+import { useLanguage } from "./language-provider";
+import { mobileServices } from "./services";
+import { useCustomerAccess } from "./use-customer-access";
+import styles from "./page.module.css";
+import { useChatUnread } from "./use-chat-unread";
+
+const tabs = [
+  { href: "/m", key: "home", Icon: Home },
+  { href: "/m/messages", key: "messages", Icon: MessageCircle },
+  { href: "/m/notifications", key: "notifications", Icon: Bell },
+  { href: "/m/account", key: "account", Icon: UserRound },
+] as const;
+
+export function LanguageSwitch() {
+  const { language, changeLanguage, t } = useLanguage();
+  return <div className={styles.languages} role="group" aria-label={t("language")}>
+    <button type="button" lang="th" aria-pressed={language === "th"} onClick={() => changeLanguage("th")}>ไทย</button>
+    <button type="button" lang="en" aria-pressed={language === "en"} onClick={() => changeLanguage("en")}>English</button>
+  </div>;
+}
+
+export function MobileShell({ children }: { children: ReactNode }) {
+  const { t } = useLanguage();
+  const pathname = usePathname();
+  const router = useRouter();
+  const access = useCustomerAccess(pathname);
+  const initialized = useRef(false);
+  const pendingEntry = useRef<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const unread = useChatUnread(pathname, access.state === "allowed");
+  const isTab = tabs.some((tab) => tab.href === pathname);
+  const isLogin = pathname === "/m/login";
+
+  // A direct entry gets a real /m route underneath it. Let Next create both
+  // history entries so its route tree stays consistent on Back and Forward.
+  useEffect(() => {
+    if (pathname === "/m/login") {
+      initialized.current = false;
+      pendingEntry.current = null;
+      setReady(true);
+      return;
+    }
+    if (access.state !== "allowed") { setReady(false); return; }
+    if (!initialized.current) {
+      initialized.current = true;
+      if (pathname !== "/m") {
+        pendingEntry.current = pathname + window.location.search + window.location.hash;
+        router.replace("/m");
+        return;
+      }
+    }
+    if (pendingEntry.current) {
+      if (pathname === "/m") {
+        const target = pendingEntry.current;
+        pendingEntry.current = null;
+        router.push(target);
+      }
+      return;
+    }
+    setReady(true);
+  }, [pathname, router, access.state]);
+
+  useEffect(() => {
+    const back = (event: Event) => {
+      event.preventDefault();
+      if (ready) router.back();
+    };
+    window.addEventListener("double-h:back", back);
+    return () => window.removeEventListener("double-h:back", back);
+  }, [ready, router]);
+
+  function selectTab(href: string) {
+    if (!ready || href === pathname) return;
+    if (href === "/m") router.back();
+    else if (pathname === "/m") router.push(href);
+    else router.replace(href);
+  }
+
+  return <div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
+    <div className={styles.top}>
+      {pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && <div className={styles.demo}>{t("demo")}</div>}
+      <header className={styles.header}>
+        <h1><span className={styles.brandDot} aria-hidden="true" />Double H 物流</h1>
+        <LanguageSwitch />
+      </header>
+      {!isTab && !isLogin && <div className={styles.subHeader}>
+        <button type="button" disabled={!ready} aria-label={t("back")} onClick={() => router.back()}><ArrowLeft aria-hidden="true" /></button>
+        <h2>{t(mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : "notFound"))}</h2>
+      </div>}
+    </div>
+    {access.state === "error" ? <main className={styles.sessionStatus}>
+      <p role="alert">{t("sessionConnection")}</p>
+      <button type="button" onClick={access.retry}>{t("sessionRetry")}</button>
+    </main> : access.state !== "allowed" || !ready ? <main className={styles.sessionStatus} role="status" aria-busy="true">{t("sessionChecking")}</main>
+      : <div className={isTab ? styles.tabContent : styles.subContent}>{children}</div>}
+    {isTab && access.state === "allowed" && ready && <nav className={styles.bottomNav} aria-label={t("navigation")}>
+      {tabs.map(({ href, key, Icon }) => <a key={href} href={href} aria-current={pathname === href ? "page" : undefined} onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault(); selectTab(href);
+      }}><span className={styles.tabIcon}><Icon aria-hidden="true" />{key === "messages" && unread > 0 && <span className={styles.unread}>{unread}</span>}</span><span>{t(key)}</span></a>)}
+    </nav>}
+  </div>;
+}

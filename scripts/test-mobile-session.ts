@@ -1,0 +1,304 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+import { clearAuthSession, getOptionalSession, setAuthSession } from "../apps/web/src/auth/auth-session";
+import { isCustomerSessionExpired, safeMobileNext } from "../apps/web/src/app/m/customer-session";
+import { MOBILE_SESSION_INVALID, MobileApiError, requestMobileApi } from "../apps/web/src/app/m/mobile-api";
+import * as customerSession from "../apps/web/src/app/m/customer-session";
+
+// Run the actual hook with controlled React effects and browser/native lifecycle events.
+// No server, credentials, database changes or additional test packages are needed.
+async function testAccessLifecycle() {
+  const source = ts.transpileModule(readFileSync("apps/web/src/app/m/use-customer-access.ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  async function scenario(path: string, identity: "client" | "staff" | "guest" | "expired" = "client") {
+    const events = new EventTarget();
+    const documentEvents = new EventTarget();
+    const values = new Map<string, string>();
+    let visibility = "visible";
+    let native: ((state: { isActive: boolean }) => void) | undefined;
+    const redirects: string[] = [];
+    const router = { replace: (url: string) => { redirects.push(url); } };
+    const oldWindow = globalThis.window;
+    const oldFetch = globalThis.fetch;
+    const win = {
+      location: new URL(`http://localhost${path}`),
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+        key: (index: number) => [...values.keys()][index] ?? null,
+        get length() { return values.size; },
+      },
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
+      Capacitor: { isNativePlatform: () => true, Plugins: { App: {
+        addListener: async (_event: string, callback: typeof native) => {
+          native = callback;
+          return { remove: async () => { native = undefined; } };
+        },
+      } } },
+    };
+    globalThis.window = win as unknown as Window & typeof globalThis;
+    const doc = {
+      get visibilityState() { return visibility; },
+      addEventListener: documentEvents.addEventListener.bind(documentEvents),
+      removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
+    };
+    const login = () => setAuthSession({ userId: "test", companyId: "test", role: identity === "staff" ? "staff" : "client",
+      token: `test.${Buffer.from(JSON.stringify({ exp: identity === "expired" ? 1 : Date.now() / 1000 + 3600 })).toString("base64url")}.test` });
+    if (identity !== "guest") login();
+    let calls = 0;
+    let complete!: (response: Response) => void;
+    let fail!: () => void;
+    globalThis.fetch = () => {
+      calls++;
+      return new Promise<Response>((resolve, reject) => { complete = resolve; fail = () => reject(new TypeError("Offline")); });
+    };
+    const slots: any[] = [];
+    let cursor = 0;
+    let dirty = false;
+    let effects: (() => void)[] = [];
+    let result: { state: string; retry: () => void };
+    const states: string[] = [];
+    const react = {
+      useRef: (initial: unknown) => {
+        const index = cursor++;
+        return slots[index] ??= { current: initial };
+      },
+      useState: (initial: unknown) => {
+        const index = cursor++;
+        slots[index] ??= { value: initial };
+        return [slots[index].value, (next: any) => {
+          const value = typeof next === "function" ? next(slots[index].value) : next;
+          if (!Object.is(value, slots[index].value)) { slots[index].value = value; dirty = true; }
+        }];
+      },
+      useEffect: (effect: () => (() => void) | undefined, deps: unknown[]) => {
+        const index = cursor++;
+        const previous = slots[index];
+        if (!previous || deps.some((dep, i) => !Object.is(dep, previous.deps[i]))) {
+          effects.push(() => { previous?.cleanup?.(); slots[index] = { deps, cleanup: effect() }; });
+        }
+      },
+    };
+    const exports: any = {};
+    runInNewContext(source, { exports, window: win, document: doc, AbortController, Promise,
+      require: (name: string) => {
+        if (name === "react") return react;
+        if (name === "next/navigation") return { useRouter: () => router };
+        if (name === "./customer-session") return customerSession;
+        if (name === "./mobile-api") return { MOBILE_SESSION_INVALID, MobileApiError, requestMobileApi };
+        throw new Error(`Unexpected module: ${name}`);
+      },
+    });
+    const render = () => {
+      do {
+        dirty = false; cursor = 0; effects = [];
+        result = exports.useCustomerAccess(win.location.pathname);
+        states.push(result.state);
+        effects.forEach(effect => effect());
+      } while (dirty);
+    };
+    const settle = async () => { for (let i = 0; i < 12; i++) { await new Promise(resolve => setImmediate(resolve)); if (dirty) render(); } };
+    render();
+    return {
+      get state() { return result.state; }, get calls() { return calls; }, states, redirects, values,
+      login, settle, clear: () => { customerSession.clearCustomerSession(); render(); }, complete: (status = 200) => complete(Response.json({ code: "OK", data: { brand: null } }, { status })),
+      fail: () => fail(), retry: () => { result.retry(); render(); },
+      navigate: (url: string) => { win.location = new URL(url, win.location); render(); },
+      visibility: (value: string) => { visibility = value; documentEvents.dispatchEvent(new Event("visibilitychange")); render(); },
+      native: (isActive: boolean) => { native?.({ isActive }); render(); },
+      noise: () => { for (const type of ["focus", "pageshow"]) events.dispatchEvent(new Event(type)); render(); },
+      close: () => { slots.forEach(slot => slot?.cleanup?.()); globalThis.window = oldWindow; globalThis.fetch = oldFetch; },
+    };
+  }
+  let app = await scenario("/m");
+  try {
+    assert.equal(app.state, "checking", "Initial content stays hidden until server confirmation");
+    assert.equal(app.calls, 1);
+    app.complete(); await app.settle();
+    assert.equal(app.state, "allowed");
+    app.states.length = 0;
+    for (const url of ["/m/messages", "/m/notifications", "/m/account", "/m"]) app.navigate(url);
+    app.noise();
+    assert.equal(app.calls, 1, "Routes/focus/pageshow must not send confirmation requests");
+    assert.ok(app.states.every(state => state === "allowed"), "Routes must not unmount content");
+    app.navigate("/m/messages");
+    app.visibility("hidden"); app.native(false); app.visibility("visible"); app.native(true); app.noise();
+    assert.equal(app.calls, 2, "Browser and native events confirm the same resume only once");
+    assert.equal(app.state, "allowed", "Pending resume keeps the current page mounted");
+    app.fail(); await app.settle();
+    assert.ok(getOptionalSession());
+    assert.equal(app.state, "allowed", "Offline resume keeps the current page mounted");
+    app.native(true); app.visibility("visible");
+    assert.equal(app.calls, 2, "Duplicate active events after completion do not confirm again");
+    app.visibility("hidden"); app.native(false); app.native(true); app.visibility("visible");
+    assert.equal(app.calls, 3, "A later resume starts one new confirmation");
+    app.complete(401); await app.settle();
+    assert.equal(getOptionalSession(), null);
+    assert.match(app.redirects.at(-1)!, /reason=expired/);
+    assert.ok(app.states.slice(0, -1).every(state => state === "allowed"));
+    app.navigate(app.redirects.at(-1)!);
+    assert.equal(app.state, "allowed", "Expired login message can render");
+    console.log("✓ Route changes never recheck; resume checks once; pending/offline resumes preserve mounted content; 401 redirects");
+  } finally { app.close(); }
+  for (const path of ["/m", "/m/orders", "/m/account"]) {
+    app = await scenario(path, "guest");
+    try {
+      await app.settle();
+      assert.equal(app.calls, 0);
+      assert.equal(new URL(app.redirects.at(-1)!, "http://localhost").searchParams.get("next"), path);
+      app.navigate(app.redirects.at(-1)!); app.login(); app.navigate(path);
+      assert.equal(app.state, "allowed");
+      assert.equal(app.calls, 0, "Successful login does not cause an extra route confirmation");
+    } finally { app.close(); }
+  }
+  for (const identity of ["staff", "expired"] as const) {
+    app = await scenario("/m", identity);
+    try {
+      await app.settle();
+      assert.equal(app.calls, 0);
+      assert.match(app.redirects.at(-1)!, /\/m\/login/);
+      if (identity === "staff") assert.equal(getOptionalSession()?.role, "staff");
+      else { assert.equal(getOptionalSession(), null); assert.match(app.redirects.at(-1)!, /reason=expired/); }
+    } finally { app.close(); }
+  }
+  app = await scenario("/m/login");
+  try {
+    app.navigate("/m");
+    assert.equal(app.state, "checking", "Leaving login with an unconfirmed existing token cannot bypass the initial check");
+    app.navigate("/m/login");
+    app.complete(); await app.settle();
+    assert.equal(app.redirects.at(-1), "/m");
+  } finally { app.close(); }
+  app = await scenario("/m");
+  try {
+    app.complete(503); await app.settle();
+    assert.equal(app.state, "error"); assert.ok(getOptionalSession());
+    app.retry(); assert.equal(app.state, "checking"); assert.equal(app.calls, 2);
+    app.complete(); await app.settle(); assert.equal(app.state, "allowed");
+  } finally { app.close(); }
+  app = await scenario("/m/account");
+  try {
+    app.clear();
+    assert.equal(app.state, "checking", "Cleared identity cannot paint protected content");
+    app.complete(); await app.settle();
+    assert.notEqual(app.state, "allowed", "A late successful confirmation cannot restore signed-out access");
+    app.navigate("/m/login");
+    assert.equal(app.state, "allowed");
+    app.navigate("/m/messages");
+    assert.equal(app.state, "checking", "Back to an old protected page remains hidden");
+    assert.match(app.redirects.at(-1)!, /\/m\/login/);
+  } finally { app.close(); }
+  console.log("✓ Sign-out during pending confirmation ignores late success; back to protected pages stays hidden");
+  console.log("✓ Guest return paths, successful login, local expiry, staff isolation, logged-in login redirect and initial connection retry");
+}
+
+async function main() {
+  const values = new Map<string, string>();
+  const events = new EventTarget();
+  const originalWindow = globalThis.window;
+  const originalFetch = globalThis.fetch;
+  globalThis.window = {
+    location: new URL("http://localhost/m/orders"),
+    localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+      key: (index: number) => [...values.keys()][index] ?? null,
+      get length() { return values.size; },
+    },
+    dispatchEvent: events.dispatchEvent.bind(events),
+  } as unknown as Window & typeof globalThis;
+  let invalidations = 0;
+  events.addEventListener(MOBILE_SESSION_INVALID, () => invalidations++);
+  const session = (expires = Date.now() / 1000 + 3600) => ({
+    userId: "test-client", companyId: "test-company", role: "client" as const,
+    token: `test.${Buffer.from(JSON.stringify({ exp: expires })).toString("base64url")}.test`,
+  });
+  const fails = async (kind: MobileApiError["kind"], action = () => requestMobileApi("/client/brand")) => {
+    await assert.rejects(action, error => error instanceof MobileApiError && error.kind === kind);
+  };
+  try {
+    for (const input of [null, "https://example.com", "//example.com/m", "/mismatch", "/staff", "/m/../admin", "/m/%2e%2e/staff", "/m/\\example.com", "/m/login?next=/m/orders", "/m/log%69n", "/m/%2f../staff"]) {
+      assert.equal(safeMobileNext(input), "/m");
+    }
+    assert.equal(safeMobileNext("/m/orders?q=DEMO-1#details"), "/m/orders?q=DEMO-1#details");
+    assert.equal(isCustomerSessionExpired(session(1)), true);
+    assert.equal(isCustomerSessionExpired(session()), false);
+    console.log("✓ Mobile return paths and local expiration");
+
+    let calls = 0;
+    globalThis.fetch = async (_url, init) => {
+      calls++;
+      assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${getOptionalSession()?.token}`);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init?.redirect, "error");
+      return Response.json({ code: "OK", data: { brand: null } });
+    };
+    clearAuthSession();
+    await fails("guest");
+    setAuthSession({ ...session(), role: "staff" });
+    await fails("guest");
+    assert.equal(getOptionalSession()?.role, "staff");
+    assert.equal(calls, 0);
+    setAuthSession(session(1));
+    values.set("xt_orders_test", "private");
+    values.set("xt_chat_ding_test", "private");
+    await fails("invalid");
+    assert.equal(calls, 0);
+    assert.equal(getOptionalSession(), null);
+    assert.equal(values.has("xt_orders_test"), false);
+    assert.equal(values.has("xt_chat_ding_test"), false);
+    assert.equal(invalidations, 1);
+    setAuthSession(session());
+    assert.deepEqual(await requestMobileApi("/client/brand"), { brand: null });
+    console.log("✓ Guests/staff never send requests; expiration clears private caches; valid requests authenticate");
+
+    const beforePassword = calls;
+    await requestMobileApi("/auth/change-password", { method: "POST", body: JSON.stringify({ oldPassword: "test-current", newPassword: "test-next" }) });
+    assert.equal(calls, beforePassword + 1);
+    for (const path of ["/auth/change-password", "/auth/logout", "/client/../auth/logout", "/auth/change-password?other=1"]) {
+      await fails("response", () => requestMobileApi(path as "/auth/change-password"));
+    }
+    assert.equal(calls, beforePassword + 1, "Only the exact password-change POST may leave the client API namespace");
+    console.log("✓ Password change uses authenticated mobile requests; other auth paths and GET remain blocked");
+
+    for (const status of [500, 502, 503, 403]) {
+      globalThis.fetch = async () => Response.json({ message: "Backend detail must stay private" }, { status });
+      await fails("response");
+      assert.ok(getOptionalSession());
+    }
+    globalThis.fetch = async () => { throw new TypeError("Network unavailable"); };
+    await fails("connection");
+    assert.ok(getOptionalSession());
+    globalThis.fetch = async () => Response.json({ code: "OK" });
+    await fails("response");
+    assert.ok(getOptionalSession());
+    globalThis.fetch = async () => Response.json({ message: "Any backend reason" }, { status: 401 });
+    await fails("invalid");
+    assert.equal(getOptionalSession(), null);
+    assert.equal(invalidations, 2);
+    console.log("✓ 401 invalidates; connection/server/permission/response errors retain login");
+
+    setAuthSession(session());
+    let finish!: (response: Response) => void;
+    globalThis.fetch = () => new Promise<Response>(resolve => { finish = resolve; });
+    const pending = requestMobileApi("/client/brand");
+    setAuthSession({ ...session(), role: "admin" });
+    finish(new Response(null, { status: 401 }));
+    await fails("changed", () => pending);
+    assert.equal(getOptionalSession()?.role, "admin");
+    assert.equal(invalidations, 2);
+    console.log("✓ A delayed old response cannot log out a newly selected website account");
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+}
+
+void main().then(testAccessLifecycle).catch(error => { console.error(error); process.exitCode = 1; });
