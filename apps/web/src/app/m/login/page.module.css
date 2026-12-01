@@ -14,3 +14,6 @@
 .login .submit:disabled { opacity: .65; cursor: wait; }
 .login .error { margin: 8px 0 0; color: #a03925; font-size: 14px; line-height: 1.7; }
 .login input:focus-visible { outline: 3px solid #9dc9e5; outline-offset: 2px; }
+
+.privacy { margin: 28px 0 0; text-align: center; font-size: 13px; overflow-wrap: anywhere; }
+.privacy a { color: #607786; text-underline-offset: 3px; }

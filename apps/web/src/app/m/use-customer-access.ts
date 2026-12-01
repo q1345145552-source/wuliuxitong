@@ -18,8 +18,13 @@ export function useCustomerAccess(pathname: string) {
   // Layouts persist across /m navigation. Only inspect local identity here;
   // changing tabs must never start a server check or unmount page content.
   useEffect(() => {
+    const fromPrivacy = previousPath.current === "/m/privacy";
     const fromLogin = previousPath.current === "/m/login";
     previousPath.current = pathname;
+    // Public documents neither validate nor change the local identity.
+    if (pathname === "/m/privacy") return;
+    // A direct public entry defers the first check until a protected route is opened.
+    if (fromPrivacy && !admittedToken.current) setAttempt(value => value + 1);
     const session = readCustomerSession();
     const tokenChanged = previousToken.current !== session?.token;
     previousToken.current = session?.token ?? null;
@@ -53,9 +58,10 @@ export function useCustomerAccess(pathname: string) {
     function redirect(expired: boolean) {
       admittedToken.current = null;
       setState("guest");
-      router.replace(mobileLoginPath(expired));
+      if (window.location.pathname !== "/m/privacy") router.replace(mobileLoginPath(expired));
     }
     async function check() {
+      if (window.location.pathname === "/m/privacy") return;
       const session = readCustomerSession();
       if (session && pendingToken === session.token) return;
       const current = ++generation;
@@ -155,5 +161,5 @@ export function useCustomerAccess(pathname: string) {
 
   // Never paint a restored protected route while waiting for navigation effects.
   const localGuest = typeof window !== "undefined" && !readCustomerSession();
-  return { state: localGuest ? pathname === "/m/login" ? "allowed" : "checking" : state === "guest" ? pathname === "/m/login" ? "allowed" : "checking" : state, retry: () => setAttempt(value => value + 1) };
+  return { state: pathname === "/m/privacy" ? "allowed" : localGuest ? pathname === "/m/login" ? "allowed" : "checking" : state === "guest" ? pathname === "/m/login" ? "allowed" : "checking" : state, retry: () => setAttempt(value => value + 1) };
 }

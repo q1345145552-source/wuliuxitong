@@ -437,6 +437,9 @@ jobs:
       - name: Test delete after shipped
         run: npm run test:delete-after-shipped
 
+      - name: Test mobile privacy
+        run: npm run test:mobile-privacy
+
       - name: Build frontend
         run: npm run build --prefix apps/web
         env:
