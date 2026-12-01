@@ -1120,20 +1120,30 @@ test('已无消费者的时效响应类型与KPI动画/账本样式不再残留'
 function ordersLoader(seed: RecordValue[] = [], loaded = false) {
   const state = { list: seed, loaded, error: false };
   const requests: ReturnType<typeof deferred<RecordValue[]>>[] = [];
-  const { createRequestGate } = load(path.join(root, "modules/shared/request-gate.ts"));
+  // 2026-12-01 起页面的 loadOrders 是 orderListLoader.load（modules/orders/order-list-loader.ts：成功才作废 + 失败自己再试），
+  // 这里照样从页面源码取「orderListLoader」那句真表达式来跑，加载器用真模块
+  const { createOrderListLoader } = load(path.join(root, "modules/orders/order-list-loader.ts"));
   // 2026-11-23 起列表按到仓日期排（老板选 A），排序是页面引进来的真函数
   // 管理员页排的是「到仓日期」那一列显示的日期（没填退到建单日期），页面模块顶上那句照原样用真函数拼
   const { waybillArrivalComparator } = load(path.join(root, "modules/shipment/waybill-sort.ts"));
   const { adminArrivedDate } = load(path.join(root, "modules/shipment/export-filter.ts"));
   const compareAdminWaybillsByArrival = waybillArrivalComparator(adminArrivedDate);
-  const run: () => Promise<"applied" | "stale"> = pageExpression("loadOrders", {
-    useCallback: (callback: unknown) => callback, orderListGate: createRequestGate(), compareAdminWaybillsByArrival,
+  const loader = pageExpression("orderListLoader", {
+    useMemo: (factory: () => unknown) => factory(), createOrderListLoader, compareAdminWaybillsByArrival,
     fetchAdminOrders: () => { const request = deferred<RecordValue[]>(); requests.push(request); return request.promise; },
     setOrderList: (value: RecordValue[]) => { state.list = value; },
     setOrdersLoaded: (value: boolean) => { state.loaded = value; },
     setOrdersError: (value: boolean) => { state.error = value; },
+    setMessage: () => {},
+    setOrderListNotice: () => {},
+    // 这几条只看拉和写，不让失败后的自动重试去拉（那段在 test-list-loading.ts O1～O5 用假定时器真跑）
+    isRealtimeLive: () => false,
+    document: { hidden: false },
+    window: { setTimeout: () => 0, clearTimeout: () => {} },
   });
-  return { state, requests, run };
+  loader.start();
+  const run: () => Promise<"applied" | "stale"> = () => loader.load();
+  return { state, requests, run, stop: () => loader.stop() };
 }
 test("运单列表首次失败仍未载入，真实空列表成功后才允许展示 0", async () => {
   const loader = ordersLoader();
@@ -1174,23 +1184,76 @@ test("运单并发：慢旧成功/失败不能覆盖快新结果或污染错误�
     assert.equal(await latest, "applied");
     if (oldFails) loader.requests[0].reject(new Error("stale failure"));
     else loader.requests[0].resolve([{ trackingNo: "YW001" }]);
-    assert.equal(await old, "stale");
+    // 2026-12-01 起「成功才作废」：后发的已经刷上了，先发的这次也算刷上了（现在显示的不比它旧），失败也不再报 —— 返回 applied
+    assert.equal(await old, "applied");
     assert.equal(loader.state.list, list);
     assert.equal(loader.state.loaded, true);
     assert.equal(loader.state.error, false);
+    loader.stop();
   }
 });
-test("运单并发：新请求失败后旧成功不能伪造首次加载成功", async () => {
+test("运单并发：新请求失败、旧请求成功 → 用旧请求拉回来的（成功才作废，CLAUDE.md 第 45 条；2026-12-01 复查 Codex / dsh 第 1 轮）", async () => {
+  // 原来（09-20）是「只认最新一次」：后发的失败把先发的成功作废，列表停在更旧的那份 / 空着。
+  // 页面只有加载器这一处写订单列表（没有本地先删一行之类），先发那份就是服务器上真实的一份，比现在显示的新，应该用
   const loader = ordersLoader();
   const old = loader.run();
   const latest = loader.run();
   loader.requests[1].reject(new Error("current failed"));
   await assert.rejects(latest, /current failed/);
-  loader.requests[0].resolve([{ trackingNo: "YW001" }]);
-  assert.equal(await old, "stale");
-  assert.equal(loader.state.loaded, false);
   assert.equal(loader.state.error, true);
-  assert.deepEqual(loader.state.list, []);
+  loader.requests[0].resolve([{ trackingNo: "YW001" }]);
+  assert.equal(await old, "applied");
+  assert.equal(loader.state.loaded, true);
+  assert.equal(loader.state.error, false);
+  assert.deepEqual(Array.from(loader.state.list, (r) => r.trackingNo), ["YW001"]);
+  loader.stop();
+});
+test("通用提示里「列表没刷上」那两句（建单后、手动刷新失败）算；通用的「加载失败」不算（订单补上了不该清别人的报错）", () => {
+  const re = pageExpression("STALE_ORDER_LIST_MESSAGE", {}) as RegExp;
+  for (const m of ["订单已创建，但列表刷新失败，请点「刷新」核对：x", "刷新失败，已保留上次结果：x"]) assert.ok(re.test(m), m);
+  for (const m of ["加载失败：x", "已清理 3 条会话记忆", ""]) assert.ok(!re.test(m), m);
+});
+test("运单列表没拉下来：单独一行写「稍后会自动重试」；不管是自动重试还是别的入口（删单 / 保存 / 推送）刷上的，都清掉这一行和那两句（复查 dsh 第 4 轮）", async () => {
+  const { createOrderListLoader } = load(path.join(root, "modules/orders/order-list-loader.ts"));
+  const { waybillArrivalComparator } = load(path.join(root, "modules/shipment/waybill-sort.ts"));
+  const { adminArrivedDate } = load(path.join(root, "modules/shipment/export-filter.ts"));
+  for (const via of ["自动重试", "别的入口"] as const) {
+    const requests: ReturnType<typeof deferred<RecordValue[]>>[] = [];
+    const timers: Array<() => void> = [];
+    let message = "订单已创建，但列表刷新失败，请点「刷新」核对：断网";
+    let notice = "";
+    const loader = pageExpression("orderListLoader", {
+      STALE_ORDER_LIST_MESSAGE: pageExpression("STALE_ORDER_LIST_MESSAGE", {}),
+      useMemo: (factory: () => unknown) => factory(), createOrderListLoader, compareAdminWaybillsByArrival: waybillArrivalComparator(adminArrivedDate),
+      fetchAdminOrders: () => { const request = deferred<RecordValue[]>(); requests.push(request); return request.promise; },
+      setOrderList: () => {}, setOrdersLoaded: () => {}, setOrdersError: () => {},
+      setMessage: (update: (m: string) => string) => { message = update(message); },
+      setOrderListNotice: (v: string) => { notice = v; },
+      isRealtimeLive: () => true,
+      document: { hidden: false },
+      window: { setTimeout: (fn: () => void) => { timers.push(fn); return timers.length; }, clearTimeout: () => {} },
+    });
+    loader.start();
+    const first = loader.load();
+    requests[0].reject(new Error("断网"));
+    await assert.rejects(first, /断网/);
+    assert.equal(notice, "运单列表这次没拉下来：断网（稍后会自动重试）", `${via}：失败了单独那一行没写`);
+    if (via === "自动重试") { assert.equal(timers.length, 1, "失败了没排自动重试"); timers[0](); }
+    else void loader.load(); // 删单 / 保存 / 推送 这些入口自己拉了一次
+    assert.equal(requests.length, 2);
+    requests[1].resolve([{ trackingNo: "YW001" }]);
+    await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+    assert.equal(notice, "", `${via}刷上了，单独那一行没清`);
+    assert.equal(message, "", `${via}刷上了，「订单已创建，但列表刷新失败」那句没清`);
+    // 别的话不动：看板 / 名单失败写的通用「加载失败」不归订单列表管
+    message = "加载失败：看板数字没拿到";
+    const second = loader.load(); requests[2].reject(new Error("又断")); await assert.rejects(second, /又断/);
+    void loader.load(); requests[3].resolve([]);
+    await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+    assert.equal(message, "加载失败：看板数字没拿到", "订单列表补上了，把别的请求的报错也清了");
+    assert.equal(notice, "");
+    loader.stop();
+  }
 });
 test("运单按到仓日期新的在上、同一天晚录入的在上（2026-11-23 老板选 A）；日期时间都一样才按运单号数字降序，超安全整数的编号不损失精度", async () => {
   const loader = ordersLoader();

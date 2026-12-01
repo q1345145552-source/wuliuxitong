@@ -525,6 +525,10 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                   </label>
                 ))}
               </div>
+              {/* 列表有东西、同时又有话要说（目前只有「超过上限没拿全」，2026-12-01 全系统审查 F2）：列表照样能选，话写在列表下面 —— 别静默截断（CLAUDE.md 第 21 条） */}
+              {props.shipmentsError && props.lmShipments.length > 0 ? (
+                <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}</div>
+              ) : null}
               <div className="lastmile-picker-footer">
                 <span>当前列出 {filteredShipments.length} / {props.lmShipments.length} 票</span>
                 <button type="button" style={{ background: "transparent" }} onClick={() => setSelected(new Set())} disabled={selected.size === 0}>清空已选</button>

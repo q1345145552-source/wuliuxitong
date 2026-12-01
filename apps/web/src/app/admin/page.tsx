@@ -47,8 +47,10 @@ import { normalizeWarehouseId, strictPackageUnit, strictTransport, WAREHOUSE_NAM
 import { SHIPMENT_STATUS_FILTER_OPTIONS } from "../../modules/shipment/shipment-status";
 import ShippingConfig from "../../components/admin/ShippingConfig";
 import { createQueryGate, createRequestGate } from "../../modules/shared/request-gate";
+import { createOrderListLoader } from "../../modules/orders/order-list-loader";
 import { CLIENT_AGENT_FILTER_ALL, clientAgentFilterLabel, clientAgentFilterOptions, clientAgentFilterValue, filterAdminClients, parseClientAgentFilter, type ClientAgentFilter } from "../../modules/admin-clients/agent-filter";
 import { useLiveRefresh } from "../../modules/realtime/useRealtime";
+import { isRealtimeLive } from "../../services/realtime";
 import { useIsPhone } from "../../modules/layout/useIsPhone";
 import ShipmentPhoneList from "../../modules/shipment/ShipmentPhoneList";
 import PhoneSearchBar from "../../modules/shipment/PhoneSearchBar";
@@ -99,6 +101,7 @@ import {
   rejectRecharge,
   type AdminWalletRechargeItem,
   fetchLastmileShipments,
+  ListTruncatedError,
 } from "../../services/business-api";
 import { beijingDate, beijingToday } from "../../modules/shared/beijing-date";
 import { waybillArrivalComparator } from "../../modules/shipment/waybill-sort";
@@ -185,6 +188,12 @@ const logisticsStatusOptions = SHIPMENT_STATUS_FILTER_OPTIONS;
 /** 「运单管理」排序（2026-11-23 老板选 A 按到仓日期）：排的就是「到仓日期」那一列显示的日期 ——
  *  这一页没填到仓日期时显示建单日期（待入库的显示「—」），排序跟着它，不然显示「11-23」的单会排到最后（dsh 11-23 第 1 轮） */
 const compareAdminWaybillsByArrival = waybillArrivalComparator(adminArrivedDate);
+/**
+ * 页面通用提示里「订单列表没刷上」那两句（建单后、手动刷新失败时各页面自己写的，带着「订单已创建」这种上下文）：列表后来刷上了就清掉。
+ * 「列表没刷上、稍后会自动重试」本身不写在通用提示里，单独一行 orderListNotice（2026-12-02 复查 dsh 第 3、4 轮：写在通用提示里
+ * 会被不相干的操作清掉、被看板 / 名单的「加载失败」盖掉，重试已经取消了也没人清）。通用「加载失败」不在这里：订单刷上了不该清别人的报错。
+ */
+const STALE_ORDER_LIST_MESSAGE = /^(订单已创建，但列表刷新失败|刷新失败，已保留上次结果)/;
 
 
 /** 中文状态 → 英文 status */
@@ -445,6 +454,13 @@ export default function AdminHomePage() {
       if (silent) setLmShipmentsError("");
     }
     catch (e) {
+      // 超过一次能拿的上限（2026-12-01 全系统审查 F2）：拿到的那部分照样能选，同时在列表下面明说后面的选不到（同员工页）
+      if (e instanceof ListTruncatedError) {
+        if (!lmShipmentsGate.accept(ticket, null)) return;
+        setLmShipments(e.items as LastmileShipmentOption[]);
+        setLmShipmentsError(e.message);
+        return;
+      }
       console.error(e);
       if (silent || lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
       const reason = e instanceof Error ? e.message : "未知错误";
@@ -764,32 +780,41 @@ export default function AdminHomePage() {
   );
   const clientAgentLabel = clientAgentFilterLabel(clientAgentFilter, clientAgentOptions);
 
-  // 运单列表的门闩：10 秒轮询和手动「刷新」都走 loadOrders，慢的旧响应不许盖掉快的新响应（2026-09-05 复查补）
-  const orderListGate = useRef(createRequestGate()).current;
-  /**
-   * 返回值告诉调用方这次结果有没有真的写进列表（Codex 2026-09-06 复核 P2-1）：
-   *   applied = 写了；stale = 被更新的一次请求作废了（数据没写、失败也不抛）。
-   * 手动「刷新」只有 applied 才许说「已刷新」；作废那次的失败也不许冒充新结果的失败。
-   */
-  const loadOrders = useCallback(async (): Promise<"applied" | "stale"> => {
-    const ticket = orderListGate.begin();
-    let list: Awaited<ReturnType<typeof fetchAdminOrders>>;
-    try {
-      list = await fetchAdminOrders();
-    } catch (error) {
-      if (!orderListGate.isCurrent(ticket)) return "stale"; // 旧请求的失败不许污染新结果
+  /** 「运单列表这次没拉下来（稍后会自动重试）」单独一行：失败时加载器写、补上了加载器清，页面别的提示动不到它（2026-12-02 复查 dsh 第 4 轮） */
+  const [orderListNotice, setOrderListNotice] = useState("");
+  /* 运单列表怎么拉：门闩「成功才作废」+ 拉失败自己再试（10 秒、20 秒、40 秒，以后最多 60 秒一次），逻辑在 modules/orders/order-list-loader.ts。
+     2026-12-01（复查 Codex / dsh 第 1 轮，CLAUDE.md 第 45 条）：原来是「只认最新一次」，后发的那次失败会把先发、已经成功的那份作废；
+     推送连着时订单列表又不再定时重下（老板「电脑端也是…很卡顿」），失败一次以后没人改单就一直停在旧的 —— 拆出来真跑测试（scripts/test-list-loading.ts）。
+     返回值（Codex 2026-09-06 复核 P2-1）：applied = 刷上了（这次写进去了，或者比它后发的已经写进去）；失败照旧抛出。 */
+  const orderListLoader = useMemo(() => createOrderListLoader<Awaited<ReturnType<typeof fetchAdminOrders>>[number]>({
+    fetchList: fetchAdminOrders,
+    apply: (list) => {
+      // 到仓日期新的在上、同一天晚录入的在上（2026-11-23 老板选 A；原来按运单号数字，各仓号码长短不一排乱了），同员工页；
+      // 排的是这一页「到仓日期」那一列显示的日期（没填退到建单日期，见 compareAdminWaybillsByArrival）
+      list.sort(compareAdminWaybillsByArrival);
+      setOrderList(list);
+      setOrdersLoaded(true);
+      setOrdersError(false);
+    },
+    onFail: (error) => {
       setOrdersError(true);
-      throw error;
-    }
-    if (!orderListGate.isCurrent(ticket)) return "stale";
-    // 到仓日期新的在上、同一天晚录入的在上（2026-11-23 老板选 A；原来按运单号数字，各仓号码长短不一排乱了），同员工页；
-    // 排的是这一页「到仓日期」那一列显示的日期（没填退到建单日期，见 compareAdminWaybillsByArrival）
-    list.sort(compareAdminWaybillsByArrival);
-    setOrderList(list);
-    setOrdersLoaded(true);
-    setOrdersError(false);
-    return "applied";
-  }, []);
+      setOrderListNotice(`运单列表这次没拉下来：${error instanceof Error ? error.message : "未知错误"}（稍后会自动重试）`);
+    },
+    // 补上了（不管哪个入口刷上的）：单独那一行清掉，通用提示里「列表刷新失败」那两句也清（同下面 clearStaleListError）
+    onRecovered: () => {
+      setOrderListNotice("");
+      setMessage((m) => (STALE_ORDER_LIST_MESSAGE.test(m) ? "" : m));
+    },
+    isLive: isRealtimeLive,
+    isHidden: () => typeof document !== "undefined" && document.hidden,
+    setTimer: (fn, ms) => window.setTimeout(fn, ms),
+    clearTimer: (handle) => window.clearTimeout(handle as number),
+  }), []);
+  useEffect(() => {
+    orderListLoader.start();
+    return () => orderListLoader.stop();
+  }, [orderListLoader]);
+  const loadOrders = orderListLoader.load;
 
   /**
    * 载入待编辑订单到表单，便于管理员修改客户端订单信息。
@@ -857,7 +882,9 @@ export default function AdminHomePage() {
           loadOpsOverview(),
           loadStaff(),
           loadClients(),
-          loadOrders(),
+          // 订单列表单独接住（2026-12-01 复查 dsh 第 3 轮）：失败了加载器的 onFail 已经在单独那一行说了、也会自己重试，
+          // 不让它把整个开页打成通用的「加载失败」（那句订单刷上了也清不掉）
+          loadOrders().catch(() => { /* 见上 */ }),
           loadSessionMemory(),
           loadKnowledgeGaps(),
           fetchKnowledgeList().then(setKnowledgeItems),
@@ -882,12 +909,18 @@ export default function AdminHomePage() {
   /* 10 秒自动刷新同步。看板的 KPI / 柜量 / 告警必须和运单列表一起刷新，
      否则右侧状态图已经变了，顶部 KPI 还停在首次打开页面时的旧值。
      2026-10-05（老板要做 app：「不能有延迟」）：任何人一改，服务器马上推过来，这里立刻刷，不等 10 秒；
-     10 秒一次的定时照旧兜底（网页切到后台时定时那次照旧跳过，推送来的照刷 —— 切回来看到的就是新的）。 */
+     10 秒一次的定时照旧兜底（网页切到后台时定时那次照旧跳过，推送来的照刷 —— 切回来看到的就是新的）。
+     2026-12-01（老板「手机端不好用」「电脑端也是…很卡顿」）：推送连着的时候不再每 10 秒把全部订单整份重下一遍
+     （线上 3500 张、8 页 650KB，每页半秒，等于一直在下载；老板手机两分钟下了 5.8MB）。拆成两份：
+       ① 看板数字、员工 / 客户名单这些小东西：有推送马上刷；推送连着时 1 分钟一次定时（「卡住的柜子」「今日新增」没人改也会跟着时间变）
+       ② 订单列表（大）：只跟着「运单」「账号」两类推送刷（谁改了单子服务器都会推，server.ts 每个改数据的请求成功后都推；
+          客户改名会改列表上的名字）；推送连着时不定时重下
+     推送断了两份都照旧 10 秒一次兜底（这时没有推送，只能靠定时）。运单类推送两份都订着，看板和列表照旧一起刷。 */
   useLiveRefresh({
     topics: ["shipping", "accounts", "consolidation", "whr", "fcl", "wallet"],
     enabled: session !== null,
     pollMs: 10000,
-    livePollMs: 10000,
+    livePollMs: 60000,
     refresh: async (_wanted, reason) => {
       if (reason === "poll" && document.hidden) return;
       await Promise.allSettled([
@@ -895,10 +928,19 @@ export default function AdminHomePage() {
         loadOpsOverview(),
         loadStaff(),
         loadClients(),
-        // 自动刷新刷上了，页面底下「列表刷新失败」那类旧话也清掉（不然列表早好了，红字还一直说失败 —— dsh 第 11 轮）
-        loadOrders().then((outcome) => { if (outcome === "applied") clearStaleListError(); }),
         shipmentOverviewPending.current ? null : loadShipmentOverview(), // 运单管理顶上那排数字跟列表一起刷新（2026-09-29）
       ]);
+    },
+  });
+  useLiveRefresh({
+    topics: ["shipping", "accounts"],
+    enabled: session !== null,
+    pollMs: 10000,
+    refresh: async (_wanted, reason) => {
+      if (reason === "poll" && document.hidden) return;
+      // 自动刷新刷上了，页面底下「列表刷新失败」那类旧话也清掉（不然列表早好了，红字还一直说失败 —— dsh 第 11 轮）
+      const outcome = await loadOrders();
+      if (outcome === "applied") clearStaleListError();
     },
   });
 
@@ -1309,7 +1351,7 @@ export default function AdminHomePage() {
   };
 
   /** 列表刷上了：页面底下那句「列表刷新失败」类的话已经不对了，清掉；别的报错（封禁后账号列表刷新失败、上传失败……）不动（2026-10-17 Claude 审查第 11 轮） */
-  const clearStaleListError = () => setMessage((m) => (/^(订单已创建，但列表刷新失败|刷新失败，已保留上次结果)/.test(m) ? "" : m));
+  const clearStaleListError = () => setMessage((m) => (STALE_ORDER_LIST_MESSAGE.test(m) ? "" : m));
 
   const refreshOrderList = async () => {
     if (orderRefreshInFlight.current) return;
@@ -2014,7 +2056,7 @@ export default function AdminHomePage() {
       </section>
 
       {/* 4. 运单管理 */}
-      <section id="orders" className="shipment-workbench" aria-labelledby="admin-orders-heading" style={{ display: activeSection === "orders" ? "block" : "none" }}>
+      <section id="orders" className="shipment-workbench admin-shipment-workbench" aria-labelledby="admin-orders-heading" style={{ display: activeSection === "orders" ? "block" : "none" }}>
         <div className="shipment-heading">
           <div>
             <h2 id="admin-orders-heading">{SECTION_LABELS.orders}</h2>
@@ -2890,6 +2932,9 @@ export default function AdminHomePage() {
         onRatesReload={loadRates}
       />
 
+      {orderListNotice ? (
+        <p role="status" style={{ marginTop: 12, color: "var(--c-red-deep)" }}>{orderListNotice}</p>
+      ) : null}
       {message ? (
         <p style={{ marginTop: 12, color: message.includes("失败") ? "var(--c-red-deep)" : "var(--c-green-deep)" }}>{message}</p>
       ) : null}
@@ -3338,7 +3383,9 @@ export default function AdminHomePage() {
                   } else {
                     setToast(`导入完成：成功 ${success}，失败 ${fail}，失败明细见弹窗`);
                   }
-                  await loadOrders();
+                  // 列表这次没刷上不算导入失败：加载器的 onFail 已经在单独那一行说了「稍后会自动重试」、也会自己重试；
+                  // 这里接住别冒「未处理的错误」（复查 dsh 第 2 轮）
+                  await loadOrders().catch(() => { /* 见上 */ });
                 }} style={{ border: "none", borderRadius: 8, padding: "8px 14px", background: "var(--c-blue)", color: "var(--white)", fontWeight: 600, cursor: "pointer" }}>
                   {batchLoading ? `导入中 ${batchProgress.current}/${batchRows.length}` : "开始导入"}
                 </button>

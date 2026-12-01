@@ -17,6 +17,7 @@
  *   A8 后台说按的不是选的这个仓（说没筛 / 说的别的仓）：也不显示、叫刷新；对上了照常（审查第 3 轮加固）
  *   A6 翻页：等的时候不摆上一页、不清勾选；换仓：回第 1 页、清掉勾选
  *   A7 导出：带上列表选的仓、真传给后端；旧后台 / 后台说的仓对不上都不写文件、提示刷新；新后台写文件，「所属仓库」是中文仓名
+ *   A9 手机上一单一块（12-02 合进手机卡顿那次）：卡片第一行灰字「仓库 · 到仓 日期 · 货型」、换仓等结果时不摆旧卡片、行里没仓不写
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -148,6 +149,9 @@ const written: Array<{ name: string; rows: any[] }> = [];
 const EmptyStub = (props: any) => ({ type: "empty-stub", props });
 const PanelStub = (props: any) => ({ type: "panel-stub", props });
 const FieldsStub = (props: any) => ({ type: "fields-stub", props });
+/** 手机上一单一块（12-02 合进手机卡顿那次带进来的）：占位只记它拿到的 rows；手机 / 电脑由 phoneMode 切（真的 useIsPhone 要看浏览器窗口宽度） */
+const PhoneListStub = (props: any) => ({ type: "phone-list-stub", props });
+let phoneMode = false;
 
 const OVERRIDES: Record<string, any> = {
   [path.join(SRC, "services/agent-api.ts")]: {
@@ -165,6 +169,8 @@ const OVERRIDES: Record<string, any> = {
   [path.join(SRC, "modules/layout/EmptyStateCard.tsx")]: { __esModule: true, default: EmptyStub },
   [path.join(SRC, "modules/shipment/ShipmentExportPanel.tsx")]: { __esModule: true, default: PanelStub },
   [path.join(SRC, "modules/shipment/ExportConditionFields.tsx")]: { __esModule: true, default: FieldsStub },
+  [path.join(SRC, "modules/layout/useIsPhone.ts")]: { __esModule: true, useIsPhone: () => phoneMode },
+  [path.join(SRC, "modules/shipment/ShipmentPhoneList.tsx")]: { __esModule: true, default: PhoneListStub },
   xlsx: {
     __esModule: true,
     utils: {
@@ -455,9 +461,40 @@ async function check(name: string, run: () => Promise<void>): Promise<void> {
     unmount();
   });
 
+  await check("A9 手机上一单一块（12-02 合进手机卡顿那次时补的仓库）：卡片第一行灰字「仓库 · 到仓 日期 · 货型」；换仓等结果时不摆上一个仓的卡片；行里没仓就不写", async () => {
+    phoneMode = true;
+    try {
+      mount(AgentShipments);
+      await settle();
+      lastCall("list").resolve(reply([SZ1, YW1], null));
+      await settle();
+      const list = () => findAll((n) => n.type === PhoneListStub)[0];
+      assert.ok(list(), "手机上要用一单一块");
+      assert.equal(findAll((n) => n.type === "table").length, 0, "手机上不画那张大表");
+      const firstLine = (id: string) => String(list().props.rows.find((r: any) => r.id === id).meta).split("\n")[0];
+      assert.equal(firstLine("o2"), "深圳仓 · 到仓 2026-11-20 · 普货");
+      assert.equal(firstLine("o1"), "义乌仓 · 到仓 2026-11-20 · 普货");
+      await pickWarehouse("wh_shenzhen_01");
+      assert.equal(list(), undefined, "等深圳仓的结果时，手机上也不许摆着刚才那两张");
+      lastCall("list").resolve(reply([SZ1], "wh_shenzhen_01"));
+      await settle();
+      assert.deepEqual(list().props.rows.map((r: any) => r.id), ["o2"]);
+      unmount();
+      // 行里没有仓（上线那一刻的老后台、没选仓时照常显示）：卡片不写仓库，不显示成「—」
+      mount(AgentShipments);
+      await settle();
+      lastCall("list").resolve(oldReply([{ ...YW1, warehouseId: undefined }]));
+      await settle();
+      assert.equal(String(list().props.rows[0].meta).split("\n")[0], "到仓 2026-11-20 · 普货");
+      unmount();
+    } finally {
+      phoneMode = false;
+    }
+  });
+
   if (failures > 0) {
     console.log(`❌ 失败 ${failures} 项`);
     process.exit(1);
   }
-  console.log("✅ 代理运单页真跑：8 项全部通过");
+  console.log("✅ 代理运单页真跑：9 项全部通过");
 })().catch((e) => { console.error(e); process.exit(1); });

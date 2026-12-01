@@ -4476,6 +4476,62 @@ table.a3-table.shipment-product-table > tbody > tr > td {
     text-decoration: none;
   }
   .phone-tab-sheet-link:last-child { border-bottom: 0; }
+
+  /* 手机「运单管理」第一屏多放几张单（2026-12-01 老板「手机端不好用」）：超管 / 员工的运单管理，手机第一屏原来只看得到 1 张单
+  （列表从 620 多才开始：标题、四个按钮、四个数字分两行、页签、搜索、导出和翻页分两行、全选，一张单 159 高）。
+  只动手机宽度、只动这两页（:is(.staff-shipment-workbench, .admin-shipment-workbench) 里面 —— 别写 .shipment-workbench，
+  客户「我的运单查询」和创建预报单弹窗也用这个类，复查 Codex / dsh 第 1 轮抓到标题被藏、数字条被改），东西一样不少，只是收紧：
+  标题不重复显示（底下「运单」那格已经亮着）、按钮一排、四个数字一排、导出和翻页一排、每张单上下留白收一点。电脑上不变。 */
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) { padding-top: 6px; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-heading, .shipment-heading) { gap: 0; margin-bottom: 8px; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-heading, .shipment-heading) h2 {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-primary-actions, .shipment-primary-actions) { gap: 6px; flex-wrap: nowrap; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-primary-actions, .shipment-primary-actions) > button {
+    min-height: 36px; padding: 0 6px; font-size: 14px; white-space: nowrap;
+  }
+  /* 四个数字一排：数字在上、字在下 */
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .ship-overview-strip {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 8px 4px; margin-bottom: 8px;
+  }
+  /* 数字在上、字在下：ledger.css 给字写了 order: -1（电脑上字在前），这里给数字写 order: -2 压到最上面，不靠「倒过来排」绕（复查 dsh 第 1 轮看岔了一次） */
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .ship-overview-item { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .ship-overview-value { order: -2; font-size: 17px; line-height: 1.2; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .ship-overview-label { font-size: 12px; line-height: 1.2; white-space: nowrap; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .shipment-status-group { min-height: 38px; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .phone-filter-bar { padding: 6px 0 4px; }
+  /* 「共 N 条」一行；导出 + 上一页 + 下一页 + 每页条数一排 */
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-results, .shipment-results) { gap: 6px; margin: 6px 0 4px; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-results-actions, .shipment-results-actions) {
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; width: 100%;
+  }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-results-actions, .shipment-results-actions) > button { flex: 0 0 auto; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-pagination, .shipment-pagination) { flex: 1 1 auto; width: auto; gap: 6px; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-results-actions, .shipment-results-actions) :is(.staff-workbench-button, .workbench-button),
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-page-size, .shipment-page-size) select {
+    min-height: 36px; padding: 0 8px; font-size: 14px; white-space: nowrap;
+  }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .ship-phone-select-all { padding: 6px 6px; }
+  /* 每张单：上下留白收一点，右下角那排字按钮跟上面挨近一点 */
+  /* 只收上下：左边那 34px 是给勾选框让的位置（.ship-phone-item--selectable），不能一起盖掉 */
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .ship-phone-row { padding-top: 10px; padding-bottom: 8px; gap: 5px; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .ship-phone-item--actions-row .ship-phone-actions { margin-top: -6px; padding-bottom: 6px; }
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .ship-phone-check { top: 6px; }
+
+  /* 代理「运单」手机上（2026-12-01 老板选 B「代理运单改成一单一块」）：列表换成一单一块（AgentShipments.tsx），
+  这里收紧上面的筛选：读屏用的「运单号 / 品名或国内单号 / 客户」几个字不占地方，两个框一排、客户下拉 + 查询 + 清空一排，
+  状态按钮一排左右滑。卡片底下灰字是两三行（到仓 · 货型、国内单号、泰国收货），按换行显示。电脑上不变。 */
+  .agent-ship-filters { gap: 6px !important; }
+  .agent-ship-filters .workbench-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .agent-ship-filters > label { flex: 1 1 40%; min-width: 0; }
+  .agent-ship-filters > label input,
+  .agent-ship-filters > label select { width: 100% !important; min-height: 38px; }
+  .agent-ship-filters > button { min-height: 38px; }
+  .agent-ship-groups { flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+  .agent-ship-groups::-webkit-scrollbar { display: none; }
+  .agent-ship-groups > button { flex: 0 0 auto; min-height: 36px; }
+  .agent-ship-list .ship-phone-meta { white-space: pre-line; }
 }
 
 /* ==========================================================================
@@ -4736,4 +4792,15 @@ table.a3-table.shipment-product-table > tbody > tr > td {
   .an-prod-head .an-link { min-height: 36px; font-size: 13px; }
   .mark-picker-option { min-height: 44px; }
   .mark-picker-list { max-height: 50vh; }
+}
+
+/* 苹果手机点输入框自己放大（2026-12-01 老板「手机端不好用」）：输入框的字小于 16 号，苹果手机一点进去整页就放大，
+   打完字还得两根手指缩回去。900px 以下那段写过 16px，但各页写在元素上的 12～14px 比它优先（量过约 20 页的框是 12～14px），
+   这里统一压回 16px。只管手机宽度，电脑上不变；勾选框、单选、滑块、选文件不是打字的框，不动。 */
+@media (max-width: 640px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }

@@ -137,11 +137,25 @@ check("W2 客户「集货拼柜(仓库版)」详情没拉到：记下原因、�
 check("W3 超管运单页顶上那排数字：开页、10 秒轮询、「刷新」按钮都跟列表一起拉", () => {
   assertOverviewLoader(ADMIN, "fetchStaffShipmentOverview", "超管");
   // 2026-10-05：10 秒轮询换成 useLiveRefresh（有变化马上刷 + 10 秒兜底），里面拉的东西照旧
-  const live = block(ADMIN, "refresh: async (_wanted, reason) =>");
-  assert.match(live, /loadOrders\(\)/, "（定位错了：这不是列表的 10 秒轮询）");
-  assert.match(live, /shipmentOverviewPending\.current \? null : loadShipmentOverview\(\)/, "10 秒轮询不刷数字，或者上一轮没回来也照发（接口慢过 10 秒时每一份都被下一轮作废，数字永远出不来）");
-  const call = ADMIN.slice(ADMIN.lastIndexOf("useLiveRefresh({", ADMIN.indexOf("refresh: async (_wanted, reason) =>")), ADMIN.indexOf("refresh: async (_wanted, reason) =>"));
-  assert.match(call, /pollMs: 10000,\s*livePollMs: 10000,/, "兜底轮询不是 10 秒了");
+  // 2026-12-01（老板「电脑端也是…很卡顿」）：拆成两份 —— 小东西（看板数字、名单、顶上那排数字）推送连着时 1 分钟一轮；
+  //   订单列表（线上 8 页 650KB）只跟着「运单」「账号」推送刷，推送连着时不定时重下；推送断了两份都照旧 10 秒兜底
+  const liveCall = (topicsLine: string) => {
+    const at = ADMIN.indexOf(topicsLine);
+    assert.ok(at > 0, `找不到「${topicsLine}」那一份实时刷新`);
+    assert.equal(ADMIN.indexOf(topicsLine, at + 1), -1, `「${topicsLine}」不止一份`);
+    const start = ADMIN.lastIndexOf("useLiveRefresh({", at);
+    return ADMIN.slice(start, ADMIN.indexOf("\n  });", at) + 6);
+  };
+  const small = liveCall('topics: ["shipping", "accounts", "consolidation", "whr", "fcl", "wallet"],');
+  assert.match(small, /shipmentOverviewPending\.current \? null : loadShipmentOverview\(\)/, "轮询不刷数字，或者上一轮没回来也照发（接口慢过 10 秒时每一份都被下一轮作废，数字永远出不来）");
+  assert.match(small, /pollMs: 10000,\s*livePollMs: 60000,/, "小东西那份：推送断了不是 10 秒兜底，或者推送连着时不是 1 分钟一轮");
+  assert.doesNotMatch(small, /loadOrders\(/, "小东西那份每轮还在整份重下订单列表（线上 650KB，老板手机两分钟下了 5.8MB）");
+  const orders = liveCall('topics: ["shipping", "accounts"],');
+  assert.match(orders, /await loadOrders\(\)/, "订单列表那份不拉列表");
+  assert.match(orders, /if \(outcome === "applied"\) clearStaleListError\(\)/, "自动刷新刷上了，旧的「列表刷新失败」红字没清（dsh 第 11 轮）");
+  assert.match(orders, /pollMs: 10000,/, "订单列表那份：推送断了不是 10 秒兜底");
+  assert.doesNotMatch(orders, /livePollMs/, "订单列表那份推送连着时还在定时整份重下");
+  assert.equal((ADMIN.match(/loadOrders\(\)\.then\(\(outcome\)/g) ?? []).length, 0, "还有别的地方定时整份重下订单列表");
   assertPendingClears(ADMIN, "超管");
   const refresh = block(ADMIN, "const refreshOrderList = async () =>");
   assert.match(refresh, /void loadShipmentOverview\(\)/, "点「刷新」只刷列表、不刷数字");

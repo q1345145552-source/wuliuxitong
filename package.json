@@ -131,6 +131,7 @@
     "test:agent-shipments-page-behavior": "tsx scripts/test-agent-shipments-page-behavior.ts",
     "test:mobile-orders": "tsx scripts/test-mobile-orders.ts",
     "test:mobile-tracking": "tsx scripts/test-mobile-tracking.ts",
+    "test:list-loading": "tsx scripts/test-list-loading.ts",
     "test:wallet-adjust-db": "tsx scripts/test-wallet-adjust-db.ts",
     "test:wallet-first-row-db": "tsx scripts/test-wallet-first-row-db.ts",
     "test:arrival-notice-snapshot-source": "tsx scripts/test-arrival-notice-snapshot-source.ts",

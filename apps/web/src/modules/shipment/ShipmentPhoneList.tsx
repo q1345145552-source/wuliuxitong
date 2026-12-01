@@ -60,7 +60,14 @@ export interface PhoneSelection {
   isSelected: (id: string) => boolean;
   onToggle: (id: string) => void;
   /** 「选择全部筛选结果（包含其他页）」：跟电脑表头那个勾选框同一个意思 */
-  all: { checked: boolean; partial: boolean; total: number; onToggle: () => void };
+  all: {
+    checked: boolean;
+    partial: boolean;
+    total: number;
+    onToggle: () => void;
+    /** 全选那一行的字，不给就是「选择全部筛选结果（N 条，包含其他页）」。代理端电脑表头只勾本页，字要跟着说本页（2026-12-01） */
+    label?: string;
+  };
 }
 
 /** 按钮超过这个数就单独占一行，不再挤在灰字那行右边 */
@@ -88,7 +95,7 @@ export default function ShipmentPhoneList({ rows, onOpen, actions = [], selectio
           checked={selection.all.checked}
           onChange={selection.all.onToggle}
         />
-        选择全部筛选结果（{selection.all.total} 条，包含其他页）
+        {selection.all.label ?? `选择全部筛选结果（${selection.all.total} 条，包含其他页）`}
       </label>
     ) : null}
     <ul className="ship-phone-list" aria-label="运单列表">

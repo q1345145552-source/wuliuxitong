@@ -1391,7 +1391,9 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       prisma.order.count({ where }),
       prisma.order.findMany({
         where,
-        orderBy: { createdAt: "asc" },
+        // 加 id 兜底（2026-12-01 复查 dsh 第 1 轮，同 10-08 /staff/shipments 那条）：建单时间不唯一（同一毫秒 / 批量下单），
+        // 并列的那几张跨 500 条一页的交界时，两页给的先后可能不一样 —— 一张拿两次、一张一次都没拿到；客户页会去重，漏的那张就看不到了
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
         include: {
