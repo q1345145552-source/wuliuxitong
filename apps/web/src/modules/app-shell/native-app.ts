@@ -369,6 +369,17 @@ function installBackButton(): void {
       try {
         if (closeOverlay()) return;
         if (await closeTopLayer()) return;
+        // Double H only: keep the existing overlay priority and all other URLs unchanged.
+        if (window.location.pathname === "/m" || window.location.pathname.startsWith("/m/")) {
+          if (window.location.pathname === "/m" || window.location.pathname === "/m/login") {
+            canGoBack = false; // Home always minimizes, even with earlier browser history.
+          } else {
+            const event = new Event("double-h:back", { cancelable: true });
+            if (!window.dispatchEvent(event)) return;
+            window.location.replace("/m"); // Layout not mounted yet: safe landing page.
+            return;
+          }
+        }
         // 在登录页就别往回退：登录过期被送到这里时，后面那一页是已经失效的工作台，退回去又被弹回来（Codex 10-05）
         if (canGoBack && !document.querySelector("[data-xt-login]")) {
           window.history.back();

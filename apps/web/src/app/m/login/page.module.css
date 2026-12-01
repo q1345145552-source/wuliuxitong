@@ -1,0 +1,16 @@
+.login { max-width: 420px; margin: auto; padding: 32px 20px 40px; color: #24394e; }
+.mark { width: 54px; height: 54px; display: grid; place-items: center; background: #24394e; color: #fff; border-radius: 17px; margin: 14px 0 26px; }
+.mark svg { width: 32px; height: 32px; }
+.login h2 { font-size: 25px; line-height: 1.5; margin: 0 0 8px; color: #24394e; }
+.intro { color: #607786; font-size: 14px; margin: 0 0 28px; }
+.login form { display: grid; gap: 10px; }
+.login label { font-size: 14px; margin-top: 8px; }
+.login input { width: 100%; min-width: 0; border: 1px solid #d3dce3; border-radius: 11px; padding: 14px; background: #fff; color: #24394e; font: inherit; font-size: 16px; }
+.password { position: relative; }
+.password input { padding-right: 58px; }
+.password button { position: absolute; top: 3px; right: 3px; bottom: 3px; width: 48px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent !important; color: #24394e !important; cursor: pointer; }
+.password svg { width: 22px; height: 22px; }
+.login .submit { min-height: 52px; margin-top: 16px; padding: 12px 16px; border: 0; border-radius: 11px; background: #b6793e !important; color: #fff !important; font: inherit; font-weight: 700; cursor: pointer; }
+.login .submit:disabled { opacity: .65; cursor: wait; }
+.login .error { margin: 8px 0 0; color: #a03925; font-size: 14px; line-height: 1.7; }
+.login input:focus-visible { outline: 3px solid #9dc9e5; outline-offset: 2px; }

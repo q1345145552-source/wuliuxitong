@@ -1,0 +1,10 @@
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+const url = process.env.DH_APP_URL || "https://xianlianth.com/m";
+if (!/^https?:\/\/[^\s"'<>\\]+$/.test(url)) throw new Error("DH_APP_URL 必须是 http(s) 网址");
+new URL(url);
+const dir = new URL("./www/", import.meta.url);
+mkdirSync(dir, { recursive: true });
+const template = readFileSync(new URL("./offline.template.html", import.meta.url), "utf8");
+writeFileSync(new URL("offline.html", dir), template.replace("__DH_APP_URL__", url.replace(/&/g, "&amp;")));
+writeFileSync(new URL("index.html", dir), '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=offline.html"><title>Double H</title></head><body><a href="offline.html">Double H</a></body></html>');
+console.log("Double H URL:", url);

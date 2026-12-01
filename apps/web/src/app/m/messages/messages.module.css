@@ -1,0 +1,40 @@
+.chat { position: fixed; top: calc(var(--chat-top, 0px) + var(--chat-head, 78px)); left: 0; right: 0; height: calc(var(--chat-height, 100dvh) - var(--chat-head, 78px) - var(--chat-nav, 86px)); max-width: 480px; margin: auto; display: flex; flex-direction: column; min-height: 120px; padding: 8px 16px; color: #24394e; background: #f4f7f9; }
+.chat h2 { font-size: 16px; margin: 0 0 8px; flex-shrink: 0; }
+.log { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; overflow-anchor: none; padding: 8px 0; }
+.row { display: flex; flex-direction: column; align-items: flex-start; margin: 12px 0; max-width: 88%; width: fit-content; }
+.mine { margin-left: auto; align-items: flex-end; }
+.bubble { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; max-width: 100%; padding: 11px 14px; border: 1px solid #e1e6ea; background: #fff; border-radius: 14px 14px 14px 3px; font-size: 14px; line-height: 1.7; }
+.mine .bubble { background: #ead9c3; border-color: #d8c09f; border-radius: 14px 14px 3px 14px; }
+.sender, .meta { color: #607786; font-size: 11px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
+.chat button { font: inherit; min-height: 40px; border: 1px solid #d8c09f; border-radius: 9px; padding: 6px 12px; color: #24394e !important; background: #ead9c3 !important; cursor: pointer; white-space: normal; }
+.chat button:disabled { opacity: .5; cursor: default; }
+.meta button { font-size: 12px; padding: 4px 9px; }
+.composer { flex-shrink: 0; border-top: 1px solid #dbe2e7; padding: 8px 0 0; background: #f4f7f9; }
+.composer label { font-size: 12px; display: block; margin-bottom: 4px; }
+.composer > div { display: flex; align-items: flex-end; gap: 8px; }
+.composer textarea { flex: 1; min-width: 0; width: 0; resize: none; max-height: 120px; padding: 10px; border: 1px solid #ccd7df; border-radius: 10px; font: inherit; font-size: 16px; background: #fff; color: #24394e; }
+.composer button { flex-shrink: 0; max-width: 30%; }
+.error { color: #9d3421; font-size: 12px; margin: 4px 0; overflow-wrap: anywhere; }
+.empty { color: #607786; text-align: center; padding: 30px 10px; }
+.chat .older { display: block; margin: 0 auto; font-size: 12px; }
+.overlay { position: fixed; inset: 0; background: #152c3f88; z-index: 30; display: grid; place-items: center; padding: 24px; }
+.dialog { width: min(100%, 360px); border-radius: 16px; padding: 20px; background: #fff; }
+.dialog h3 { font-size: 18px; margin: 0 0 12px; }
+.dialog button { margin: 5px; }
+.thumbnail { display: block; width: 220px; max-width: 100%; padding: 0 !important; border: 0 !important; overflow: hidden; }
+.thumbnail img { display: block; width: 100%; max-height: 260px; object-fit: contain; }
+.preview { display: block; max-width: 100%; width: 140px; max-height: 120px; object-fit: contain; border-radius: 8px; }
+.shipment { display: flex; flex-direction: column; gap: 4px; width: 220px; max-width: 100%; min-width: 0; padding: 8px; border: 1px solid #d8c09f; border-radius: 9px; background: #fffaf4; color: #24394e; text-decoration: none; white-space: normal; overflow-wrap: anywhere; box-sizing: border-box; font-size: 13px; }
+.shipment strong { font-size: 14px; }
+.draft { max-height: 210px; overflow: auto; display: flex; gap: 8px; padding: 6px 0 12px; box-sizing: border-box; }
+.draft > div { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.draft button { flex-shrink: 0; font-size: 12px; max-width: 100%; }
+.attachmentDialog { position: fixed; inset: 0; margin: auto; width: min(360px, calc(100% - 32px)); max-height: 85dvh; padding: 18px; border: 1px solid #d8c09f; border-radius: 16px; background: #fff; color: #24394e; overflow: auto; box-sizing: border-box; font-size: 14px; overflow-wrap: anywhere; }
+.attachmentDialog::backdrop { background: #152c3fcc; }
+.attachmentDialog button { min-height: 44px; margin: 4px; padding: 8px 12px; border: 1px solid #d8c09f; border-radius: 9px; background: #ead9c3; color: #24394e; font: inherit; cursor: pointer; }
+.attachmentDialog input { display: block; width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 10px; margin: 8px 0; }
+.attachmentDialog .pickShipment { display: block; width: 100%; text-align: start; margin: 8px 0; padding: 0; }
+.pickShipment .shipment { width: 100%; }
+.fullImage { width: 100%; height: 100dvh; max-height: 100dvh; max-width: 100%; background: #10202f; border: 0; border-radius: 0; }
+.fullImage img { display: block; width: 100%; height: calc(100% - 65px); object-fit: contain; }

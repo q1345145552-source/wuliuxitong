@@ -1,0 +1,49 @@
+import { clearCustomerSession, isCustomerSessionExpired, readCustomerSession } from "./customer-session";
+
+export const MOBILE_SESSION_INVALID = "double-h:session-invalid";
+
+export class MobileApiError extends Error {
+  constructor(public readonly kind: "guest" | "invalid" | "connection" | "changed" | "response", public readonly status?: number) {
+    super("Mobile request failed");
+  }
+}
+
+function invalidateCustomerSession(token: string): never {
+  // An old in-flight request must not log out a newly selected account (including a website staff account).
+  if (readCustomerSession()?.token !== token) throw new MobileApiError("changed");
+  clearCustomerSession();
+  window.dispatchEvent(new Event(MOBILE_SESSION_INVALID));
+  throw new MobileApiError("invalid");
+}
+
+/** All authenticated /m requests use this entry. No website request-tool redirects or backend messages. */
+export async function requestMobileApi<T>(path: `/client/${string}` | "/auth/change-password", init: RequestInit = {}): Promise<T> {
+  const url = new URL(path, window.location.origin);
+  if (url.origin !== window.location.origin || (!url.pathname.startsWith("/client/") && !(path === "/auth/change-password" && init.method === "POST"))) throw new MobileApiError("response");
+  const session = readCustomerSession();
+  if (!session) throw new MobileApiError("guest");
+  if (isCustomerSessionExpired(session)) invalidateCustomerSession(session.token);
+  const headers = new Headers(init.headers);
+  if (typeof init.body === "string" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  headers.set("Authorization", `Bearer ${session.token}`);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init, headers, cache: "no-store", redirect: "error",
+      signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+    });
+  } catch {
+    throw new MobileApiError("connection");
+  }
+  if (readCustomerSession()?.token !== session.token) throw new MobileApiError("changed");
+  // Server authentication failures are 401. 403 is permission denial, not session expiry.
+  if (response.status === 401) invalidateCustomerSession(session.token);
+  if (!response.ok) throw new MobileApiError("response", response.status);
+  try {
+    const body = await response.json();
+    if (body?.code !== "OK" || !("data" in body)) throw new Error();
+    return body.data as T;
+  } catch {
+    throw new MobileApiError("response");
+  }
+}

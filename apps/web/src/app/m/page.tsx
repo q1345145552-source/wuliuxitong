@@ -1,0 +1,61 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useLanguage } from "./language-provider";
+import { useHomeQuery } from "./home-query-provider";
+import { useDemoState } from "./demo-state";
+import { RecentOrders } from "./recent-orders";
+import { readCustomerSession } from "./customer-session";
+import { mobileServices } from "./services";
+import { FreightArt, ServiceIcon } from "./home-art";
+import styles from "./page.module.css";
+
+export default function MobileHome() {
+  const { t } = useLanguage();
+  const { query, setQuery } = useHomeQuery();
+  const { setList } = useDemoState();
+  const [invalid, setInvalid] = useState(false);
+  const router = useRouter();
+  const [customer] = useState(readCustomerSession);
+
+  function track(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const number = query.trim();
+    if (!number) { setInvalid(true); return; }
+    setInvalid(false);
+    setList({ query: number, source: number, filter: "all", scroll: 0 });
+    router.push(`/m/orders?q=${encodeURIComponent(number)}`);
+  }
+
+  if (!customer) return null;
+
+  return <main className={styles.content}>
+    <section className={styles.identity} aria-label={t("customerAccount")}>
+      <span className={styles.avatar} aria-hidden="true">H</span>
+      <div><p>{t("welcome")}</p><h2>{customer.userId}</h2></div>
+    </section>
+    <form className={styles.trackForm} onSubmit={track} noValidate>
+      <label className={styles.inputLabel} htmlFor="home-tracking">{t("trackPlaceholder")}</label>
+      <div className={styles.searchBox}>
+        <input className={styles.input} id="home-tracking" type="text" autoComplete="off" placeholder={t("trackPlaceholder")} value={query} aria-invalid={invalid} aria-describedby={invalid ? "tracking-error" : undefined} onChange={(event) => { setQuery(event.target.value); setInvalid(false); }} />
+        <button type="submit">{t("search")}</button>
+      </div>
+      {invalid && <p className={styles.error} id="tracking-error" role="alert">{t("enterTracking")}</p>}
+    </form>
+    <section className={styles.campaign} aria-label={t("bannerSmall")}>
+      <p className={styles.bannerSmall}>{t("bannerSmall")}</p>
+      <h2>{t("bannerTitle").split("<br>").map((line) => <span key={line}>{line}</span>)}</h2>
+      <p>{t("bannerBody")}</p>
+      <div className={styles.freightArt}><FreightArt /></div>
+    </section>
+    <nav className={styles.serviceGrid} aria-label={t("services")}>
+      {mobileServices.map((service) => <Link key={service.path} href={`/m/${service.path}`}>
+        <span className={`${styles.serviceIcon} ${styles[service.tone]}`}><ServiceIcon name={service.icon} /></span>
+        <span>{t(service.key)}</span>
+      </Link>)}
+    </nav>
+    <RecentOrders />
+  </main>;
+}

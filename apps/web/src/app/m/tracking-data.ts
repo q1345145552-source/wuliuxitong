@@ -1,0 +1,63 @@
+import { MobileApiError, requestMobileApi } from "./mobile-api";
+import { mobileStatusKey } from "./orders-data";
+import type { MessageKey } from "./i18n";
+
+type Event = { toStatus: string; changedAt: string };
+type ApiEvent = Event & { trackingNo?: string };
+type Child = { trackingNo: string; currentStatus: string; packageCount: number | null };
+type TrackResponse = {
+  trackingNo: string; currentStatus: string; itemName: string | null;
+  products?: { itemName: string; packageCount: number | null }[];
+  packageUnit: string | null; receiverNameTh: string | null; receiverAddressTh: string | null;
+  partialAhead?: string; timeline: ApiEvent[]; children?: Child[]; lastmile?: { status: string } | null;
+};
+type OrderSummary = { trackingNo: string; transportMode: string; packageCount: number | null };
+export type MobileTracking = Omit<TrackResponse, "lastmile" | "timeline"> & {
+  timeline: Event[];
+  parentTrackingNo: string | null; transportMode: string | null; packageCount: number | null;
+  lastmile: { status: MessageKey; changedAt: string | null } | null;
+};
+
+export function trackingTime(value: string) {
+  if (!Number.isFinite(Date.parse(value))) return "—";
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", calendar: "gregory",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(value));
+  const part = (name: string) => parts.find(p => p.type === name)?.value;
+  return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}`;
+}
+export function trackingStatus(status: string): MessageKey { return mobileStatusKey(status, "pending"); }
+
+export async function fetchMobileTracking(trackingNo: string, signal: AbortSignal): Promise<MobileTracking> {
+  const track = (number: string) => requestMobileApi<TrackResponse>(`/client/shipments/track?${new URLSearchParams({ trackingNo: number })}`, { signal });
+  // Authorize this exact shipment before looking up supplementary order information.
+  const raw = await track(trackingNo);
+  if (raw.trackingNo !== trackingNo) throw new MobileApiError("response");
+  const summary = await requestMobileApi<{ items: OrderSummary[] }>(`/client/orders?${new URLSearchParams({ trackingNo, page: "1", pageSize: "20" })}`, { signal });
+  const order = summary.items[0];
+  let parentTrackingNo: string | null = null;
+  let packageCount = order?.packageCount ?? null;
+  if (order && order.trackingNo !== trackingNo) {
+    const parent = await track(order.trackingNo);
+    const child = parent.children?.find(row => row.trackingNo === trackingNo);
+    if (child) { parentTrackingNo = parent.trackingNo; packageCount = child.packageCount; }
+    else packageCount = null;
+  }
+  // Explicit allowlist: never retain remarks, next stops, containers, operators, photos or contact details.
+  const timeline = (raw.timeline ?? []).map(row => ({ toStatus: row.toStatus, changedAt: row.changedAt }))
+    .sort((a, b) => Date.parse(a.changedAt) - Date.parse(b.changedAt));
+  const deliveryStatus = ({ pending: "deliveryPending", dispatched: "statusOutForDelivery", delivering: "statusOutForDelivery",
+    outfordelivery: "statusOutForDelivery", signed: "delivered", delivered: "delivered", cancelled: "statusCancelled" } as Record<string, MessageKey>)[raw.lastmile?.status.toLowerCase() ?? ""] ?? "deliveryPending";
+  const deliveryEvent = (raw.timeline ?? [])
+    .filter(row => (!row.trackingNo || row.trackingNo === trackingNo) && trackingStatus(row.toStatus) === deliveryStatus)
+    .sort((a, b) => Date.parse(a.changedAt) - Date.parse(b.changedAt)).at(-1);
+  return {
+    trackingNo: raw.trackingNo, currentStatus: raw.currentStatus, itemName: raw.itemName,
+    products: (raw.products ?? []).map(row => ({ itemName: row.itemName, packageCount: row.packageCount })),
+    packageUnit: raw.packageUnit, receiverNameTh: raw.receiverNameTh, receiverAddressTh: raw.receiverAddressTh,
+    partialAhead: raw.partialAhead ? "partial" : undefined, timeline,
+    children: (raw.children ?? []).map(row => ({ trackingNo: row.trackingNo, currentStatus: row.currentStatus, packageCount: row.packageCount })),
+    parentTrackingNo, transportMode: order?.transportMode ?? null, packageCount,
+    lastmile: raw.lastmile ? { status: deliveryStatus, changedAt: deliveryEvent?.changedAt ?? null } : null,
+  };
+}
