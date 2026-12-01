@@ -50,20 +50,25 @@ function MobileLogin() {
       const data = body?.data;
       const user = data?.user;
       if (typeof data?.token !== "string" || !data.token || typeof user?.id !== "string" || !user.id ||
-          typeof user.companyId !== "string" || !user.companyId || typeof user.name !== "string") {
+          typeof user.companyId !== "string" || !user.companyId) {
         setError("loginServer"); return;
       }
       if (user.role !== "client" || data.brand !== null) {
         // Keep the rejected token only in this request's memory; revoke it before finishing.
-        const logout = await fetch("/auth/logout", {
-          method: "POST", headers: { Authorization: `Bearer ${data.token}` },
-          cache: "no-store", signal: AbortSignal.timeout(15000),
-        });
-        if (!logout.ok) { setError("loginServer"); return; }
+        try {
+          const logout = await fetch("/auth/logout", {
+            method: "POST", headers: { Authorization: `Bearer ${data.token}` },
+            cache: "no-store", signal: AbortSignal.timeout(15000),
+          });
+          if (!logout.ok) { setError("loginServer"); return; }
+        } catch {
+          setError("loginServer");
+          return;
+        }
         setError(user.role !== "client" ? "loginInvalid" : data.brand ? "loginAgentEntry" : "loginServer");
         return;
       }
-      saveCustomerSession({ userId: user.id, companyId: user.companyId, role: "client", token: data.token }, user.name);
+      saveCustomerSession({ userId: user.id, companyId: user.companyId, role: "client", token: data.token });
       setPassword("");
       router.replace(safeMobileNext(new URLSearchParams(window.location.search).get("next")));
     } catch (cause) {

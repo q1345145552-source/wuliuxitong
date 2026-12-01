@@ -35,7 +35,7 @@ export default function Page() {
   return <main className={s.content}><h2>{t("reviewTitle")}</h2>{!draft || prealertIssues(draft).length ? <><p>{t("noDraft")}</p><Link href="/m/prealert">{t("newPrealert")}</Link></> : <>
     <p className={s.hint}>{t("prealertReviewNotice")}</p>
     <div className={s.card}><h3>{t("method")}</h3><dl><dt>{t("warehouse")}</dt><dd>{t(warehouseKeys[draft.warehouse])}</dd><dt>{t("method")}</dt><dd>{t(draft.method === "land" ? "road" : "sea")}</dd><dt>{t("prealertPackageUnit")}</dt><dd>{t(draft.packageUnit === "bag" ? "orderBags" : "boxes")}</dd></dl></div>
-    {draft.products.map((p, i) => <div className={s.card} key={p.id}><h3>{t("products")} {i + 1}</h3><dl><dt>{t("itemName")}</dt><dd>{p.name}</dd><dt>{t("prealertQuantity")}</dt><dd>{p.quantity} {t(mobileUnitKey(draft.packageUnit, Number(p.quantity)))}</dd><dt>{t("cargoType")}</dt><dd>{t(p.cargo)}</dd><dt>{t("domestic")}</dt><dd>{p.domestic || "—"}</dd></dl></div>)}
+    {draft.products.map((p, i) => <div className={s.card} key={p.id}><h3>{t("products")} {i + 1}</h3><dl><dt>{t("itemName")}</dt><dd>{p.itemName}</dd><dt>{t("prealertQuantity")}</dt><dd>{p.quantity} {t(mobileUnitKey(draft.packageUnit, Number(p.quantity)))}</dd><dt>{t("cargoType")}</dt><dd>{t(p.cargo)}</dd><dt>{t("domestic")}</dt><dd>{p.domestic || "—"}</dd></dl></div>)}
     <div className={s.card}><h3>{t("receiver")}</h3><p>{draft.receiver?.contactName}</p><p>{draft.receiver?.contactPhone}</p><p>{draft.receiver?.addressDetail}</p></div>
     {error && <p className={s.error} role="alert">{t(error)}</p>}
     <button className={s.primary} type="button" disabled={busy} aria-busy={busy} onClick={() => void submit()}>{t(busy ? "prealertSubmitting" : error ? "prealertRetry" : "prealertConfirm")}</button>

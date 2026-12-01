@@ -8,18 +8,19 @@ export function clearCustomerSession(): void {
   window.dispatchEvent(new Event(MOBILE_CUSTOMER_CHANGED));
 }
 
-// Keep the display name in the existing session record, alongside the shared identity.
-type CustomerSession = AuthSession & { customerName?: string };
+// Copy only shared identity fields, including when reading legacy session records.
+function customerIdentity(session: AuthSession): AuthSession {
+  return { userId: session.userId, companyId: session.companyId, role: session.role, token: session.token };
+}
 
-export function saveCustomerSession(session: AuthSession, name: string): void {
-  const customer: CustomerSession = { ...session, customerName: name };
-  setAuthSession(customer);
+export function saveCustomerSession(session: AuthSession): void {
+  setAuthSession(customerIdentity(session));
   window.dispatchEvent(new Event(MOBILE_CUSTOMER_CHANGED));
 }
 
-export function readCustomerSession(): CustomerSession | null {
-  const session: CustomerSession | null = getOptionalSession();
-  return session?.role === "client" ? session : null;
+export function readCustomerSession(): AuthSession | null {
+  const session = getOptionalSession();
+  return session?.role === "client" ? customerIdentity(session) : null;
 }
 
 // Decode only to reject an obviously expired record. Server validation is still required.

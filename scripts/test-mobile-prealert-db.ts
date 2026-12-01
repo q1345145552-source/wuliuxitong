@@ -7,7 +7,7 @@ async function main() {
   const draft = emptyPrealert();
   draft.warehouse = "wh_guangzhou_01"; draft.method = "sea";
   draft.receiver = { id: "test", contactName: "Net Test", contactPhone: "0811111111", addressDetail: "net address", isDefault: true };
-  draft.products[0] = { id: 1, name: "ทดสอบ App", quantity: "3", cargo: "normal", domestic: "" };
+  draft.products[0] = { id: 1, itemName: "ทดสอบ App", quantity: "3", cargo: "normal", domestic: "" };
   const body = JSON.parse(JSON.stringify(prealertPayload(draft, "no-remark-test-0001")));
   assert.equal(Object.hasOwn(body, "remark"), false, "submission has no remark field");
   assert.equal(Object.hasOwn(body, "notes"), false);

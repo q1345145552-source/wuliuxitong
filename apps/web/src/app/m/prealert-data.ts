@@ -4,9 +4,9 @@ export type Address = { id: string; contactName: string; contactPhone: string; a
 export const warehouses = ["wh_yiwu_01", "wh_guangzhou_01", "wh_dongguan_01", "wh_shenzhen_01"] as const;
 export const warehouseKeys: Record<string, MessageKey> = { wh_yiwu_01: "warehouseYiwu", wh_guangzhou_01: "warehouseGuangzhou", wh_dongguan_01: "warehouseDongguan", wh_shenzhen_01: "warehouseShenzhen" };
 export const cargoTypes = ["normal", "inspection", "sensitive", "special"] as const;
-export type ProductDraft = { id: number; name: string; quantity: string; cargo: typeof cargoTypes[number]; domestic: string };
+export type ProductDraft = { id: number; itemName: string; quantity: string; cargo: typeof cargoTypes[number]; domestic: string };
 export type PrealertDraft = { warehouse: string; method: "" | "sea" | "land"; packageUnit: "box" | "bag"; receiver: Address | null; products: ProductDraft[] };
-export const emptyPrealert = (): PrealertDraft => ({ warehouse: "", method: "", packageUnit: "box", receiver: null, products: [{ id: 1, name: "", quantity: "", cargo: "normal", domestic: "" }] });
+export const emptyPrealert = (): PrealertDraft => ({ warehouse: "", method: "", packageUnit: "box", receiver: null, products: [{ id: 1, itemName: "", quantity: "", cargo: "normal", domestic: "" }] });
 export type DraftIssue = { key: MessageKey; row?: number };
 export function prealertIssues(d: PrealertDraft): DraftIssue[] {
   const issues: DraftIssue[] = [];
@@ -15,7 +15,7 @@ export function prealertIssues(d: PrealertDraft): DraftIssue[] {
   if (!d.receiver?.id) issues.push({ key: "prealertAddressRequired" });
   if (!d.products.length) issues.push({ key: "prealertProductRequired" });
   d.products.forEach((p, i) => {
-    if (!p.name.trim()) issues.push({ key: "prealertNameRequired", row: i + 1 });
+    if (!p.itemName.trim()) issues.push({ key: "prealertNameRequired", row: i + 1 });
     if (!/^\d+$/.test(p.quantity) || Number(p.quantity) < 1 || Number(p.quantity) > 2147483647) issues.push({ key: "prealertQuantityInvalid", row: i + 1 });
   });
   if (d.products.reduce((sum, p) => sum + Number(p.quantity), 0) > 2147483647) issues.push({ key: "prealertQuantityInvalid" });
@@ -23,7 +23,7 @@ export function prealertIssues(d: PrealertDraft): DraftIssue[] {
 }
 export function prealertPayload(d: PrealertDraft, requestId: string) {
   return { requestId, warehouseId: d.warehouse, transportMode: d.method, packageUnit: d.packageUnit,
-    products: d.products.map(p => ({ itemName: p.name, packageCount: Number(p.quantity), cargoType: p.cargo, domesticTrackingNo: p.domestic })),
+    products: d.products.map(p => ({ itemName: p.itemName, packageCount: Number(p.quantity), cargoType: p.cargo, domesticTrackingNo: p.domestic })),
     receiverNameTh: d.receiver!.contactName, receiverPhoneTh: d.receiver!.contactPhone, receiverAddressTh: d.receiver!.addressDetail };
 }
 export function createPrealertRequestId(): string {

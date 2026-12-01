@@ -8,7 +8,7 @@ async function main() {
   globalThis.window = { location: new URL("http://localhost/m"), dispatchEvent: () => true,
     localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string,v: string) => storage.set(k,v), removeItem: (k:string) => storage.delete(k), key: (i:number) => [...storage.keys()][i], get length(){return storage.size;} },
   } as unknown as Window & typeof globalThis;
-  saveCustomerSession({userId:"test",companyId:"test",role:"client",token:"test"},"Test");
+  saveCustomerSession({userId:"test",companyId:"test",role:"client",token:"test"});
   let failure = 0;
   globalThis.fetch = async input => {
     if (failure) return Response.json({}, {status: failure});

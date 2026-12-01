@@ -36,7 +36,7 @@ function checkGuard(unsupported: MissingFeature | null) {
   if (unsupported === "replaceAll") context.String = { prototype: {} };
   if (["at", "findLast", "findLastIndex"].includes(unsupported || "")) {
     context.Array = { prototype: { flatMap: Array.prototype.flatMap, at: Array.prototype.at,
-      findLast: Array.prototype.findLast, findLastIndex: Array.prototype.findLastIndex,
+      findLast: (Array.prototype as any).findLast, findLastIndex: (Array.prototype as any).findLastIndex,
       [unsupported!]: undefined } };
   }
   if (unsupported === "hasOwn") context.Object = { fromEntries: Object.fromEntries };

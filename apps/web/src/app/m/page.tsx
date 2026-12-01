@@ -34,7 +34,7 @@ export default function MobileHome() {
   return <main className={styles.content}>
     <section className={styles.identity} aria-label={t("customerAccount")}>
       <span className={styles.avatar} aria-hidden="true">H</span>
-      <div><p>{t("welcome")} · {customer.userId}</p><h2>{customer.customerName || customer.userId}</h2></div>
+      <div><p>{t("welcome")}</p><h2>{customer.userId}</h2></div>
     </section>
     <form className={styles.trackForm} onSubmit={track} noValidate>
       <label className={styles.inputLabel} htmlFor="home-tracking">{t("trackPlaceholder")}</label>

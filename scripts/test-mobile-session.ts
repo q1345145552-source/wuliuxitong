@@ -301,4 +301,75 @@ async function main() {
   }
 }
 
-void main().then(testAccessLifecycle).catch(error => { console.error(error); process.exitCode = 1; });
+void main().then(testAccessLifecycle).then(testLoginOutcomes).catch(error => { console.error(error); process.exitCode = 1; });
+
+// Exercise the real login handler without a backend or stored credentials.
+async function testLoginOutcomes() {
+  const source = ts.transpileModule(readFileSync("apps/web/src/app/m/login/page.tsx", "utf8") +
+    "\nexport { MobileLogin };", {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  for (const outcome of ["success", "invalid", "network", "agent", "revoke-offline", "revoke-server"] as const) {
+    let error: unknown = null;
+    let saved: unknown = null;
+    let cleared = false;
+    let destination = "";
+    const calls: string[] = [];
+    const exports: any = {};
+    let stateIndex = 0;
+    const jsx = (type: unknown, props: any) => ({ type, props });
+    const user = { id: "customer-code", companyId: "test", role: "client",
+      get name(): never { throw new Error("Login must not read the internal customer name"); } };
+    runInNewContext(source, {
+      exports, AbortSignal, SyntaxError,
+      window: { location: { search: "" } }, URLSearchParams,
+      fetch: async (url: string) => {
+        calls.push(url);
+        if (url === "/auth/logout") {
+          if (outcome === "revoke-offline") throw new TypeError("Offline");
+          return { ok: outcome !== "revoke-server" };
+        }
+        assert.ok(cleared, "Clear the previous identity before attempting login");
+        if (outcome === "network") throw new TypeError("Offline");
+        return { ok: outcome !== "invalid", status: 401,
+          json: async () => ({ data: { token: "test-only", user,
+            brand: ["agent", "revoke-offline", "revoke-server"].includes(outcome) ? {} : null } }) };
+      },
+      require: (name: string) => {
+        if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
+        if (name === "react") return {
+          useState: (initial: unknown) => {
+            const index = stateIndex++;
+            return [index === 0 ? "customer-code" : index === 1 ? "test-password" : initial,
+              (value: unknown) => { if (index === 4) error = value; }];
+          },
+          useRef: (current: unknown) => ({ current }),
+        };
+        if (name === "next/navigation") return {
+          useRouter: () => ({ replace: (url: string) => { destination = url; } }),
+          useSearchParams: () => new URLSearchParams(),
+        };
+        if (name === "../language-provider") return { useLanguage: () => ({ t: (key: string) => key }) };
+        if (name === "../customer-session") return {
+          clearCustomerSession: () => { cleared = true; }, safeMobileNext,
+          saveCustomerSession: (session: unknown) => { saved = session; },
+        };
+        if (name === "lucide-react") return {};
+        if (name.endsWith(".css")) return { default: {} };
+        throw new Error(`Unexpected module: ${name}`);
+      },
+    });
+    const tree = exports.MobileLogin();
+    const form = tree.props.children.find((child: any) => child?.type === "form");
+    await form.props.onSubmit({ preventDefault() {} });
+    const expected = { success: null, invalid: "loginInvalid", network: "loginNetwork",
+      agent: "loginAgentEntry", "revoke-offline": "loginServer", "revoke-server": "loginServer" };
+    assert.equal(error, expected[outcome], outcome);
+    assert.equal(destination, outcome === "success" ? "/m" : "");
+    assert.deepEqual(saved ? JSON.parse(JSON.stringify(saved)) : null, outcome === "success" ?
+      { userId: "customer-code", companyId: "test", role: "client", token: "test-only" } : null);
+    assert.deepEqual(calls, ["agent", "revoke-offline", "revoke-server"].includes(outcome) ?
+      ["/auth/login", "/auth/logout"] : ["/auth/login"]);
+  }
+  console.log("✓ Login ignores internal names; login outcomes remain unchanged; rejected-token revocation errors stay isolated");
+}

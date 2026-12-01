@@ -22,8 +22,11 @@ async function main() {
   let changes = 0;
   events.addEventListener(MOBILE_CUSTOMER_CHANGED, () => changes++);
   try {
-    saveCustomerSession(session, "Test customer");
-    assert.equal(readCustomerSession()?.customerName, "Test customer");
+    saveCustomerSession(session);
+    assert.equal(readCustomerSession()?.userId, session.userId);
+    assert.deepEqual(JSON.parse(values.get("auth_session_v1")!), session);
+    values.set("auth_session_v1", JSON.stringify({ ...session, customerName: "Internal note" }));
+    assert.deepEqual(readCustomerSession(), session, "Legacy names are excluded from the mobile identity");
     assert.equal(changes, 1);
     values.set("double-h-language", "en");
     values.set("xt_orders_test", "private");
@@ -51,7 +54,7 @@ async function main() {
     assert.equal(changes, 2);
     console.log("✓ Real logout request, duplicate confirmation single flight, legacy identity and private caches cleared; language retained");
     for (const failure of ["offline", "timeout", "server"] as const) {
-      saveCustomerSession(session, "Test");
+      saveCustomerSession(session);
       globalThis.fetch = async () => {
         if (failure === "server") return new Response(null, { status: 503 });
         throw new DOMException("Unavailable", failure === "timeout" ? "TimeoutError" : "NetworkError");
@@ -60,10 +63,10 @@ async function main() {
       assert.equal(readCustomerSession(), null);
     }
     console.log("✓ Offline, timeout and server failure all finish local sign-out");
-    saveCustomerSession(session, "First");
+    saveCustomerSession(session);
     globalThis.fetch = async () => new Promise<Response>(resolve => { complete = resolve; });
     const pending = logoutCustomer();
-    saveCustomerSession({ ...session, userId: "second", token: "second-test-only" }, "Second");
+    saveCustomerSession({ ...session, userId: "second", token: "second-test-only" });
     complete(new Response(null, { status: 200 }));
     await pending;
     assert.equal(readCustomerSession()?.userId, "second");

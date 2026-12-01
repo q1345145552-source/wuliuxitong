@@ -29,12 +29,12 @@ export default function Page() {
     </fieldset>
     <fieldset className={s.card}><legend>{t("products")}</legend>{draft.products.map((p, index) => <div className={s.product} key={p.id}>
       <h3>{t("products")} {index + 1}</h3>
-      <label className={s.field}>{t("itemName")} *<textarea required value={p.name} aria-invalid={errors.some(e => e.row === index + 1 && e.key === "prealertNameRequired")} onChange={e => product(p.id, { name: e.target.value })} /></label>
+      <label className={s.field}>{t("itemName")} *<textarea required value={p.itemName} aria-invalid={errors.some(e => e.row === index + 1 && e.key === "prealertNameRequired")} onChange={e => product(p.id, { itemName: e.target.value })} /></label>
       <label className={s.field}>{t("prealertQuantity")} *<input type="text" inputMode="numeric" required value={p.quantity} aria-invalid={errors.some(e => e.row === index + 1 && e.key === "prealertQuantityInvalid")} onChange={e => product(p.id, { quantity: e.target.value })} /></label>
       <label className={s.field}>{t("cargoType")}<select value={p.cargo} onChange={e => product(p.id, { cargo: e.target.value as ProductDraft["cargo"] })}>{cargoTypes.map(k => <option key={k} value={k}>{t(k)}</option>)}</select></label>
       <label className={s.field}>{t("domestic")} · {t("optional")}<input value={p.domestic} onChange={e => product(p.id, { domestic: e.target.value })} /></label>
       <button type="button" disabled={draft.products.length === 1} onClick={() => setDraft(v => ({ ...v, products: v.products.length > 1 ? v.products.filter(row => row.id !== p.id) : v.products }))}>{t("remove")} {index + 1}</button>
-    </div>)}<button className={s.secondary} type="button" onClick={() => setDraft(v => ({ ...v, products: [...v.products, { id: Math.max(...v.products.map(p => p.id), 0) + 1, name: "", quantity: "", cargo: "normal", domestic: "" }] }))}>{t("addProduct")}</button></fieldset>
+    </div>)}<button className={s.secondary} type="button" onClick={() => setDraft(v => ({ ...v, products: [...v.products, { id: Math.max(...v.products.map(p => p.id), 0) + 1, itemName: "", quantity: "", cargo: "normal", domestic: "" }] }))}>{t("addProduct")}</button></fieldset>
     <fieldset className={s.card}><legend>{t("receiver")}</legend><AddressPicker selected={draft.receiver} onReady={setAddressReady} onSelect={receiver => setDraft(v => ({ ...v, receiver }))} /></fieldset>
     {!!errors.length && <div className={s.error} role="alert">{errors.map((error, i) => <p key={i}>{error.row ? `${t("products")} ${error.row}: ` : ""}{t(error.key)}</p>)}</div>}
     <button className={s.primary} type="submit" disabled={!addressReady}>{t("review")}</button>

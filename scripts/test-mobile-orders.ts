@@ -15,7 +15,7 @@ async function main() {
       key: (index: number) => [...storage.keys()][index] ?? null, get length() { return storage.size; } },
   } as unknown as Window & typeof globalThis;
   saveCustomerSession({ userId: "test", companyId: "test", role: "client",
-    token: `test.${Buffer.from(JSON.stringify({ exp: Date.now() / 1000 + 3600 })).toString("base64url")}.test` }, "Test");
+    token: `test.${Buffer.from(JSON.stringify({ exp: Date.now() / 1000 + 3600 })).toString("base64url")}.test` });
   try {
     const requests: URL[] = [];
     globalThis.fetch = async (input) => {

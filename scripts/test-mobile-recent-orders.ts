@@ -8,7 +8,7 @@ async function main() {
     localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value),
       removeItem: (key: string) => storage.delete(key), key: (i: number) => [...storage.keys()][i], get length() { return storage.size; } },
   } as unknown as Window & typeof globalThis;
-  saveCustomerSession({ userId: "one", companyId: "test", role: "client", token: "test" }, "One");
+  saveCustomerSession({ userId: "one", companyId: "test", role: "client", token: "test" });
   const requests: { page: number; size: number }[] = [];
   let total = 66;
   let failRequest = 0;
