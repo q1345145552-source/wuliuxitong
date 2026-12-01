@@ -1253,17 +1253,28 @@ interface FetchAllPagesOptions<T> {
 }
 
 /**
- * 一页 30 秒一点数据都没收到就断（2026-12-01 复查 dsh 第 3 轮：请求卡住不回，整份就一直等着、失败也不报，列表没人再拉）。
- * 2026-12-02 第 4 轮：原来是 30 秒到点就断（不管有没有在收），慢网上 4 页一起拉、每页都在慢慢往下走也会被断，整份永远拉不下来；
- * 改成「还在收就不断」：收到回话头、每收到一块内容都重新计时。
+ * 一页的时限分两段（2026-12-02 复查 dsh 第 3～5 轮）：
+ *   ① 发出去到收到回话头：最多 90 秒 —— 浏览器对一个网站只开 6 条连接（线上没开 http2），超管页一打开 50 多个请求，
+ *      慢网上排队、服务器在算都算这一段；原来 30 秒从发出就开始算，还没轮到发出去就被断了（第 5 轮）；
+ *   ② 收到回话头以后：30 秒一点内容都没收到才断，每收到一块重新计时 —— 卡住不回的会断（第 3 轮），慢网还在收的不断（第 4 轮）。
+ * round：同一轮拉整份的几页共用，一页失败就把这一轮其它还在拉的页一起断掉（第 5 轮：原来别的页照样一直拉、还接着领后面的页，
+ * 加载器 10 秒后重拉又开 4 页，跟旧的叠在一起占着连接）。
  */
+const LIST_PAGE_HEADERS_MS = 90_000;
 const LIST_PAGE_IDLE_MS = 30_000;
 
-async function fetchListPage<T>(path: string, page: number, stable: boolean): Promise<{ items: T[]; total?: number; appliedOrder?: string }> {
+async function fetchListPage<T>(path: string, page: number, stable: boolean, round?: AbortSignal): Promise<{ items: T[]; total?: number; appliedOrder?: string }> {
   const sep = path.includes("?") ? "&" : "?";
   const controller = new AbortController();
-  let timer = setTimeout(() => controller.abort(), LIST_PAGE_IDLE_MS);
-  const stillReceiving = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), LIST_PAGE_IDLE_MS); };
+  const onRoundAbort = () => controller.abort();
+  if (round) {
+    if (round.aborted) controller.abort();
+    else round.addEventListener("abort", onRoundAbort);
+  }
+  let timedOut = false;
+  const arm = (ms: number) => setTimeout(() => { timedOut = true; controller.abort(); }, ms);
+  let timer = arm(LIST_PAGE_HEADERS_MS);
+  const stillReceiving = () => { clearTimeout(timer); timer = arm(LIST_PAGE_IDLE_MS); };
   try {
     const response = await fetch(`${apiBaseUrl()}${path}${sep}pageSize=${PAGE_SIZE}&page=${page}${stable ? "&order=id" : ""}`, {
       method: "GET",
@@ -1284,11 +1295,12 @@ async function fetchListPage<T>(path: string, page: number, stable: boolean): Pr
     const data = await parseApiResponse<{ items: T[]; total?: number; appliedOrder?: string }>(response);
     return { items: data.items ?? [], total: data.total, appliedOrder: data.appliedOrder };
   } catch (e) {
-    // 是自己到点断开的就说超时（看开关有没有被拉，不读报错的类型：唛头显示那道扫描会把读 .name 当成读客户名字）
-    if (controller.signal.aborted) throw new Error("请求超时，请检查网络后重试");
+    // 是自己到点断开的就说超时（自己记一笔，不读报错的类型：唛头显示那道扫描会把读 .name 当成读客户名字；被同一轮别的页连带断掉的不算超时）
+    if (timedOut) throw new Error("请求超时，请检查网络后重试");
     throw e;
   } finally {
     clearTimeout(timer);
+    round?.removeEventListener("abort", onRoundAbort);
   }
 }
 
@@ -1297,7 +1309,8 @@ async function fetchListPage<T>(path: string, page: number, stable: boolean): Pr
  * 原来 8 页排着队一页一页拉，线上每页要半秒，点进「运单管理」、每次刷新都要等 4 秒左右）。
  */
 async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pages: T[][]; totals: number[]; truncated: boolean; keptNewest: boolean }> {
-  const first = await fetchListPage<T>(path, 1, stable);
+  const round = new AbortController();
+  const first = await fetchListPage<T>(path, 1, stable, round.signal);
   const pages: T[][] = [first.items];
   const totals: number[] = typeof first.total === "number" ? [first.total] : [];
   if (typeof first.total !== "number") {
@@ -1306,11 +1319,11 @@ async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pa
     let last = first.items;
     while (last.length >= PAGE_SIZE && page < MAX_PAGES) {
       page += 1;
-      last = (await fetchListPage<T>(path, page, stable)).items;
+      last = (await fetchListPage<T>(path, page, stable, round.signal)).items;
       pages.push(last);
     }
     // 第 50 页也是满的：再探一下第 51 页，真有才算没拿全（正好 25000 条时不能误报，复查 Codex 第 1 轮）
-    const truncated = last.length >= PAGE_SIZE && page >= MAX_PAGES && (await fetchListPage<T>(path, MAX_PAGES + 1, stable)).items.length > 0;
+    const truncated = last.length >= PAGE_SIZE && page >= MAX_PAGES && (await fetchListPage<T>(path, MAX_PAGES + 1, stable, round.signal)).items.length > 0;
     return { pages, totals, truncated, keptNewest: false };
   }
   // 有些老接口是先分页、再做状态筛选，total 仍是筛选前总数 —— 页数按后端分页的总数算，两种接口都对
@@ -1326,10 +1339,18 @@ async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pa
   if (keepNewest) pages.length = 0;
   const results: Array<{ items: T[]; total?: number }> = new Array(rest.length);
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < rest.length) {
+    // 这一轮已经有一页失败了：不再领新页（整份反正要重拉）
+    while (!failed && next < rest.length) {
       const i = next++;
-      results[i] = await fetchListPage<T>(path, rest[i], stable);
+      try {
+        results[i] = await fetchListPage<T>(path, rest[i], stable, round.signal);
+      } catch (e) {
+        // 第一页失败的：把这一轮别的还在拉的页一起断掉（第 5 轮）；被连带断掉的那几页的报错不用管，Promise.all 只报第一个
+        if (!failed) { failed = true; round.abort(); }
+        throw e;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(PAGE_CONCURRENCY, rest.length) }, worker));

@@ -68,6 +68,57 @@ function loadWebModuleWithTimers(relative: string, fetchImpl: (input: any, init?
   return load(relative);
 }
 
+/**
+ * 慢网假环境：假时钟（到点的定时器才跑）+ 每一页什么时候回话头、内容一块块什么时候到都由测试说了算；能看到哪几页被断了。
+ * 只给 S8c～S8g 用（列表每页时限、一轮里一页失败停掉其它页）。
+ */
+function slowNet(rows: Row[]) {
+  let now = 0; let seq = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  const flush = () => new Promise((r) => setImmediate(r));
+  const ck = {
+    setTimeout: (fn: () => void, ms: number) => { const id = ++seq; timers.set(id, { at: now + ms, fn }); return id; },
+    clearTimeout: (id: unknown) => { timers.delete(id as number); },
+    async advance(ms: number) {
+      const target = now + ms;
+      for (;;) {
+        const due = [...timers].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        now = due[1].at; timers.delete(due[0]); due[1].fn(); await flush(); await flush();
+      }
+      now = target; await flush(); await flush();
+    },
+  };
+  type Pg = { page: number; respond: (status?: number) => void; stream: () => (s: string | null) => void; aborted: boolean };
+  const pages = new Map<number, Pg>();
+  const enc = new TextEncoder();
+  const bodyOf = (page: number) => JSON.stringify({ code: "OK", message: "success", data: { items: rows.slice((page - 1) * 500, page * 500), total: rows.length, appliedOrder: "id" } });
+  const fetchImpl = (input: any, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+    const page = Number(new URL(String(input), "http://fixture").searchParams.get("page"));
+    let streamCtl: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const pg: Pg = {
+      page, aborted: false,
+      respond: (status = 200) => resolve(new Response(status === 200 ? bodyOf(page) : JSON.stringify({ code: "ERR", message: "服务器出错了" }), { status })),
+      stream: () => {
+        const body = new ReadableStream<Uint8Array>({ start(c) { streamCtl = c; } });
+        resolve(new Response(body, { status: 200 }));
+        return (part) => { if (!streamCtl) return; if (part === null) streamCtl.close(); else streamCtl.enqueue(enc.encode(part)); };
+      },
+    };
+    pages.set(page, pg);
+    // 跟浏览器一样：发出去时开关已经拉了，当场就失败（不会挂着）
+    if (init?.signal?.aborted) { pg.aborted = true; reject(Object.assign(new Error("aborted"), { name: "AbortError" })); return; }
+    init?.signal?.addEventListener("abort", () => {
+      pg.aborted = true;
+      const err = Object.assign(new Error("aborted"), { name: "AbortError" });
+      reject(err);
+      try { (streamCtl as ReadableStreamDefaultController<Uint8Array> | null)?.error(err); } catch { /* 已经关了 */ }
+    });
+  });
+  const api = loadWebModuleWithTimers("apps/web/src/services/business-api.ts", fetchImpl, ck);
+  return { ck, pages, api, flush, bodyOf };
+}
+
 /** 假后端：rows 是全部数据；按 order=id 排或按修改时间倒序；能在某一页之前插一手（模拟拉的过程中有人改单） */
 function fakeServer(opts: { rows: Row[]; withTotal?: boolean; totalOverride?: (rows: Row[]) => number; beforePage?: (page: number, attempt: number) => void; delayMs?: number; postFilter?: (row: Row) => boolean; ignoreOrder?: boolean }) {
   const log: Array<{ path: string; page: number; order: string | null; status: string | null }> = [];
@@ -572,16 +623,19 @@ async function main() {
     assert.match(ADMIN, /\{orderListNotice \? \(\s*<p role="status" style=\{\{ marginTop: 12, color: "var\(--c-red-deep\)" \}\}>\{orderListNotice\}<\/p>\s*\) : null\}/, "单独那一行没显示出来");
   });
 
-  await check("S8 列表每页请求 30 秒一点数据都没收到才断（卡住不回会一直等、失败也不报 —— 第 3 轮；慢网还在收不能断 —— 第 4 轮）", async () => {
+  await check("S8 列表每页的时限分两段：等回话头 90 秒（含排队）、收内容 30 秒一点没收到才断；一轮共用一个开关（复查 dsh 第 3～5 轮）", async () => {
     const API_SRC = read("apps/web/src/services/business-api.ts");
     const fn = API_SRC.slice(API_SRC.indexOf("async function fetchListPage<T>("), API_SRC.indexOf("async function fetchAllPagesOnce<T>("));
+    assert.match(API_SRC, /const LIST_PAGE_HEADERS_MS = 90_000;/);
     assert.match(API_SRC, /const LIST_PAGE_IDLE_MS = 30_000;/);
+    assert.match(fn, /let timer = arm\(LIST_PAGE_HEADERS_MS\);/, "发出去时用的不是「等回话头」那段时限");
+    assert.match(fn, /const stillReceiving = \(\) => \{ clearTimeout\(timer\); timer = arm\(LIST_PAGE_IDLE_MS\); \};/);
     assert.match(fn, /signal: controller\.signal,/);
-    assert.match(fn, /stillReceiving\(\);\s*\/\/[^\n]*\n\s*const watch = response\.clone\(\)\.body;/, "收到回话头没重新计时，或者没另拿一份来看进度");
+    assert.match(fn, /stillReceiving\(\);\s*\/\/[^\n]*\n\s*const watch = response\.clone\(\)\.body;/, "收到回话头没换成「收内容」那段时限，或者没另拿一份来看进度");
     assert.match(fn, /const \{ done \} = await reader\.read\(\);\s*if \(done\) break;\s*stillReceiving\(\);/, "收到一块内容没重新计时");
     assert.match(fn, /await parseApiResponse<\{[^}]*\}>\(response\);/, "解析的不是原件（登录失效跳登录页那套认原件）");
-    assert.match(fn, /finally \{\s*clearTimeout\(timer\);\s*\}/);
-    assert.match(fn, /if \(controller\.signal\.aborted\) throw new Error\("请求超时，请检查网络后重试"\);/);
+    assert.match(fn, /if \(timedOut\) throw new Error\("请求超时，请检查网络后重试"\);/);
+    assert.match(fn, /finally \{\s*clearTimeout\(timer\);\s*round\?\.removeEventListener\("abort", onRoundAbort\);\s*\}/);
   });
 
   await check("S8b 真跑：某一页一直不回 → 到点断开、整份报「请求超时」（不是一直挂着）", async () => {
@@ -636,6 +690,56 @@ async function main() {
     await ck.advance(20_000); push(null);
     await Promise.race([p, new Promise((r) => setTimeout(r, 5000))]);
     assert.equal(outcome, 1000, `慢网还在收被断了（${outcome}）`);
+  });
+
+  await check("S8d 真跑：浏览器排队 / 服务器在算，第 2 页 35 秒才回话头、内容正常 → 照样拉下来（原来 30 秒从发出就算，还没轮上就被断 —— 复查 dsh 第 5 轮）", async () => {
+    const net = slowNet(makeRows(1000));
+    let outcome: unknown = "还没回来";
+    void net.api.fetchStaffShipments().then((l: Row[]) => { outcome = l.length; }, (e: Error) => { outcome = e.message; });
+    await net.flush(); net.pages.get(1)!.respond(); await net.flush(); await net.flush();
+    assert.ok(net.pages.has(2), "第 2 页没发出去");
+    await net.ck.advance(35_000);
+    assert.equal(net.pages.get(2)!.aborted, false, "还没收到回话头 35 秒就被断了");
+    net.pages.get(2)!.respond(); await net.ck.advance(0);
+    assert.equal(outcome, 1000, String(outcome));
+  });
+
+  await check("S8e 真跑：回话头到了、内容 31 秒一点没来 → 断开、整份报「请求超时」", async () => {
+    const net = slowNet(makeRows(1000));
+    let outcome: unknown = "还没回来";
+    void net.api.fetchStaffShipments().then((l: Row[]) => { outcome = l.length; }, (e: Error) => { outcome = e.message; });
+    await net.flush(); net.pages.get(1)!.respond(); await net.flush(); await net.flush();
+    const push = net.pages.get(2)!.stream(); await net.ck.advance(0);
+    push(net.bodyOf(2).slice(0, 10)); await net.ck.advance(0);
+    await net.ck.advance(31_000);
+    assert.equal(net.pages.get(2)!.aborted, true, "内容 31 秒没动没断开");
+    assert.equal(outcome, "请求超时，请检查网络后重试");
+  });
+
+  await check("S8f 真跑：第 2 页 80 秒才回话头、又过 20 秒才来内容 → 照样拉下来（收到回话头就该换成「收内容」那段时限，不能还按发出时算）", async () => {
+    const net = slowNet(makeRows(1000));
+    let outcome: unknown = "还没回来";
+    void net.api.fetchStaffShipments().then((l: Row[]) => { outcome = l.length; }, (e: Error) => { outcome = e.message; });
+    await net.flush(); net.pages.get(1)!.respond(); await net.flush(); await net.flush();
+    await net.ck.advance(80_000);
+    const push = net.pages.get(2)!.stream(); await net.ck.advance(0);
+    await net.ck.advance(20_000);
+    assert.equal(net.pages.get(2)!.aborted, false, "收到回话头 20 秒、发出 100 秒时被断了（回话头到了没重新计时）");
+    push(net.bodyOf(2)); push(null); await net.ck.advance(0);
+    assert.equal(outcome, 1000, String(outcome));
+  });
+
+  await check("S8g 真跑：一轮里第 2 页失败 → 还在拉的第 3～5 页一起断掉、第 6～7 页不再发（原来别的页照拉、还接着领后面的页，跟重试叠在一起 —— 复查 dsh 第 5 轮）", async () => {
+    const net = slowNet(makeRows(3500)); // 7 页：第 1 页先拉，第 2～5 页同时拉，第 6、7 页排着
+    let outcome: unknown = "还没回来";
+    void net.api.fetchStaffShipments().then((l: Row[]) => { outcome = l.length; }, (e: Error) => { outcome = e.message; });
+    await net.flush(); net.pages.get(1)!.respond(); await net.flush(); await net.flush();
+    assert.deepEqual([...net.pages.keys()].sort(), [1, 2, 3, 4, 5]);
+    const push3 = net.pages.get(3)!.stream(); await net.ck.advance(0); push3(net.bodyOf(3).slice(0, 20)); await net.ck.advance(0);
+    net.pages.get(2)!.respond(500); await net.ck.advance(0); await net.ck.advance(0);
+    assert.equal(typeof outcome, "string", "第 2 页失败了整份没报错");
+    for (const p of [3, 4, 5]) assert.equal(net.pages.get(p)!.aborted, true, `第 ${p} 页还在拉（一轮里一页失败了，其它页要一起断）`);
+    assert.ok(!net.pages.has(6) && !net.pages.has(7), "一页失败以后还在领后面的页");
   });
 
   await check("S7 客户运单接口按建单时间翻页时有 id 兜底（建单时间并列跨页时一张拿两次、一张拿不到，复查 dsh 第 1 轮）", async () => {
