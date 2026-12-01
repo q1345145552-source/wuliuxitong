@@ -38,6 +38,8 @@ export const RESERVED_AGENT_SLUGS: ReadonlySet<string> = new Set([
   "admin", "staff", "client", "agent", "login", "register", "forbidden", "auth", "images", "templates",
   // 对接接口转发前缀（2026-10-12 拆派仓）
   "integrations",
+  // Double H 客户界面 /m（2026-12-01）
+  "m",
   // Next / 静态文件
   "_next", "api", "static", "public", "assets", "favicon", "favicon.ico", "icon", "icon.png",
   "apple-icon", "apple-icon.png", "robots", "robots.txt", "sitemap", "sitemap.xml", "manifest",
