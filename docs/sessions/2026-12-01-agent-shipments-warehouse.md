@@ -71,6 +71,14 @@
 - 又合 GitHub `fc296fa`（8831e7c + 一条上线日志，只有 journal 冲突，两段都留、我这段在上）。
 - 合并后（d318c31，干净副本，一次性库 55533）：构建组 92/92（多了那个窗口的 `test:list-loading` 等）、连库组 44/44（fc296fa 只多日志，没重跑）。浏览器（Orca 内置，一次性库 55532 + 临时后台 4551 / 前端 3251，代理 zzagent）：电脑宽仓库下拉 + 仓库列在；390 宽是卡片、第一行带仓库名、没有大表头；控制台 0 条报错。都关了，`next-env.d.ts` 已还原。
 
+## 上线（12-02 北京 03:14，老板「上」）
+- 上线前：`git fetch` GitHub main 还是 fc296fa，本地 1dde368 多 3 个提交，快进推 `fc296fa..1dde368`；服务器只读：HEAD 8831e7c、只有 package-lock 和 4 个 .env.bak、新加的两个文件不撞、没有别的上线在跑、磁盘剩 39G、可用内存 2.9G、容器 healthy；没有迁移。
+- 服务器 `nohup setsid bash -c "bash deploy.sh; echo DEPLOY_EXIT=$?"`：DEPLOY_EXIT=0，没有待执行的迁移（跳过备份）、结构与设计图一致、新容器连得上库、「部署完成，一切正常」，新版本 1dde368；日志用完删了。
+- 核对：服务器 HEAD = GitHub = 本地 = 1dde368；api / web 容器 UTC 12-01 19:14 新建、healthy、重启 0；后端容器 `apps/api/src/modules/agent-portal/routes.ts` 有 3 处 `appliedWarehouseId`、`orders/routes.ts` 第 1368 / 1380 行是 `warehouseIdQuery`；前端容器 `.next/static/chunks` 里代理运单那个包有两句「要先刷新一下页面」，Double H 运单那个包有 `t.warehouseId!==l)continue`（旧后台兜底挑单）；切换后 10 分钟后端、前端 0 条报错；外网 /login、/agent、/m、/m/orders、/client、/staff、/admin 都 200；`/agent/shipments?warehouseId=…`、`/client/orders?warehouseId=…` 不登录 401；Orca 内置浏览器开 https://xianlianth.com/agent 跳登录页，控制台 0 条。GitHub 自动检查（1dde368）三组 build / test-db / android 全过。
+- 小坑：在容器里 `grep -r --exclude-dir=node_modules … 2>/dev/null` 什么都没找到 —— 容器里的 grep 不认这个参数、报错又被吞了；直接 grep 那两个文件才看到。核线上别吞报错。
+- 没验的：登录后的页面没在线上点（没有代理 / 客户测试号密码，不用别人的号）→ 请老板用代理账号看「运单」选仓、导出、手机卡片；Double H 看运单仓库下拉。开着的老页面要刷新才有仓库下拉。
+
 ## 没做 / 待办
-- 已提交 `dacf871`、合了 `8831e7c`（`d318c31`）和 `fc296fa`；**没推、没上线**。`apps/web/next-env.d.ts` 是开发服务器改的，已还原、不进提交。
-- 老板说「上」时：先 `git fetch` 看 GitHub main 还是不是 fc296fa（不是就再合一次、重跑），快进推到 main，服务器 `nohup setsid bash deploy.sh`；没有迁移。上完核：HEAD、容器、后端 0 报错、外网 /agent、/m 200；登录后的页面请老板（或用代理测试账号）选一个仓、导出一次、手机上看一眼卡片。
+- 已上线（1dde368）。`apps/web/next-env.d.ts` 是开发服务器改的，已还原、不进提交。
+- 等老板（或真代理）在线上用过：可以去访问记录看有没有带 `warehouseId` 的 `/agent/shipments`、`/client/orders` 请求、有没有报错。
+- 记着没改的（不挡）：旧接口 patch-shipment-bundle 以后可以加「只认父单」；共用 `useAgentLoad` 在代理别的页（集货余额等，关着的）也会留上一份。

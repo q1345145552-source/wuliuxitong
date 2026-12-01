@@ -1,6 +1,13 @@
 # 项目交接日志
 
-## 2026-12-01～02 代理「运单」页 + Double H 按仓库分（Orca 工作区 dace，分支 liuyujiang2005-spec/agent-warehouse-separation；本机提交 dacf871，12-02 合了线上 8831e7c（手机端卡顿那次）和 GitHub fc296fa；没推、没上线）
+## 2026-12-02（北京 03:14）上线 1dde368：代理「运单」页 + Double H 按仓库分
+- 老板「上」。上线前 `git fetch`：GitHub main 还是 fc296fa，本地 1dde368 多 3 个提交（dacf871 + 两个合并），快进推 `fc296fa..1dde368`。服务器只读看：HEAD 8831e7c、只有 package-lock 被改和 4 个 .env.bak（这次新加的两个文件不撞）、没有别的上线在跑、磁盘剩 39G、可用内存 2.9G、容器 healthy；没有迁移。
+- 服务器后台跑 `bash deploy.sh`（nohup setsid）：DEPLOY_EXIT=0，没有待执行的迁移（跳过备份）、结构与设计图一致、新容器连得上库、「部署完成，一切正常」，新版本 1dde368；日志已删。
+- 核对：服务器 HEAD = GitHub = 本地 = 1dde368；api / web 容器新建（UTC 12-01 19:14）、healthy、重启 0；后端容器里 `agent-portal/routes.ts` 有 `appliedWarehouseId`、`orders/routes.ts` 有 `warehouseIdQuery`；前端包里有「按仓库查要先刷新一下页面」「按仓库导出要先刷新一下页面」，Double H 运单那段有按仓库兜底挑单；切换后后端、前端 0 条报错；外网 /login、/agent、/m、/m/orders、/client、/staff、/admin 都 200；`/agent/shipments`、`/client/orders` 不登录 401；内置浏览器开正式站 /agent（跳到登录页）控制台 0 条。GitHub 自动检查（1dde368）三组 build / test-db / android 全过。
+- 没验的：登录后的页面没在线上点（手上没有代理 / 客户测试号的密码，不用别人的号）。请老板用代理账号打开「运单」：选一个仓、导出一次、手机上看一眼卡片第一行的仓库名；Double H 那边看一眼运单列表的仓库下拉。已经开着的页面要刷新一下才有仓库下拉。
+- 顺带：盯上一次上线（8831e7c）的后台循环写成了 `S="ssh …"; $S`，zsh 不拆变量、静默卡住（那个窗口提醒的，已停；记忆 zsh-no-word-split）；这次每条 ssh 都写全了。
+
+## 2026-12-01～02 代理「运单」页 + Double H 按仓库分（Orca 工作区 dace，分支 liuyujiang2005-spec/agent-warehouse-separation；本机提交 dacf871，12-02 合了线上 8831e7c（手机端卡顿那次）和 GitHub fc296fa；12-02 北京 03:14 上线 1dde368）
 - 老板「看一下里面的代理功能，好像没分仓库」。查完给 A（到货通知那样一排仓库按钮）/ B（员工、客户运单页那样查询加下拉），他回「应该是跟正式的一样啊」→ 按员工 / 客户正式运单页做（我的理解，回过他一句「照员工、客户那边正式运单页的样子来做」）：代理「运单」查询那排加「仓库」下拉、列表在到仓日期前加「仓库」列、导出弹窗加仓库条件（「全部」+ 四个仓，同三端导出弹窗）、表里加「所属仓库」列。
 - 后端 `agent-portal/routes.ts`：筛选认 `warehouseId`（完全相等、后端筛、total 准），行里带订单上的仓（线上 12-01 查过订单和父运单的仓 3525 张全一致），两个接口回包带 `appliedWarehouseId`（页面没收到 = 旧后台，不显示不导出叫刷新）。财务对接 `finance-link/routes.ts` 共用这几个函数但只挑四个筛选、逐字段挑返回，不认仓库也不带出 —— `test:finance-link-source` W3b 钉着。接口文档第 30 节。
 - 页面只显示对得上当前条件的结果：换条件 / 翻页等结果时、没取到时不再摆上一个条件的单（`useAgentLoad` 原来就留着上一份，换客户 / 状态原来也这样，一起好了；客户下拉用最后一次取到的名单）。
