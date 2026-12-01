@@ -526,6 +526,9 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
        那几张就挪到最前面，后面几页整体错一格：有的两页都拿到、被改的那几张一页都没拿到。按 id 排不会挪。
        不传跟以前一样（按修改时间倒序）；前端拿回来会自己排回原来的顺序。 */
     const orderById = String(req.query.order ?? "").trim() === "id";
+    // 认了 order=id 就在回话里说一声（老后端不说），前端据此判断超上限时能不能按「留最近建的」取页（2026-12-01 复查 dsh 第 2 轮）。
+    // ⚠️ 下面两条回话（all=1 的尾端候选、普通列表）都要带上 —— 第 3 轮查出只加了后一条，尾端候选超上限照旧留最早的
+    const orderMeta = orderById ? { appliedOrder: "id" as const } : {};
     const orderBy: Prisma.ShipmentOrderByWithRelationInput[] = orderById
       ? [{ id: "asc" }]
       : [{ updatedAt: "desc" }, { id: "desc" }];
@@ -686,11 +689,11 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
       ok(res, {
         items: items.map((item) => ({ ...item, hasChildren: !item.parentTrackingNo && parentsWithChildren.has(item.trackingNo) })),
         page, pageSize, total,
+        ...orderMeta,
       });
       return;
     }
-    // appliedOrder：认了 order=id 就说一声（老后端不说），前端据此判断超上限时能不能按「留最近建的」取页（2026-12-01 复查 dsh 第 2 轮）
-    ok(res, { items, page, pageSize, total, ...(orderById ? { appliedOrder: "id" } : {}) });
+    ok(res, { items, page, pageSize, total, ...orderMeta });
   });
 
   // 按需加载单个订单的产品图

@@ -1207,14 +1207,20 @@ test("运单并发：新请求失败、旧请求成功 → 用旧请求拉回来
   assert.deepEqual(Array.from(loader.state.list, (r) => r.trackingNo), ["YW001"]);
   loader.stop();
 });
+test("「列表没刷上」那几句话：建单后、手动刷新、开页订单失败、批量导入后，四种都算；通用的「加载失败」不算", () => {
+  const re = pageExpression("STALE_ORDER_LIST_MESSAGE", {}) as RegExp;
+  for (const m of ["订单已创建，但列表刷新失败，请点「刷新」核对：x", "刷新失败，已保留上次结果：x", "运单列表加载失败：x（稍后会自动重试）", "导入已完成，但列表这次没刷新上，稍后会自动刷新"]) assert.ok(re.test(m), m);
+  for (const m of ["加载失败：x", "已清理 3 条会话记忆", ""]) assert.ok(!re.test(m), m);
+});
 test("运单拉失败后自动重试刷上了，页面底下「列表刷新失败」那类旧话清掉（页面把 onRetryApplied 接对了；复查 dsh 第 2 轮）", async () => {
   const { createOrderListLoader } = load(path.join(root, "modules/orders/order-list-loader.ts"));
   const { waybillArrivalComparator } = load(path.join(root, "modules/shipment/waybill-sort.ts"));
   const { adminArrivedDate } = load(path.join(root, "modules/shipment/export-filter.ts"));
   const requests: ReturnType<typeof deferred<RecordValue[]>>[] = [];
   const timers: Array<() => void> = [];
-  let message = "订单已创建，但列表刷新失败，请点「刷新」核对：断网";
+  let message = "运单列表加载失败：断网（稍后会自动重试）";
   const loader = pageExpression("orderListLoader", {
+    STALE_ORDER_LIST_MESSAGE: pageExpression("STALE_ORDER_LIST_MESSAGE", {}),
     useMemo: (factory: () => unknown) => factory(), createOrderListLoader, compareAdminWaybillsByArrival: waybillArrivalComparator(adminArrivedDate),
     fetchAdminOrders: () => { const request = deferred<RecordValue[]>(); requests.push(request); return request.promise; },
     setOrderList: () => {}, setOrdersLoaded: () => {}, setOrdersError: () => {},
@@ -1232,13 +1238,13 @@ test("运单拉失败后自动重试刷上了，页面底下「列表刷新失�
   assert.equal(requests.length, 2, "自动重试没去拉");
   requests[1].resolve([{ trackingNo: "YW001" }]);
   await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
-  assert.equal(message, "", "自动重试刷上了，「列表刷新失败」那句没清");
-  // 别的话不动
-  message = "已清理 3 条会话记忆";
+  assert.equal(message, "", "自动重试刷上了，开页时「运单列表加载失败」那句没清（复查 dsh 第 3 轮）");
+  // 别的话不动：看板 / 名单失败写的通用「加载失败」不归订单列表管
+  message = "加载失败：看板数字没拿到";
   const second = loader.load(); requests[2].reject(new Error("又断")); await assert.rejects(second, /又断/);
   timers[timers.length - 1](); requests[3].resolve([]);
   await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
-  assert.equal(message, "已清理 3 条会话记忆", "把不相干的话也清了");
+  assert.equal(message, "加载失败：看板数字没拿到", "订单列表刷上了，把别的请求的报错也清了");
   loader.stop();
 });
 test("运单按到仓日期新的在上、同一天晚录入的在上（2026-11-23 老板选 A）；日期时间都一样才按运单号数字降序，超安全整数的编号不损失精度", async () => {

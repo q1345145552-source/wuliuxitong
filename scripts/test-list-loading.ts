@@ -21,10 +21,17 @@ import ts from "typescript";
 type Row = Record<string, any>;
 let failures = 0;
 let checks = 0;
+/** 每条最多等 60 秒：被测代码要是挂住不回（比如到点不断开），这条算失败，别让整个脚本悄悄退出、还报 0（第 3 轮改坏验证时碰到过） */
+const CHECK_TIMEOUT_MS = 60_000;
 async function check(name: string, fn: () => Promise<void>) {
   checks++;
-  try { await fn(); console.log(`✅ ${name}`); }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([fn(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`挂住了：${CHECK_TIMEOUT_MS / 1000} 秒没结束`)), CHECK_TIMEOUT_MS); })]);
+    console.log(`✅ ${name}`);
+  }
   catch (e) { failures++; console.log(`❌ ${name}\n   ${e instanceof Error ? e.message.split("\n").slice(0, 6).join("\n   ") : String(e)}`); }
+  finally { if (timer) clearTimeout(timer); }
 }
 
 function loadWebModule(relative: string, fetchImpl: (input: any, init?: RequestInit) => Promise<Response>, warns: string[]) {
@@ -41,6 +48,21 @@ function loadWebModule(relative: string, fetchImpl: (input: any, init?: RequestI
       assert.ok(name.startsWith("."), `只认相对路径的引用：${name}`);
       return load(path.resolve(path.dirname(file), name + (path.extname(name) ? "" : ".ts")));
     }, mod, mod.exports);
+    return mod.exports;
+  }
+  return load(relative);
+}
+
+function loadWebModuleWithTimers(relative: string, fetchImpl: (input: any, init?: RequestInit) => Promise<Response>, timers: { setTimeout: (fn: () => void, ms: number) => unknown; clearTimeout: (h: unknown) => void }) {
+  const ctx = vm.createContext({ console: { ...console, warn: () => {} }, process: { env: {} }, URLSearchParams, URL, Response, Request, Headers, AbortController, atob, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, fetch: fetchImpl, Promise, Set, Map, Math, JSON, Array, Object, String, Number, Error, encodeURIComponent });
+  const cache = new Map<string, any>();
+  function load(file: string): any {
+    file = path.resolve(file);
+    if (cache.has(file)) return cache.get(file);
+    const code = ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const mod = { exports: {} };
+    cache.set(file, mod.exports);
+    vm.runInContext(`(function(require,module,exports){${code}\n})`, ctx, { filename: file })((name: string) => load(path.resolve(path.dirname(file), name + (path.extname(name) ? "" : ".ts"))), mod, mod.exports);
     return mod.exports;
   }
   return load(relative);
@@ -84,6 +106,8 @@ function makeRows(n: number, prefix = "s"): Row[] {
 const API = "apps/web/src/services/business-api.ts";
 
 async function main() {
+  // 没跑到最后（中途挂住、事件都跑完了 Node 自己退出）也算失败
+  process.exitCode = 1;
   await check("L1 第 1 页先回来，剩下 3 页同时拉（最多 4 个一起），一共拉 4 次", async () => {
     const srv = fakeServer({ rows: makeRows(1700) });
     const api = loadWebModule(API, srv.fetchImpl, []);
@@ -537,7 +561,38 @@ async function main() {
     assert.match(body, /list\.sort\(compareAdminWaybillsByArrival\);\s*setOrderList\(list\);/, "写进列表前没按到仓日期排");
     assert.match(body, /orderListLoader\.start\(\);\s*return \(\) => orderListLoader\.stop\(\);/, "卸载时没停");
     assert.doesNotMatch(ADMIN, /orderListGate|createRequestGate\(\)\)\.current;\s*\n\s*\/\*\*\s*\n\s*\* 返回值告诉调用方/, "还留着老的「只认最新一次」门闩");
-    assert.match(ADMIN, /setToast\(`导入完成：成功 \$\{success\}，失败 \$\{fail\}，失败明细见弹窗`\);\s*\}\s*(\/\/[^\n]*\n\s*)*await loadOrders\(\)\.catch\(\(\) => \{\}\);/, "批量导入后刷新列表没接住报错（会冒「未处理的错误」）");
+    assert.match(ADMIN, /setToast\(`导入完成：成功 \$\{success\}，失败 \$\{fail\}，失败明细见弹窗`\);\s*\}\s*(\/\/[^\n]*\n\s*)*await loadOrders\(\)\.catch\(\(\) => setMessage\("导入已完成，但列表这次没刷新上，稍后会自动刷新"\)\);/, "批量导入后刷新列表没接住报错 / 没说一句「稍后会自动刷新」");
+    const all = ADMIN.slice(ADMIN.indexOf("const loadAll = useCallback("), ADMIN.indexOf("[session, loadOverview, loadOpsOverview, loadStaff, loadClients, loadOrders, loadSessionMemory, loadKnowledgeGaps]"));
+    assert.match(all, /loadOrders\(\)\.catch\(\(error: unknown\) => \{\s*setMessage\(`运单列表加载失败：\$\{error instanceof Error \? error\.message : "未知错误"\}（稍后会自动重试）`\);\s*\}\),/, "开页时订单列表失败没写专门的话（写通用「加载失败」的话，刷上了也清不掉 —— 复查 dsh 第 3 轮）");
+    assert.match(ADMIN, /onRetryApplied: \(\) => setMessage\(\(m\) => \(STALE_ORDER_LIST_MESSAGE\.test\(m\) \? "" : m\)\),/);
+  });
+
+  await check("S8 列表每页请求 30 秒到点就断（卡住不回的话整份一直等着、失败也不报，列表没人再拉 —— 复查 dsh 第 3 轮）", async () => {
+    const API_SRC = read("apps/web/src/services/business-api.ts");
+    const fn = API_SRC.slice(API_SRC.indexOf("async function fetchListPage<T>("), API_SRC.indexOf("async function fetchAllPagesOnce<T>("));
+    assert.match(API_SRC, /const LIST_PAGE_TIMEOUT_MS = 30_000;/);
+    assert.match(fn, /const timer = setTimeout\(\(\) => controller\.abort\(\), LIST_PAGE_TIMEOUT_MS\);/);
+    assert.match(fn, /signal: controller\.signal,/);
+    assert.match(fn, /finally \{\s*clearTimeout\(timer\);\s*\}/);
+    assert.match(fn, /if \(controller\.signal\.aborted\) throw new Error\("请求超时，请检查网络后重试"\);/);
+  });
+
+  await check("S8b 真跑：某一页一直不回 → 到点断开、整份报「请求超时」（不是一直挂着）", async () => {
+    // 假的 setTimeout：30 秒那个立刻触发，看到点以后是不是真断、真报
+    const pending: Array<() => void> = [];
+    const fetchImpl = async (input: any, init?: RequestInit) => {
+      const url = new URL(String(input), "http://fixture");
+      if (url.searchParams.get("page") === "1") return new Response(JSON.stringify({ code: "OK", message: "success", data: { items: makeRows(500), total: 900, appliedOrder: "id" } }), { status: 200 });
+      return new Promise<Response>((_, reject) => { init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))); });
+    };
+    const ctxTimers = { setTimeout: (fn: () => void, ms: number) => { if (ms >= 30_000) pending.push(fn); return pending.length; }, clearTimeout: () => {} };
+    const api = loadWebModuleWithTimers(API, fetchImpl, ctxTimers);
+    const p = api.fetchStaffShipments().then(() => "没报错", (e: Error) => e.message);
+    await new Promise((r) => setImmediate(r));
+    assert.ok(pending.length >= 1, "第 2 页没设 30 秒到点");
+    pending.forEach((fn) => fn());
+    const outcome = await Promise.race([p, new Promise((r) => setTimeout(() => r("挂住了：到点没断开"), 5000))]);
+    assert.equal(outcome, "请求超时，请检查网络后重试");
   });
 
   await check("S7 客户运单接口按建单时间翻页时有 id 兜底（建单时间并列跨页时一张拿两次、一张拿不到，复查 dsh 第 1 轮）", async () => {
@@ -549,6 +604,7 @@ async function main() {
   });
 
   console.log(`\n通过 ${checks - failures} / 失败 ${failures}`);
+  process.exitCode = failures ? 1 : 0;
   if (failures) process.exit(1);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

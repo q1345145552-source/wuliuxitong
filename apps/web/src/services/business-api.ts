@@ -1252,14 +1252,28 @@ interface FetchAllPagesOptions<T> {
   key?: (item: T) => string;
 }
 
+/** 一页 30 秒到点就断（同 core-api.ts 的 apiRequest）：请求卡住不回，整份就一直等着、失败也不报，列表没人再拉（复查 dsh 第 3 轮） */
+const LIST_PAGE_TIMEOUT_MS = 30_000;
+
 async function fetchListPage<T>(path: string, page: number, stable: boolean): Promise<{ items: T[]; total?: number; appliedOrder?: string }> {
   const sep = path.includes("?") ? "&" : "?";
-  const response = await fetch(`${apiBaseUrl()}${path}${sep}pageSize=${PAGE_SIZE}&page=${page}${stable ? "&order=id" : ""}`, {
-    method: "GET",
-    headers: { ...authHeaders() },
-  });
-  const data = await parseApiResponse<{ items: T[]; total?: number; appliedOrder?: string }>(response);
-  return { items: data.items ?? [], total: data.total, appliedOrder: data.appliedOrder };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LIST_PAGE_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${apiBaseUrl()}${path}${sep}pageSize=${PAGE_SIZE}&page=${page}${stable ? "&order=id" : ""}`, {
+      method: "GET",
+      headers: { ...authHeaders() },
+      signal: controller.signal,
+    });
+    const data = await parseApiResponse<{ items: T[]; total?: number; appliedOrder?: string }>(response);
+    return { items: data.items ?? [], total: data.total, appliedOrder: data.appliedOrder };
+  } catch (e) {
+    // 是自己到点断开的就说超时（看开关有没有被拉，不读报错的类型：唛头显示那道扫描会把读 .name 当成读客户名字）
+    if (controller.signal.aborted) throw new Error("请求超时，请检查网络后重试");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

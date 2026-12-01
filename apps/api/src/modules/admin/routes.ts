@@ -518,6 +518,7 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
           中间超管删了一张单，就是「运单有、订单没有」→ Field order is required … got null，整个列表 500 */
     // order=id：前端「整份拉完」时按 id 翻页，拉的过程中有人改单也不会漏 / 重（同 /staff/shipments，2026-12-01 全系统审查 A3）；不传跟以前一样
     const orderById = String(req.query.order ?? "").trim() === "id";
+    const orderMeta = orderById ? { appliedOrder: "id" as const } : {};
     const orderBy: Prisma.ShipmentOrderByWithRelationInput[] = orderById
       ? [{ id: "asc" }]
       : [{ updatedAt: "desc" }, { id: "desc" }];
@@ -658,7 +659,7 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
       pageSize,
       total,
       // 认了 order=id 就说一声（同 /staff/shipments，2026-12-01 复查 dsh 第 2 轮）
-      ...(orderById ? { appliedOrder: "id" } : {}),
+      ...orderMeta,
     });
   });
 

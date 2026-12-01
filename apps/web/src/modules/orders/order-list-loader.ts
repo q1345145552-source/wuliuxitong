@@ -12,7 +12,10 @@
  */
 import { createQueryGate } from "../shared/request-gate";
 
-/** applied = 刷上了（这一次写进去了，或者比它后发的已经写进去、现在显示的不比它旧）；stale = 没刷上也没失败（实际走不到，留给调用方的老分支） */
+/**
+ * applied = 刷上了（这一次写进去了，或者比它后发的已经写进去、现在显示的不比它旧）；
+ * stale = 这一次失败了、但比它后发的还在路上 —— 让后发的那次说了算，这次不报错、不排重试（调用方说「被较新的请求替代」）。
+ */
 export type OrderListOutcome = "applied" | "stale";
 
 export interface OrderListLoaderHooks<T> {

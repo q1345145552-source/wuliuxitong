@@ -44,8 +44,12 @@ check("1) /staff/shipments、/admin/orders 排序带 id 兜底，并且在可重
     const block = routeBlock(read(file), decl);
     // 2026-12-01 起多一种「order=id 按 id 翻页」（前端整份拉完时用，全系统审查 A3）；不传时照旧按修改时间 + id 兜底
     assert.match(block, /: \[\{ updatedAt: "desc" \}, \{ id: "desc" \}\];/, `${decl} 排序没有 id 兜底`);
-    assert.match(block, /const orderById = String\(req\.query\.order \?\? ""\)\.trim\(\) === "id";\s*const orderBy: Prisma\.ShipmentOrderByWithRelationInput\[\] = orderById\s*\? \[\{ id: "asc" \}\]/, `${decl} 按 id 翻页那条不是只按 id（id 唯一，才不会并列跨页）`);
-    assert.match(block, /\.\.\.\(orderById \? \{ appliedOrder: "id" \} : \{\}\)/, `${decl} 认了 order=id 没在回话里说一声（前端靠它判断超上限时能不能留最近建的）`);
+    assert.match(block, /const orderById = String\(req\.query\.order \?\? ""\)\.trim\(\) === "id";[\s\S]{0,600}?const orderBy: Prisma\.ShipmentOrderByWithRelationInput\[\] = orderById\s*\? \[\{ id: "asc" \}\]/, `${decl} 按 id 翻页那条不是只按 id（id 唯一，才不会并列跨页）`);
+    assert.match(block, /const orderMeta = orderById \? \{ appliedOrder: "id" as const \} : \{\};/, `${decl} 认了 order=id 没在回话里说一声（前端靠它判断超上限时能不能留最近建的）`);
+    // 每一条回话都要带（/staff/shipments 的 all=1 尾端候选走的是另一条，第 3 轮查出漏了）
+    const oks = block.match(/\bok\(res, \{/g) ?? [];
+    const metas = block.match(/\.\.\.orderMeta,?/g) ?? [];
+    assert.ok(oks.length >= 1 && metas.length === oks.length, `${decl} 有 ${oks.length} 条回话、只有 ${metas.length} 条带了 appliedOrder`);
     assert.match(block, /findMany\(\{\s*where,\s*orderBy,/, `${decl} 查的时候没用上面那个排序`);
     assert.doesNotMatch(block, /orderBy: \{ updatedAt: "desc" \}/, `${decl} 还有只按 updatedAt 排的`);
     assert.match(block, /isolationLevel: Prisma\.TransactionIsolationLevel\.RepeatableRead/, `${decl} count / findMany 没放进可重复读快照`);

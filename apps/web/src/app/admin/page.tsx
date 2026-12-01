@@ -188,6 +188,12 @@ const logisticsStatusOptions = SHIPMENT_STATUS_FILTER_OPTIONS;
 /** 「运单管理」排序（2026-11-23 老板选 A 按到仓日期）：排的就是「到仓日期」那一列显示的日期 ——
  *  这一页没填到仓日期时显示建单日期（待入库的显示「—」），排序跟着它，不然显示「11-23」的单会排到最后（dsh 11-23 第 1 轮） */
 const compareAdminWaybillsByArrival = waybillArrivalComparator(adminArrivedDate);
+/**
+ * 「订单列表没刷上」那几句页面底下的红字：列表后来刷上了（自动重试、推送、手动刷新、建单后的刷新）就清掉。
+ * 2026-12-01 复查 dsh 第 3 轮：开页时订单列表单独失败原来写通用的「加载失败」，刷上了也清不掉 —— 又不能把「加载失败」放进来
+ * （看板 / 名单失败也写那句，订单刷上了不该把它们的报错清掉），所以订单那份改写专门的「运单列表加载失败」；批量导入后刷新失败同理。
+ */
+const STALE_ORDER_LIST_MESSAGE = /^(订单已创建，但列表刷新失败|刷新失败，已保留上次结果|运单列表加载失败|导入已完成，但列表这次没刷新上)/;
 
 
 /** 中文状态 → 英文 status */
@@ -790,7 +796,7 @@ export default function AdminHomePage() {
     },
     onFail: () => setOrdersError(true),
     // 自动重试刷上了：清掉「列表刷新失败」那类旧话（同下面 clearStaleListError）
-    onRetryApplied: () => setMessage((m) => (/^(订单已创建，但列表刷新失败|刷新失败，已保留上次结果)/.test(m) ? "" : m)),
+    onRetryApplied: () => setMessage((m) => (STALE_ORDER_LIST_MESSAGE.test(m) ? "" : m)),
     isLive: isRealtimeLive,
     isHidden: () => typeof document !== "undefined" && document.hidden,
     setTimer: (fn, ms) => window.setTimeout(fn, ms),
@@ -868,7 +874,11 @@ export default function AdminHomePage() {
           loadOpsOverview(),
           loadStaff(),
           loadClients(),
-          loadOrders(),
+          // 订单列表单独接住（2026-12-01 复查 dsh 第 3 轮）：失败了加载器自己会重试，这里写一句专门的话、失败当下就写，
+          // 后来刷上了（重试 / 推送 / 手动刷新）就清（STALE_ORDER_LIST_MESSAGE）；被更新的请求替代时 loadOrders 不抛、不写
+          loadOrders().catch((error: unknown) => {
+            setMessage(`运单列表加载失败：${error instanceof Error ? error.message : "未知错误"}（稍后会自动重试）`);
+          }),
           loadSessionMemory(),
           loadKnowledgeGaps(),
           fetchKnowledgeList().then(setKnowledgeItems),
@@ -1335,7 +1345,7 @@ export default function AdminHomePage() {
   };
 
   /** 列表刷上了：页面底下那句「列表刷新失败」类的话已经不对了，清掉；别的报错（封禁后账号列表刷新失败、上传失败……）不动（2026-10-17 Claude 审查第 11 轮） */
-  const clearStaleListError = () => setMessage((m) => (/^(订单已创建，但列表刷新失败|刷新失败，已保留上次结果)/.test(m) ? "" : m));
+  const clearStaleListError = () => setMessage((m) => (STALE_ORDER_LIST_MESSAGE.test(m) ? "" : m));
 
   const refreshOrderList = async () => {
     if (orderRefreshInFlight.current) return;
@@ -3364,8 +3374,9 @@ export default function AdminHomePage() {
                   } else {
                     setToast(`导入完成：成功 ${success}，失败 ${fail}，失败明细见弹窗`);
                   }
-                  // 列表这次没刷上不算导入失败：加载器失败后自己会排重试（推送断着时 10 秒兜底在拉），这里接住别冒「未处理的错误」（复查 dsh 第 2 轮）
-                  await loadOrders().catch(() => {});
+                  // 列表这次没刷上不算导入失败：加载器失败后自己会排重试（推送断着时 10 秒兜底在拉）；接住别冒「未处理的错误」（复查 dsh 第 2 轮），
+                  // 写一句「稍后会自动刷新」，刷上了就清（STALE_ORDER_LIST_MESSAGE，第 3 轮）
+                  await loadOrders().catch(() => setMessage("导入已完成，但列表这次没刷新上，稍后会自动刷新"));
                 }} style={{ border: "none", borderRadius: 8, padding: "8px 14px", background: "var(--c-blue)", color: "var(--white)", fontWeight: 600, cursor: "pointer" }}>
                   {batchLoading ? `导入中 ${batchProgress.current}/${batchRows.length}` : "开始导入"}
                 </button>
