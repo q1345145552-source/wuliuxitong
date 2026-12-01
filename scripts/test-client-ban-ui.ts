@@ -119,7 +119,8 @@ check("U5 超管端：「创建订单」唛头框、「运单管理」改唛头�
   // 只清「列表刷新失败」类的话，别的报错不动；手动「刷新」刷上了也清（Claude 第 11 轮）
   assert.match(src, /const clearStaleListError = \(\) => setMessage\(\(m\) => \(\/\^\(订单已创建，但列表刷新失败\|刷新失败，已保留上次结果\)\/\.test\(m\) \? "" : m\)\);/);
   assert.match(src, /setToast\(outcome === "applied" \? "运单列表已刷新"[^\n]*\n\s*if \(outcome === "applied"\) clearStaleListError\(\);/, "手动刷新刷上了要清掉「列表刷新失败」那句");
-  assert.match(src, /loadOrders\(\)\.then\(\(outcome\) => \{ if \(outcome === "applied"\) clearStaleListError\(\); \}\),/, "10 秒自动刷新 / 推送刷上了也要清（dsh 第 11 轮）");
+  // 2026-12-01 起订单列表单独一份实时刷新（推送连着时不再 10 秒整份重下），写成 await；意思不变：自动刷上了也要清
+  assert.match(src, /const outcome = await loadOrders\(\);\s*if \(outcome === "applied"\) clearStaleListError\(\);/, "10 秒自动刷新 / 推送刷上了也要清（dsh 第 11 轮）");
   // 编辑运单弹窗：一律红字（那里只会是没填全 / 保存失败）；页面级 message 里不再放成功的话（清理会话记忆改走提示条，dsh 第 10 轮）
   const editAlert = dlg.slice(dlg.indexOf("拆过柜的单填了比已装走还少的数会被后端拒绝"), dlg.indexOf("拆过柜的单填了比已装走还少的数会被后端拒绝") + 600);
   assert.match(editAlert, /<p role="alert" style=\{\{ margin: "0 0 8px", color: "var\(--c-red-deep\)"/, "编辑运单弹窗的提示要一律红字");

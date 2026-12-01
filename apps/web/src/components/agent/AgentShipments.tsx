@@ -9,6 +9,8 @@
  */
 import { useRef, useState } from "react";
 import EmptyStateCard from "../../modules/layout/EmptyStateCard";
+import { useIsPhone } from "../../modules/layout/useIsPhone";
+import ShipmentPhoneList, { type PhoneShipmentRow } from "../../modules/shipment/ShipmentPhoneList";
 import ShipmentExportPanel from "../../modules/shipment/ShipmentExportPanel";
 import { openShipmentTrack } from "../../modules/shipment/ShipmentTrackModal";
 import { knownPackageCount } from "../../modules/shipment/ShipmentTableGrid";
@@ -36,6 +38,41 @@ const GROUPS: Array<{ value: string; label: string }> = [
   { value: "attention", label: "异常" },
 ];
 const PAGE_SIZE = 50;
+
+/** 方数 / 重量：接口给数字或空，防一手字符串 */
+function numOrNull(v: unknown): number | null {
+  if (v == null || v === "") return null;
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * 手机上一单一块（2026-12-01 老板选 B 里那条「代理运单改成一单一块」）：电脑那张 14 列的表在手机上原来被摊成十几行、
+ * 第一屏一张单都看不到。卡片前三行跟员工 / 客户那份一样（单号 + 状态、唛头 + 品名、箱数方数重量运输方式），
+ * 表里其余几列一样不少，写在底下灰字里：到仓日期 · 货型；国内单号；泰国收货（名字 电话 地址）。
+ */
+function agentPhoneRow(o: AgentShipmentItem): PhoneShipmentRow {
+  const lines = [`到仓 ${o.shipDate ?? "—"} · ${cargoTypeLabel(o.products.map((p) => p.cargoType), o.cargoType)}`];
+  const domestic = domesticNosLabel(o.products, o.domesticTrackingNo);
+  if (domestic) lines.push(`国内单号 ${domestic}`);
+  const receiver = [o.receiverNameTh, o.receiverPhoneTh, o.receiverAddressTh].map((x) => (x ?? "").trim()).filter(Boolean).join(" ");
+  if (receiver) lines.push(`泰国收货 ${receiver}`);
+  return {
+    id: o.id,
+    number: o.trackingNo ?? "—",
+    // 代理端照旧显示客户名字（9-19 保留），跟电脑表「客户」那一列一样
+    mark: o.clientName && o.clientName !== o.clientId ? `${o.clientId}（${o.clientName}）` : o.clientId,
+    itemName: o.productNames || o.itemName,
+    status: o.currentStatus,
+    statusText: o.currentStatus ? shipmentStatusWithPartialZh(o.currentStatus, o.partialAhead) : "—",
+    packageCount: knownPackageCount(o.packageCount) ?? null,
+    packageUnit: o.packageUnit === "bag" ? "袋" : "箱",
+    volume: numOrNull(o.totalVolumeM3 ?? o.volumeM3),
+    weight: numOrNull(o.totalWeightKg ?? o.weightKg),
+    transport: transportModeLabel(o.transportMode),
+    meta: lines.join("\n"),
+  };
+}
 
 // received：代理的运单列表 9-28 起带已收货的单（跟客户端一个口径），这一列要翻成中文
 const APPROVAL_ZH: Record<string, string> = { pending: "待审核", approved: "已审核", shipped: "已发货", received: "已收货" };
@@ -69,6 +106,7 @@ function toExcelRow(o: AgentShipmentItem) {
 }
 
 export default function AgentShipments() {
+  const isPhone = useIsPhone();
   const [trackingDraft, setTrackingDraft] = useState("");
   const [keywordDraft, setKeywordDraft] = useState("");
   const [query, setQuery] = useState<AgentShipmentQuery>({ page: 1, pageSize: PAGE_SIZE, statusGroup: "all" });
@@ -160,6 +198,7 @@ export default function AgentShipments() {
 
       <form
         onSubmit={(e) => { e.preventDefault(); updateQuery({ trackingNo: trackingDraft.trim() || undefined, keyword: keywordDraft.trim() || undefined }); }}
+        className="agent-ship-filters"
         style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}
       >
         <label style={{ fontSize: 13 }}>
@@ -181,7 +220,7 @@ export default function AgentShipments() {
         <button type="button" style={btn} onClick={() => { setTrackingDraft(""); setKeywordDraft(""); updateQuery({ trackingNo: undefined, keyword: undefined, clientId: undefined, statusGroup: "all" }); }}>清空条件</button>
       </form>
 
-      <div role="group" aria-label="按状态分组" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+      <div role="group" aria-label="按状态分组" className="agent-ship-groups" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
         {GROUPS.map((g) => (
           <button key={g.value} type="button" aria-pressed={query.statusGroup === g.value} style={query.statusGroup === g.value ? btnPrimary : btn} onClick={() => updateQuery({ statusGroup: g.value })}>{g.label}</button>
         ))}
@@ -212,7 +251,40 @@ export default function AgentShipments() {
       {data && !loading && items.length === 0 ? (
         <EmptyStateCard title="没有运单" description={query.trackingNo || query.keyword || query.clientId || query.statusGroup !== "all" ? "请调整查询条件。" : "名下客户还没有运单。"} />
       ) : null}
-      {items.length > 0 ? (
+      {items.length > 0 && isPhone ? (
+        <>
+          <div className="agent-ship-list">
+            <ShipmentPhoneList
+              rows={items.map(agentPhoneRow)}
+              onOpen={(id) => {
+                // 点整块 = 看轨迹（电脑上每行就这一个按钮；代理这边没有单独的详情弹窗，表里的几列都写在卡片上了）
+                const o = items.find((x) => x.id === id);
+                if (o?.shipmentId) openShipmentTrack({ shipmentId: o.shipmentId }, { endpoint: "/agent/shipments/track" });
+              }}
+              actions={[{
+                label: "轨迹",
+                onClick: (id) => {
+                  const o = items.find((x) => x.id === id);
+                  if (o?.shipmentId) openShipmentTrack({ shipmentId: o.shipmentId }, { endpoint: "/agent/shipments/track" });
+                },
+              }]}
+              selection={{
+                isSelected: (id) => selected.has(id),
+                onToggle: (id) => setSelected((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; }),
+                all: {
+                  checked: allOnPageSelected,
+                  partial: !allOnPageSelected && items.some((o) => selected.has(o.id)),
+                  total: items.length,
+                  onToggle: togglePage,
+                  // 跟电脑表头那个勾选框一样只勾这一页
+                  label: `勾选本页全部（${items.length} 条）`,
+                },
+              }}
+            />
+          </div>
+          <Pager page={data?.page ?? 1} pageSize={data?.pageSize ?? PAGE_SIZE} total={data?.total ?? 0} onPage={(p) => setQuery((q) => ({ ...q, page: p }))} />
+        </>
+      ) : items.length > 0 ? (
         <>
           <TableWrap label="运单列表，可横向滚动">
             <table className="a3-table" style={{ width: "100%", borderCollapse: "collapse", minWidth: 1100 }}>

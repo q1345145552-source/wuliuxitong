@@ -212,8 +212,9 @@ async function main() {
     const r=await call("GET /staff/shipments",{},Object.fromEntries(url.searchParams));return new Response(JSON.stringify(r.raw),{status:r.status});
   });
   const result=await api.fetchLastmileShipments();
-  assert.deepEqual(Array.from(result,(r:any)=>r.id),["C1","P1","C2","L"]);
-  assert.deepEqual(Array.from(result,(r:any)=>r.packageCount),[0,3,1,0]);
+  // 2026-12-01 起按 id 翻页拿、拿回来在前端排回线上原来的顺序（修改时间倒序、一样再按 id 倒序）；假数据修改时间都一样，所以按 id 倒序
+  assert.deepEqual(Array.from(result,(r:any)=>r.id),["P1","L","C2","C1"]);
+  assert.deepEqual(Array.from(result,(r:any)=>r.packageCount),[3,0,1,0]);
  });
  check("3) 建单拒绝零件分柜父单，整车回滚且不写轨迹",async()=>{
   reset([ship("P0",0),ship("C1",2,"P0")]);

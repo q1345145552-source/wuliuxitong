@@ -128,6 +128,7 @@
     "test:finance2-balance-db": "tsx scripts/test-finance2-balance-db.ts",
     "test:wallet-adjust-source": "tsx scripts/test-wallet-adjust-source.ts",
     "test:client-balance-page-behavior": "tsx scripts/test-client-balance-page-behavior.ts",
+    "test:list-loading": "tsx scripts/test-list-loading.ts",
     "test:wallet-adjust-db": "tsx scripts/test-wallet-adjust-db.ts",
     "test:wallet-first-row-db": "tsx scripts/test-wallet-first-row-db.ts",
     "test:arrival-notice-snapshot-source": "tsx scripts/test-arrival-notice-snapshot-source.ts",

@@ -521,8 +521,10 @@ check("F10 尾端派送候选：真跑 toLastmileCandidate —— 全部产品�
   const bare = toCandidate({ id: "s2", trackingNo: "YW2", itemName: "灯", packageCount: null });
   assert.deepEqual([bare.itemName, bare.clientId, bare.packageCount, bare.receiverName], ["灯", "", 0, undefined]);
   const src = read(file);
-  assert.match(src, /\(s\.packageCount \?\? 0\) !== 0\)\.map\(toLastmileCandidate\);/, "普通尾端候选没走 toLastmileCandidate");
-  assert.match(src, /return collected\.map\(toLastmileCandidate\);/, "整柜尾端候选没走 toLastmileCandidate");
+  // 2026-12-01 起普通、整柜两个取数函数都经 lastmileCandidatesFrom（按 id 翻页 + 同时拉几页 + 超上限明说，全系统审查 F2），它里面 map(toLastmileCandidate)
+  assert.match(src, /\(s\.packageCount \?\? 0\) !== 0\)\s*\.map\(toLastmileCandidate\);/, "普通尾端候选没走 toLastmileCandidate");
+  assert.match(src, /export async function fetchLastmileShipments\(\)[^{]*\{\s*return lastmileCandidatesFrom\(/, "普通尾端候选没走 lastmileCandidatesFrom");
+  assert.match(src, /export async function fetchFclLastmileShipments\(\)[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*return lastmileCandidatesFrom\(`\/staff\/shipments\?all=1&scope=fcl&[^\n]*, \{ dropSplitParents: false \}\);/, "整柜尾端候选没走 lastmileCandidatesFrom（整柜照旧不筛零件分柜父单）");
 });
 
 async function checkAsync(name: string, fn: () => Promise<void>): Promise<void> {

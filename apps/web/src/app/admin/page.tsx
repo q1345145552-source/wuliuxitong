@@ -99,6 +99,7 @@ import {
   rejectRecharge,
   type AdminWalletRechargeItem,
   fetchLastmileShipments,
+  ListTruncatedError,
 } from "../../services/business-api";
 import { beijingDate, beijingToday } from "../../modules/shared/beijing-date";
 import { waybillArrivalComparator } from "../../modules/shipment/waybill-sort";
@@ -445,6 +446,13 @@ export default function AdminHomePage() {
       if (silent) setLmShipmentsError("");
     }
     catch (e) {
+      // 超过一次能拿的上限（2026-12-01 全系统审查 F2）：拿到的那部分照样能选，同时在列表下面明说后面的选不到（同员工页）
+      if (e instanceof ListTruncatedError) {
+        if (!lmShipmentsGate.accept(ticket, null)) return;
+        setLmShipments(e.items as LastmileShipmentOption[]);
+        setLmShipmentsError(e.message);
+        return;
+      }
       console.error(e);
       if (silent || lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
       const reason = e instanceof Error ? e.message : "未知错误";
@@ -882,12 +890,18 @@ export default function AdminHomePage() {
   /* 10 秒自动刷新同步。看板的 KPI / 柜量 / 告警必须和运单列表一起刷新，
      否则右侧状态图已经变了，顶部 KPI 还停在首次打开页面时的旧值。
      2026-10-05（老板要做 app：「不能有延迟」）：任何人一改，服务器马上推过来，这里立刻刷，不等 10 秒；
-     10 秒一次的定时照旧兜底（网页切到后台时定时那次照旧跳过，推送来的照刷 —— 切回来看到的就是新的）。 */
+     10 秒一次的定时照旧兜底（网页切到后台时定时那次照旧跳过，推送来的照刷 —— 切回来看到的就是新的）。
+     2026-12-01（老板「手机端不好用」「电脑端也是…很卡顿」）：推送连着的时候不再每 10 秒把全部订单整份重下一遍
+     （线上 3500 张、8 页 650KB，每页半秒，等于一直在下载；老板手机两分钟下了 5.8MB）。拆成两份：
+       ① 看板数字、员工 / 客户名单这些小东西：有推送马上刷；推送连着时 1 分钟一次定时（「卡住的柜子」「今日新增」没人改也会跟着时间变）
+       ② 订单列表（大）：只跟着「运单」「账号」两类推送刷（谁改了单子服务器都会推，server.ts 每个改数据的请求成功后都推；
+          客户改名会改列表上的名字）；推送连着时不定时重下
+     推送断了两份都照旧 10 秒一次兜底（这时没有推送，只能靠定时）。运单类推送两份都订着，看板和列表照旧一起刷。 */
   useLiveRefresh({
     topics: ["shipping", "accounts", "consolidation", "whr", "fcl", "wallet"],
     enabled: session !== null,
     pollMs: 10000,
-    livePollMs: 10000,
+    livePollMs: 60000,
     refresh: async (_wanted, reason) => {
       if (reason === "poll" && document.hidden) return;
       await Promise.allSettled([
@@ -895,10 +909,19 @@ export default function AdminHomePage() {
         loadOpsOverview(),
         loadStaff(),
         loadClients(),
-        // 自动刷新刷上了，页面底下「列表刷新失败」那类旧话也清掉（不然列表早好了，红字还一直说失败 —— dsh 第 11 轮）
-        loadOrders().then((outcome) => { if (outcome === "applied") clearStaleListError(); }),
         shipmentOverviewPending.current ? null : loadShipmentOverview(), // 运单管理顶上那排数字跟列表一起刷新（2026-09-29）
       ]);
+    },
+  });
+  useLiveRefresh({
+    topics: ["shipping", "accounts"],
+    enabled: session !== null,
+    pollMs: 10000,
+    refresh: async (_wanted, reason) => {
+      if (reason === "poll" && document.hidden) return;
+      // 自动刷新刷上了，页面底下「列表刷新失败」那类旧话也清掉（不然列表早好了，红字还一直说失败 —— dsh 第 11 轮）
+      const outcome = await loadOrders();
+      if (outcome === "applied") clearStaleListError();
     },
   });
 

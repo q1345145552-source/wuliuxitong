@@ -1208,32 +1208,144 @@ export async function fetchClientShipments(): Promise<ShipmentItem[]> {
 const PAGE_SIZE = 500;
 /** 安全上限：50 页 = 25000 条。到顶了在控制台喊一声，别再像以前那样静默截断 */
 const MAX_PAGES = 50;
+/** 第 1 页回来知道一共几页以后，剩下的几页同时拉几个（浏览器对同一个网站最多开 6 条连接，实时推送占 1 条） */
+const PAGE_CONCURRENCY = 4;
 
-async function fetchAllPages<T>(path: string): Promise<T[]> {
-  const all: T[] = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const sep = path.includes("?") ? "&" : "?";
-    const response = await fetch(`${apiBaseUrl()}${path}${sep}pageSize=${PAGE_SIZE}&page=${page}`, {
-      method: "GET",
-      headers: { ...authHeaders() },
-    });
-    const data = await parseApiResponse<{ items: T[]; total?: number }>(response);
-    const items = data.items ?? [];
-    all.push(...items);
-    // 有些老接口是先分页、再做状态筛选，total 仍是筛选前总数。
-    // 因此不能用 all.length >= total：筛选后每页可能少于 500，
-    // all.length 永远追不上 total，会白跑到 50 页上限。按后端页进度才能既拿全又正确停止。
-    const done = typeof data.total === "number" ? page * PAGE_SIZE >= data.total : items.length < PAGE_SIZE;
-    if (done) return all;
-    if (page === MAX_PAGES) {
-      console.warn(`[列表没拿全] ${path} 已拿 ${all.length} 条，到了 ${MAX_PAGES} 页上限还没拿完，请改用后端搜索`);
-    }
+/** 列表超过 50 页上限、后面的没拿回来（2026-12-01 全系统审查 F2：尾端派送原来写死 20 页、静默只给前 1 万条） */
+export class ListTruncatedError extends Error {
+  constructor(public readonly path: string, public readonly items: unknown[], public readonly total: number) {
+    super(`列表一共 ${total} 条，超过了一次能拿的 ${MAX_PAGES * PAGE_SIZE} 条，只拿到前 ${items.length} 条，后面的这里看不到`);
   }
-  return all;
+}
+
+interface FetchAllPagesOptions<T> {
+  /**
+   * 按 id 翻页（后端 order=id；2026-12-01 全系统审查 A3）。原来按「最后修改时间」排着翻页，
+   * 拉第 1 页和拉第 3 页之间有人装柜 / 推状态，那几张单就挪到最前面去了 —— 后面几页整体往后错一格，
+   * 有的单两页都拿到（重复）、被改的那几张一页都没拿到（漏了），导出的表格也跟着少几张、多几张。
+   * 按 id 排就不会挪。⚠️ 只给自己会重新排序的页面用（员工 / 超管运单管理、尾端派送候选会再排），
+   * 老后端不认这个参数时照旧按修改时间给，下面的去重和对总数照样兜着。
+   */
+  stable?: boolean;
+  /**
+   * 后端 total 是「满足条件的准确条数」（筛选写在查询条件里的接口才是）。拉完按 id 去重以后跟它对：
+   * 对不上（拉的过程中有人建单 / 删单 / 改单）就整份重拉一次；重拉还对不上就用去重后的那份，控制台记一笔。
+   * 「先分页、再筛状态」的老接口 total 是筛之前的数，不能开。
+   */
+  exactTotal?: boolean;
+  /** 超过 50 页上限时：warn = 控制台喊一声、返回拿到的那部分（原来的行为）；throw = 抛 ListTruncatedError（页面要明说） */
+  onTruncated?: "warn" | "throw";
+  /** 去重用的键，默认 id */
+  key?: (item: T) => string;
+}
+
+async function fetchListPage<T>(path: string, page: number, stable: boolean): Promise<{ items: T[]; total?: number }> {
+  const sep = path.includes("?") ? "&" : "?";
+  const response = await fetch(`${apiBaseUrl()}${path}${sep}pageSize=${PAGE_SIZE}&page=${page}${stable ? "&order=id" : ""}`, {
+    method: "GET",
+    headers: { ...authHeaders() },
+  });
+  const data = await parseApiResponse<{ items: T[]; total?: number }>(response);
+  return { items: data.items ?? [], total: data.total };
+}
+
+/**
+ * 拉一遍：第 1 页先回来（知道一共几页），剩下的同时拉（2026-12-01 老板「用起来一点也不丝滑」：
+ * 原来 8 页排着队一页一页拉，线上每页要半秒，点进「运单管理」、每次刷新都要等 4 秒左右）。
+ */
+async function fetchAllPagesOnce<T>(path: string, stable: boolean): Promise<{ pages: T[][]; totals: number[]; truncated: boolean }> {
+  const first = await fetchListPage<T>(path, 1, stable);
+  const pages: T[][] = [first.items];
+  const totals: number[] = typeof first.total === "number" ? [first.total] : [];
+  if (typeof first.total !== "number") {
+    // 不回 total 的接口：照老办法一页一页拉，拿到不满 500 条的那页就停
+    let page = 1;
+    let last = first.items;
+    while (last.length >= PAGE_SIZE && page < MAX_PAGES) {
+      page += 1;
+      last = (await fetchListPage<T>(path, page, stable)).items;
+      pages.push(last);
+    }
+    return { pages, totals, truncated: last.length >= PAGE_SIZE && page >= MAX_PAGES };
+  }
+  // 有些老接口是先分页、再做状态筛选，total 仍是筛选前总数 —— 页数按后端分页的总数算，两种接口都对
+  const needPages = Math.ceil(first.total / PAGE_SIZE);
+  const lastPage = Math.min(needPages, MAX_PAGES);
+  const rest: number[] = [];
+  for (let page = 2; page <= lastPage; page++) rest.push(page);
+  const results: Array<{ items: T[]; total?: number }> = new Array(rest.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < rest.length) {
+      const i = next++;
+      results[i] = await fetchListPage<T>(path, rest[i], stable);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PAGE_CONCURRENCY, rest.length) }, worker));
+  for (const r of results) {
+    pages.push(r.items);
+    if (typeof r.total === "number") totals.push(r.total);
+  }
+  return { pages, totals, truncated: needPages > MAX_PAGES };
+}
+
+async function fetchAllPages<T>(path: string, options: FetchAllPagesOptions<T> = {}): Promise<T[]> {
+  const stable = options.stable === true;
+  const keyOf = options.key ?? ((item: T) => String((item as { id?: unknown }).id ?? ""));
+  let attempt = 0;
+  for (;;) {
+    attempt += 1;
+    const { pages, totals, truncated } = await fetchAllPagesOnce<T>(path, stable);
+    // 按 id 去重：页与页交界处可能拿到同一张两次（拉的过程中有人建单 / 删单，后面整体错一格）
+    const seen = new Set<string>();
+    const all: T[] = [];
+    for (const items of pages) {
+      for (const item of items) {
+        const k = keyOf(item);
+        if (k) {
+          if (seen.has(k)) continue;
+          seen.add(k);
+        }
+        all.push(item);
+      }
+    }
+    if (truncated) {
+      const total = Math.max(0, ...totals);
+      if (stable) all.sort(compareUpdatedDescIdDesc);
+      console.warn(`[列表没拿全] ${path} 一共 ${total} 条，到了 ${MAX_PAGES} 页上限只拿了 ${all.length} 条，请改用后端搜索`);
+      if (options.onTruncated === "throw") throw new ListTruncatedError(path, all, total);
+      return all;
+    }
+    if (options.exactTotal && totals.length > 0) {
+      // 每一页报的总数都一样、去重后的条数也正好是它 = 这一遍拿全了，没漏也没重
+      const consistent = totals.every((t) => t === totals[0]) && all.length === totals[0];
+      if (!consistent) {
+        if (attempt < 2) continue;
+        console.warn(`[列表对不上] ${path} 两遍都跟总数对不上（${all.length} / ${totals.join(",")}），先用这一份；有人在改单，下一次刷新会补齐`);
+      }
+    }
+    // 按 id 翻页拿回来的，排回原来后端给的顺序（最后修改时间倒序、同一时间 id 倒序）：自己不排序、照拿到的顺序显示的地方（尾端派送候选、
+    // 装柜页编号一样时的先后）看着跟以前一样
+    if (stable) all.sort(compareUpdatedDescIdDesc);
+    return all;
+  }
+}
+
+/** 同后端列表原来的排序：updatedAt 倒序，一样再按 id 倒序（ISO 时间字符串可以直接比大小） */
+function compareUpdatedDescIdDesc(a: unknown, b: unknown): number {
+  const ra = a as { updatedAt?: unknown; id?: unknown } | null;
+  const rb = b as { updatedAt?: unknown; id?: unknown } | null;
+  const ta = String(ra?.updatedAt ?? "");
+  const tb = String(rb?.updatedAt ?? "");
+  if (ta !== tb) return ta < tb ? 1 : -1;
+  const ia = String(ra?.id ?? "");
+  const ib = String(rb?.id ?? "");
+  return ia === ib ? 0 : ia < ib ? 1 : -1;
 }
 
 export async function fetchStaffShipments(): Promise<ShipmentItem[]> {
-  return fetchAllPages<ShipmentItem>("/staff/shipments");
+  // 员工页拿回来会按到仓日期重新排（staff/page.tsx compareWaybillsByArrival），所以可以按 id 翻页
+  return fetchAllPages<ShipmentItem>("/staff/shipments", { stable: true, exactTotal: true });
 }
 
 /**
@@ -1328,24 +1440,28 @@ export interface LastmileShipmentItem {
  *
  * 现在：① 让后端按状态筛（新增 status 参数）；② 按 total 翻页拿完，不止第 1 页。
  * 两个页面都改成调这个函数，别再各写各的。
+ *
+ * 2026-12-01：原来写死最多翻 20 页（1 万条）、到了静默只给前 1 万条（全系统审查 F2；已签收的也在里面，只增不减，
+ * 线上那时已经 6300 条）。改走 fetchAllPages：上限 50 页，超了抛 ListTruncatedError，页面上明说没拿全；
+ * 按 id 翻页 + 同时拉几页 + 去重对总数（同运单列表）。
  */
 export async function fetchLastmileShipments(): Promise<LastmileShipmentItem[]> {
-  const pageSize = 500;
-  const collected: any[] = [];
-  let page = 1;
-  let total = 0;
-  // 最多翻 20 页兜底，防止 total 异常时死循环
-  while (page <= 20) {
-    const url = `${apiBaseUrl()}/staff/shipments?pageSize=${pageSize}&page=${page}&all=1&status=${encodeURIComponent(LASTMILE_STATUSES)}`;
-    const response = await fetch(url, { method: "GET", headers: { ...authHeaders() } });
-    const data = await parseApiResponse<{ items: any[]; total?: number }>(response);
-    const items = data.items ?? [];
-    collected.push(...items);
-    total = data.total ?? collected.length;
-    if (items.length === 0 || collected.length >= total) break;
-    page += 1;
+  return lastmileCandidatesFrom(`/staff/shipments?all=1&status=${encodeURIComponent(LASTMILE_STATUSES)}`);
+}
+
+/** 候选（fetchAllPages 已经排回「最近有动静的在上」）→ 筛掉零件分柜父单 → 转成工作台用的样子 */
+async function lastmileCandidatesFrom(path: string, opts: { dropSplitParents?: boolean } = {}): Promise<LastmileShipmentItem[]> {
+  const dropSplitParents = opts.dropSplitParents !== false;
+  const toCandidates = (rows: any[]) => rows
+    .filter((s) => !dropSplitParents || s.parentTrackingNo || !s.hasChildren || (s.packageCount ?? 0) !== 0)
+    .map(toLastmileCandidate);
+  try {
+    return toCandidates(await fetchAllPages<any>(path, { stable: true, exactTotal: true, onTruncated: "throw" }));
+  } catch (e) {
+    // 没拿全：拿到的那部分照样给页面，页面上明说「后面的选不到」
+    if (e instanceof ListTruncatedError) throw new ListTruncatedError(e.path, toCandidates(e.items as any[]), e.total);
+    throw e;
   }
-  return collected.filter((s) => s.parentTrackingNo || !s.hasChildren || (s.packageCount ?? 0) !== 0).map(toLastmileCandidate);
 }
 
 /** /staff/shipments 的一行 → 尾端派送候选（普通和整柜共用，2026-10-18 全系统审查 B-P2-2：整柜那边原来直接强转，
@@ -1554,7 +1670,8 @@ export async function fetchAdminClients(): Promise<AdminUserItem[]> {
 
 /** 同 fetchStaffShipments：按 total 翻页拿完，别只拿第一页（见那边的注释） */
 export async function fetchAdminOrders(): Promise<AdminOrderItem[]> {
-  return fetchAllPages<AdminOrderItem>("/admin/orders");
+  // 超管页拿回来会按到仓日期重新排（admin/page.tsx compareAdminWaybillsByArrival），所以可以按 id 翻页（全系统审查 A3）
+  return fetchAllPages<AdminOrderItem>("/admin/orders", { stable: true, exactTotal: true });
 }
 
 /**
@@ -3021,21 +3138,8 @@ export async function fetchFclOverview(): Promise<FclOverview> {
  * 跟普通尾端派送走同一个接口，只是带上 scope=fcl 换成「只要整柜的」。
  */
 export async function fetchFclLastmileShipments(): Promise<LastmileShipmentItem[]> {
-  const pageSize = 500;
-  const collected: any[] = [];
-  let page = 1;
-  let total = 0;
-  while (page <= 20) {
-    const url = `${apiBaseUrl()}/staff/shipments?pageSize=${pageSize}&page=${page}&all=1&scope=fcl&status=${encodeURIComponent(LASTMILE_STATUSES)}`;
-    const response = await fetch(url, { method: "GET", headers: { ...authHeaders() } });
-    const data = await parseApiResponse<{ items: any[]; total?: number }>(response);
-    const items = data.items ?? [];
-    collected.push(...items);
-    if (typeof data.total === "number") total = data.total;
-    if (items.length < pageSize || (total && page * pageSize >= total)) break;
-    page += 1;
-  }
-  return collected.map(toLastmileCandidate);
+  // 2026-12-01：同普通尾端（全系统审查 F2）—— 原来写死 20 页、静默截断；整柜这边原来就不筛零件分柜父单，照旧
+  return lastmileCandidatesFrom(`/staff/shipments?all=1&scope=fcl&status=${encodeURIComponent(LASTMILE_STATUSES)}`, { dropSplitParents: false });
 }
 
 /** 整柜的派送单列表（scope=fcl，跟普通尾端各看各的） */

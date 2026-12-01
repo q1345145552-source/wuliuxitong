@@ -42,7 +42,10 @@ check("1) /staff/shipments、/admin/orders 排序带 id 兜底，并且在可重
     ["apps/api/src/modules/admin/routes.ts", 'app.get("/admin/orders"'],
   ] as const) {
     const block = routeBlock(read(file), decl);
-    assert.match(block, /orderBy: \[\{ updatedAt: "desc" \}, \{ id: "desc" \}\]/, `${decl} 排序没有 id 兜底`);
+    // 2026-12-01 起多一种「order=id 按 id 翻页」（前端整份拉完时用，全系统审查 A3）；不传时照旧按修改时间 + id 兜底
+    assert.match(block, /: \[\{ updatedAt: "desc" \}, \{ id: "desc" \}\];/, `${decl} 排序没有 id 兜底`);
+    assert.match(block, /String\(req\.query\.order \?\? ""\)\.trim\(\) === "id"\s*\? \[\{ id: "asc" \}\]/, `${decl} 按 id 翻页那条不是只按 id（id 唯一，才不会并列跨页）`);
+    assert.match(block, /findMany\(\{\s*where,\s*orderBy,/, `${decl} 查的时候没用上面那个排序`);
     assert.doesNotMatch(block, /orderBy: \{ updatedAt: "desc" \}/, `${decl} 还有只按 updatedAt 排的`);
     assert.match(block, /isolationLevel: Prisma\.TransactionIsolationLevel\.RepeatableRead/, `${decl} count / findMany 没放进可重复读快照`);
   }

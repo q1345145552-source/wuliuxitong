@@ -67,6 +67,7 @@ import {
   fetchStaffWalletBalances,
   type StaffWalletBalanceItem,
   fetchLastmileShipments,
+  ListTruncatedError,
   fetchShippingConfig,
 } from "../../services/business-api";
 import {
@@ -418,6 +419,13 @@ export default function StaffHomePage() {
       if (silent) setLmShipmentsError("");
     }
     catch (e) {
+      // 超过一次能拿的上限（2026-12-01 全系统审查 F2）：拿到的那部分照样能选，同时在列表下面明说后面的选不到（静默刷新也要说，这不是一时的网络问题）
+      if (e instanceof ListTruncatedError) {
+        if (!lmShipmentsGate.accept(ticket, null)) return;
+        setLmShipments(e.items as LastmileShipmentOption[]);
+        setLmShipmentsError(e.message);
+        return;
+      }
       console.error(e);
       if (silent || lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
       const reason = e instanceof Error ? e.message : "未知错误";
@@ -802,7 +810,16 @@ export default function StaffHomePage() {
     return () => { cancelled = true; };
   }, []);
 
-  useEffect(() => { loadLmOrders(); loadLmShipments(); }, []);
+  /* 尾端派送要的派送单 + 可派送运单，切到「尾端派送」这一栏才拉（切回来也重拉，同超管页 admin/page.tsx 那一栏）。
+     2026-12-01（老板「手机端不好用」「电脑端也是…很卡顿」）：原来员工端一打开不管在哪一栏都先把这两样拉下来 ——
+     可派送运单线上 6300 多条、13 页，加上运单列表 8 页，手机一打开要下 1 万条、3.4MB；不在这一栏时推送也不刷它，拉了也是旧的。 */
+  useEffect(() => {
+    if (activeSection !== "staff-lastmile") return;
+    void loadLmOrders();
+    void loadLmShipments();
+    // 只看「切进来」这一下；两个加载函数每次渲染都是新的，放进依赖会每次渲染都重拉
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection]);
 
   /* 实时更新（2026-10-05 老板：「不能有延迟」）：别人（客户建单、同事收货改状态、装柜派送）一改，服务器马上推过来，
      正看着的那一栏悄悄重拉。原来运单 / 预报单列表只在打开页面时拉一次（6-28 为了让系统快去掉了 30 秒刷新），

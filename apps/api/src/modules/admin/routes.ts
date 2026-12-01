@@ -516,11 +516,15 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
           并列那批正好跨页就有的出现两次、有的一次都不出现（实测 2688 张父单翻 500 一页丢 95 张，条数照样对得上）。
        ② count 和 findMany 放进同一个「可重复读」只读事务（同到货通知列表、/staff/shipments）：Prisma 先查运单、再另一句查订单，
           中间超管删了一张单，就是「运单有、订单没有」→ Field order is required … got null，整个列表 500 */
+    // order=id：前端「整份拉完」时按 id 翻页，拉的过程中有人改单也不会漏 / 重（同 /staff/shipments，2026-12-01 全系统审查 A3）；不传跟以前一样
+    const orderBy: Prisma.ShipmentOrderByWithRelationInput[] = String(req.query.order ?? "").trim() === "id"
+      ? [{ id: "asc" }]
+      : [{ updatedAt: "desc" }, { id: "desc" }];
     const [total, rows] = await prisma.$transaction(async (tx) => [
       await tx.shipment.count({ where }),
       await tx.shipment.findMany({
         where,
-        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        orderBy,
         skip: (page - 1) * pageSize,
         take: pageSize,
         include: {

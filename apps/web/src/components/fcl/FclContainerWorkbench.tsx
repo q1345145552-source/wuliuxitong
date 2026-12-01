@@ -20,6 +20,7 @@ import {
   fetchFclContainerDetail,
   fetchFclOverview,
   fetchFclLastmileShipments,
+  ListTruncatedError,
   fetchFclLastmileOrders,
   deleteFclContainer,
   updateFclContainer,
@@ -267,7 +268,16 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       if (!lmShipmentsGate.accept(ticket, null)) return;
       setLmShipments(list);
     }
-    catch (e) { if (!silent && !lmShipmentsGate.superseded(ticket)) setLmError(e instanceof Error ? e.message : "加载可派送整柜失败"); }
+    catch (e) {
+      // 超过一次能拿的上限（2026-12-01 全系统审查 F2，同普通尾端）：拿到的那部分照样能选，同时明说后面的选不到
+      if (e instanceof ListTruncatedError) {
+        if (!lmShipmentsGate.accept(ticket, null)) return;
+        setLmShipments(e.items as LastmileShipmentOption[]);
+        setLmError(e.message);
+        return;
+      }
+      if (!silent && !lmShipmentsGate.superseded(ticket)) setLmError(e instanceof Error ? e.message : "加载可派送整柜失败");
+    }
     finally { if (!silent) setLmLoading(false); }
   }, [lmShipmentsGate]);
   useEffect(() => {
