@@ -731,13 +731,14 @@ async function main() {
 
   await check("S8g 真跑：一轮里第 2 页失败 → 还在拉的第 3～5 页一起断掉、第 6～7 页不再发（原来别的页照拉、还接着领后面的页，跟重试叠在一起 —— 复查 dsh 第 5 轮）", async () => {
     const net = slowNet(makeRows(3500)); // 7 页：第 1 页先拉，第 2～5 页同时拉，第 6、7 页排着
-    let outcome: unknown = "还没回来";
+    let outcome: unknown = null; // 不用字符串当初值：原来初值本身就是字符串，下面只核「是不是字符串」等于没核（复查 dsh 第 6 轮）
     void net.api.fetchStaffShipments().then((l: Row[]) => { outcome = l.length; }, (e: Error) => { outcome = e.message; });
     await net.flush(); net.pages.get(1)!.respond(); await net.flush(); await net.flush();
     assert.deepEqual([...net.pages.keys()].sort(), [1, 2, 3, 4, 5]);
     const push3 = net.pages.get(3)!.stream(); await net.ck.advance(0); push3(net.bodyOf(3).slice(0, 20)); await net.ck.advance(0);
     net.pages.get(2)!.respond(500); await net.ck.advance(0); await net.ck.advance(0);
-    assert.equal(typeof outcome, "string", "第 2 页失败了整份没报错");
+    // 报的必须是第 2 页那个原因：不能把它吞掉（最后变成别的报错），也不能一律说成「请求超时」（复查 dsh 第 6 轮：原来只核「是个字符串」，这两种改坏都还是绿）
+    assert.equal(outcome, "服务器出错了", `第 2 页失败了整份要报第 2 页的原因，实际：${String(outcome)}`);
     for (const p of [3, 4, 5]) assert.equal(net.pages.get(p)!.aborted, true, `第 ${p} 页还在拉（一轮里一页失败了，其它页要一起断）`);
     assert.ok(!net.pages.has(6) && !net.pages.has(7), "一页失败以后还在领后面的页");
   });
