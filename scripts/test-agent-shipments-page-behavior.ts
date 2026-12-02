@@ -457,6 +457,8 @@ async function check(name: string, run: () => Promise<void>): Promise<void> {
     assert.equal(written.length, 1);
     assert.equal(written[0].rows[0]["所属仓库"], "义乌仓");
     assert.deepEqual(Object.keys(written[0].rows[0]).slice(14, 16), ["所属仓库", "到仓日期"], "「所属仓库」在到仓日期前面");
+    // 创建 / 更新时间写北京时间（2026-12-02 老板「要」：原来原样写接口时间串 2026-11-20T00:00:00.000Z，比北京时间慢 8 小时）
+    assert.deepEqual([written[0].rows[0]["创建时间"], written[0].rows[0]["更新时间"]], ["2026-11-20 08:00", "2026-11-20 08:00"], "代理导出的时间不是北京时间");
     assert.ok(textOf(tree).includes("已导出 1 条"));
     unmount();
   });

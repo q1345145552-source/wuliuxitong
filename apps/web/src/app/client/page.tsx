@@ -9,7 +9,7 @@ import Toast from "../../modules/layout/Toast";
 // 2026-08-31 收尾清理：formatCny 引入了但全文件没用过（历史遗留死 import），删掉
 import { sendAiMessage } from "../../services/ai-client";
 import { useCurrentSessionBrand } from "../../modules/branding/useWorkbenchBrand";
-import { productDim, volumeM3FromDimensionsCm, formatVolumeM3String, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
+import { productDim, volumeM3FromDimensionsCm, formatVolumeM3String, formatBeijingTimeShort, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
 import ShipmentDetailBody from "../../modules/shipment/ShipmentDetailBody";
 import { domesticNosLabel, productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import { prealertApprovalZh, prealertStatusTag } from "../../modules/orders/prealert-status";
@@ -289,7 +289,8 @@ export default function ClientHomePage() {
       到仓日期: o.shipDate ?? "-",
       物流状态: shipmentStatusZh(o.currentStatus, CLIENT_STATUS_ZH_OVERRIDES),
       状态组: o.statusGroup ? (CLIENT_STATUS_GROUP_ZH[o.statusGroup as keyof typeof CLIENT_STATUS_GROUP_ZH] ?? o.statusGroup) : "-",
-      创建时间: o.createdAt ?? "-", 更新时间: o.updatedAt ?? "-",
+      // 北京时间「2026-12-02 12:10」（2026-12-02 老板「要」：原来原样写接口时间串，比北京时间慢 8 小时；四个端一起改）
+      创建时间: formatBeijingTimeShort(o.createdAt, "-"), 更新时间: formatBeijingTimeShort(o.updatedAt, "-"),
     }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();

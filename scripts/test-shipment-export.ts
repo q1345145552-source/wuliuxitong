@@ -16,6 +16,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { formatBeijingTimeShort } from "../apps/web/src/modules/staff/utils";
 import { createRequire } from "node:module";
 import path from "node:path";
 import vm from "node:vm";
@@ -338,8 +339,28 @@ check("11) 代理按订单上的仓筛、回包说明按哪个仓筛的；页面
   assert.match(exp, /if \(isStaleWarehouseBackend\(exportCond\.warehouseId \|\| undefined, result\)\) \{\s*(?:\/\/[^\n]*\n\s*)*setExportFeedback\([^)]*刷新[^)]*\);\s*return;\s*\}/, "导出要先判老后台、不生成文件");
 });
 
+// 四个端运单导出的「创建时间 / 更新时间」写北京时间（2026-12-02 老板「要」：原来原样写接口时间串，比北京时间慢 8 小时）。
+// 代理端在 test-agent-shipments-page-behavior.ts A7 真跑导出核值
+check("四个端运单导出的创建 / 更新时间写北京时间", () => {
+  assert.equal(formatBeijingTimeShort("2026-12-02T04:10:00.000Z", "-"), "2026-12-02 12:10", "没换成北京时间");
+  assert.equal(formatBeijingTimeShort("2026-12-01T16:05:00.000Z", "-"), "2026-12-02 00:05", "过了北京半夜没算到第二天");
+  assert.equal(formatBeijingTimeShort(undefined, "-"), "-", "空的要写「-」");
+  const sites: Array<[string, string, string[]]> = [
+    ["超管", "apps/web/src/app/admin/page.tsx", ['创建时间: formatBeijingTimeShort(o.createdAt, "-")', '更新时间: formatBeijingTimeShort(o.updatedAt, "-")']],
+    ["员工", "apps/web/src/app/staff/page.tsx", ['更新时间: formatBeijingTimeShort(item.updatedAt, "-")']],
+    ["客户", "apps/web/src/app/client/page.tsx", ['创建时间: formatBeijingTimeShort(o.createdAt, "-")', '更新时间: formatBeijingTimeShort(o.updatedAt, "-")']],
+    ["代理", "apps/web/src/components/agent/AgentShipments.tsx", ['创建时间: formatBeijingTimeShort(o.createdAt, "-")', '更新时间: formatBeijingTimeShort(o.updatedAt, "-")']],
+  ];
+  for (const [who, file, wants] of sites) {
+    const src = read(file);
+    for (const want of wants) assert.ok(src.includes(want), `${who}端导出的时间不是北京时间：少了 ${want}`);
+    // 原样写时间串的写法一处都不许留（「创建时间 / 更新时间」后面直接跟 xx.createdAt / xx.updatedAt）
+    assert.doesNotMatch(src, /(?:创建时间|更新时间): *[A-Za-z_]+\.(?:createdAt|updatedAt)\b/, `${who}端导出还有原样写接口时间串的列`);
+  }
+});
+
 if (failures > 0) {
   console.log(`❌ 失败 ${failures} 项`);
   process.exit(1);
 }
-console.log("✅ 运单导出：11 项全部通过");
+console.log("✅ 运单导出：12 项全部通过");

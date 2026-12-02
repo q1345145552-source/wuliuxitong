@@ -109,6 +109,7 @@ import {
   formatMetric,
   volumeM3FromDimensionsCm,
   formatDateTime,
+  formatBeijingTimeShort,
   formatVolumeM3String,
   shipmentShipDateToLocalInput,
   getValidShipmentStatusTargets,
@@ -1498,7 +1499,9 @@ export default function StaffHomePage() {
       柜号: item.batchNo ?? "-", 国内单号: domesticNosLabel(item.products, item.domesticTrackingNo) || "-",
       产品数量: item.productQuantity ?? "-", 到仓日期: formatDateTime(item.arrivedAt, "-"),
       // 「可编辑」= 能不能开「编辑运单」（2026-10-19 员工也能改；canEdit 管的是只给超管的旧「保存订单信息」，别拿它）
-      可编辑: item.orderId && item.currentStatus !== "pendingInbound" ? "是" : "否", 更新时间: item.updatedAt ?? "-",
+      可编辑: item.orderId && item.currentStatus !== "pendingInbound" ? "是" : "否",
+      // 北京时间「2026-12-02 12:10」（2026-12-02 老板「要」：原来原样写接口时间串，比北京时间慢 8 小时；四个端一起改）
+      更新时间: formatBeijingTimeShort(item.updatedAt, "-"),
     }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();

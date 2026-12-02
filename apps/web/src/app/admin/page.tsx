@@ -42,7 +42,7 @@ import {
 } from "../../modules/shipment/ShipmentTableGrid";
 import { apiBaseUrl, authHeaders, parseApiResponse, fetchWithSession as fetch } from "../../services/core-api";
 import { DEFAULT_SHIPPING_PRICES, INSPECTION_SURCHARGE, SENSITIVE_SURCHARGE } from "../../../../../packages/shared-types/constants";
-import { formatBeijingTime, formatMetric, shipmentStatusWithPartialZh, shipmentStatusZh, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
+import { formatBeijingTime, formatBeijingTimeShort, formatMetric, shipmentStatusWithPartialZh, shipmentStatusZh, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
 import { normalizeWarehouseId, strictPackageUnit, strictTransport, WAREHOUSE_NAME_HINT } from "../../modules/staff/batchOrderImport";
 import { SHIPMENT_STATUS_FILTER_OPTIONS } from "../../modules/shipment/shipment-status";
 import ShippingConfig from "../../components/admin/ShippingConfig";
@@ -1500,7 +1500,8 @@ export default function AdminHomePage() {
       /* 2026-09-03：这一列原来导的是英文（而且是数据库里从没更新过的死字段，
          全库都是 unfinished）。现在后端实时算，这里转成中文再导。 */
       状态组: o.statusGroup ? (CLIENT_STATUS_GROUP_ZH[o.statusGroup] ?? o.statusGroup) : "-",
-      创建时间: o.createdAt ?? "-", 更新时间: o.updatedAt ?? "-",
+      // 北京时间「2026-12-02 12:10」（2026-12-02 老板「要」：原来原样写接口时间串，比北京时间慢 8 小时；四个端一起改）
+      创建时间: formatBeijingTimeShort(o.createdAt, "-"), 更新时间: formatBeijingTimeShort(o.updatedAt, "-"),
     }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();

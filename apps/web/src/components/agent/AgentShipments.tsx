@@ -17,7 +17,7 @@ import ShipmentPhoneList, { type PhoneShipmentRow } from "../../modules/shipment
 import ShipmentExportPanel from "../../modules/shipment/ShipmentExportPanel";
 import { openShipmentTrack } from "../../modules/shipment/ShipmentTrackModal";
 import { knownPackageCount } from "../../modules/shipment/ShipmentTableGrid";
-import { shipmentStatusWithPartialZh, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
+import { formatBeijingTimeShort, shipmentStatusWithPartialZh, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
 import { CLIENT_STATUS_GROUP_ZH, type ClientStatusGroup } from "../../../../../packages/shared-types/shipment-status";
 import { cargoTypeLabel } from "../../../../../packages/shared-types/cargo-type";
 import { domesticNosLabel } from "../../../../../packages/shared-types/product-names";
@@ -113,8 +113,9 @@ function toExcelRow(o: AgentShipmentItem) {
     所属仓库: o.warehouseId ? warehouseLabelFromId(o.warehouseId) : "-",
     到仓日期: o.shipDate ?? "-",
     状态组: CLIENT_STATUS_GROUP_ZH[o.statusGroup as ClientStatusGroup] ?? o.statusGroup ?? "-",
-    创建时间: o.createdAt ?? "-",
-    更新时间: o.updatedAt ?? "-",
+    // 北京时间「2026-12-02 12:10」（2026-12-02 老板「要」：原来原样写接口时间串，比北京时间慢 8 小时；四个端一起改）
+    创建时间: formatBeijingTimeShort(o.createdAt, "-"),
+    更新时间: formatBeijingTimeShort(o.updatedAt, "-"),
   };
 }
 
