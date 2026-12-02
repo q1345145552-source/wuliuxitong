@@ -36,3 +36,23 @@ for (const dir of await readdir(res)) {
   await writeFile(target,png);
 }
 console.log("Double H icons and splash generated");
+
+// iOS single-size App Store icon. Flatten removes alpha without changing Android outputs.
+const iosAssets = "ios/App/App/Assets.xcassets";
+const iosIcon = `${iosAssets}/AppIcon.appiconset`;
+await mkdir(iosIcon, {recursive:true});
+const iosMark = await sharp(full).resize(Math.round(1024 * markScale)).toBuffer();
+await sharp({create:{width:1024,height:1024,channels:3,background:bg}})
+  .composite([{input:iosMark,gravity:"centre"}]).flatten({background:bg})
+  .removeAlpha().png().toFile(`${iosIcon}/AppIcon-1024.png`);
+await writeFile(`${iosIcon}/Contents.json`, JSON.stringify({
+  images:[{filename:"AppIcon-1024.png",idiom:"universal",platform:"ios",size:"1024x1024"}],
+  info:{author:"xcode",version:1}
+},null,2)+"\n");
+const iosSplash = `${iosAssets}/Splash.imageset`;
+await mkdir(iosSplash, {recursive:true});
+await sharp(foreground).trim().resize(512,512,{fit:"contain",background:"#00000000"})
+  .png().toFile(`${iosSplash}/splash.png`);
+await writeFile(`${iosSplash}/Contents.json`, JSON.stringify({
+  images:[{filename:"splash.png",idiom:"universal"}],info:{author:"xcode",version:1}
+},null,2)+"\n");

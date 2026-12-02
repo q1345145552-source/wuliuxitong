@@ -54,3 +54,30 @@ DH_APP_URL=https://xianlianth.com/m npm run apk:release
 ## 本地检查
 
 `npm run sync` 后运行 `node verify-offline.mjs`，检查 ES5、无中文、66/110/111/131 版本分支和重试目标。在设置好的 Java/SDK 环境中，`. ./android-env.sh` 后运行 `node verify-release.mjs`，分别验证错误网址、明文、网页调试配置的正式包拦截；脚本使用不存在的签名配置路径并恢复原配置，不会生成正式包。
+
+## 苹果版
+
+需要 Xcode、iOS SDK 和已安装的 iPhone Simulator 系统包。只新增 `@capacitor/ios@8.5.2`，工程由 `npx cap add ios --packagemanager SPM` 生成；不需要 CocoaPods。App、Filesystem、Share 由 `cap sync ios` 自动接入 SPM。
+
+在 `mobile-doubleh` 中操作：
+
+```sh
+npm run ios:sync
+DH_APP_URL=http://127.0.0.1:3028/m npm run ios:sim
+xcrun simctl list devices available
+# 用上一步列出的 iPhone UDID 替换下面的 IPHONE_UDID
+xcrun simctl boot IPHONE_UDID
+xcrun simctl install IPHONE_UDID ios/build/Build/Products/Debug-iphonesimulator/App.app
+xcrun simctl launch IPHONE_UDID com.doubleh.logistics.dev
+xcrun simctl io IPHONE_UDID screenshot /private/tmp/doubleh-ios.png
+# 验收完成后，仅关闭自己启动的设备，不删除设备
+xcrun simctl shutdown IPHONE_UDID
+```
+
+`ios:sim` 先同步，再用 Debug、模拟器 SDK、`CODE_SIGNING_ALLOWED=NO` 构建。DerivedData、SPM 下载、缓存都放在忽略的 `ios/build` 中；构建脚本为受限环境关闭 SPM 的嵌套 manifest 沙盒，依赖仍固定版本，不改变 App 运行权限。原有 `npm run sync` 仍只同步安卓。
+
+Debug：`com.doubleh.logistics.dev` / `Double H 测试`，可用 `DH_APP_URL` 设置测试站，仅用 `NSAllowsLocalNetworking` 允许本机 HTTP，允许 Safari 网页检查。Release：`com.doubleh.logistics` / `Double H`，仅接受 `https://xianlianth.com/m`，无 ATS 例外，原生代码关闭网页检查。同步不会悄悄改回错误的测试网址：Release 的最后一个构建阶段会检查**产物内**的 `capacitor.config.json` 和处理后的 `Info.plist`，网址错误、明文、ATS 例外、网页调试任一项均失败。调试过后先 `unset DH_APP_URL`，再 `npm run ios:sync`。
+
+本轮不签名、不设置 Team。开发者账号开通并在 Xcode 登录公司 Apple ID 后，由负责人打开 `ios/App/App.xcodeproj`，设置公司的开发团队，选择真机目标与 Release，再通过 Product → Archive、Organizer → Distribute App 上传 App Store Connect。版本 1.0 / 构建号 1；将来发新版在 Xcode 的版本设置中递增。支持 iPhone、竖屏、iOS 16.4 起。
+
+`npm run icons` 同时生成两端图标及启动素材；iOS 使用 1024×1024 无透明通道图标。相机与相册用途说明位于 `th.lproj/InfoPlist.strings` 和 `en.lproj/InfoPlist.strings`，默认语言泰语。应用隐私清单不追踪、无追踪域名；Filesystem 读取应用容器内文件的创建/修改时间，声明 FileTimestamp / C617.1。Capacitor、Cordova 自带的隐私清单由 SPM 打包，不在应用清单重复添加。网页服务本身的数据收集情况仍需由负责人在上架表单中按实际业务填写。
