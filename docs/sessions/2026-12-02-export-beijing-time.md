@@ -17,6 +17,7 @@
 - `scripts/test-shipment-export.ts` 第 12 项：换算（含跨北京半夜、空值）+ 四处源码都用北京时间 + 原样写法一处不许留。
 - `scripts/test-agent-shipments-page-behavior.ts` A7：真跑代理导出，核「创建时间 / 更新时间」是 `2026-11-20 08:00`。
 - 改坏 5 种（四处改回原样 + 代理换成不换时区的 `formatDateTime`）全红。
+- 本机照 CI 的 build 组：93/93 全过（第 3 步网页类型检查、第 93 步真构建都过；`.audit/2026-12-02/order-surcharges/ci/run-build-export-only.log`）。test-db 组没跑：只改网页导出和不连库的测试。
 
 ## 上线
 
