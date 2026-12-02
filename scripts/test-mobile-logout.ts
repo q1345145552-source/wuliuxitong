@@ -7,8 +7,14 @@ async function main() {
   const originalWindow = globalThis.window;
   const originalFetch = globalThis.fetch;
   const values = new Map<string, string>();
+  const temporaryValues = new Map<string, string>();
   const events = new EventTarget();
   globalThis.window = {
+    sessionStorage: {
+      getItem: (key: string) => temporaryValues.get(key) ?? null,
+      setItem: (key: string, value: string) => temporaryValues.set(key, value),
+      removeItem: (key: string) => temporaryValues.delete(key),
+    },
     localStorage: {
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => values.set(key, value),
@@ -42,25 +48,30 @@ async function main() {
       assert.equal(init?.redirect, "error");
       return new Promise<Response>(resolve => { complete = resolve; });
     };
+    temporaryValues.set("double-h.login-account", "test");
     const first = logoutCustomer();
+    assert.equal(temporaryValues.has("double-h.login-account"), false, "Logout immediately clears the privacy round-trip account draft");
     assert.equal(logoutCustomer(), first);
     assert.equal(calls, 1);
     assert.ok(readCustomerSession(), "Server notification starts before clearing local identity");
     complete(Response.json({ code: "OK", data: { loggedOut: true } }));
     await first;
     assert.equal(readCustomerSession(), null);
+    assert.equal(temporaryValues.has("double-h.login-account"), false);
     assert.equal(values.size, 1);
     assert.equal(values.get("double-h-language"), "en");
     assert.equal(changes, 2);
     console.log("✓ Real logout request, duplicate confirmation single flight, legacy identity and private caches cleared; language retained");
     for (const failure of ["offline", "timeout", "server"] as const) {
       saveCustomerSession(session);
+      temporaryValues.set("double-h.login-account", "test");
       globalThis.fetch = async () => {
         if (failure === "server") return new Response(null, { status: 503 });
         throw new DOMException("Unavailable", failure === "timeout" ? "TimeoutError" : "NetworkError");
       };
       await logoutCustomer();
       assert.equal(readCustomerSession(), null);
+      assert.equal(temporaryValues.has("double-h.login-account"), false, failure);
     }
     console.log("✓ Offline, timeout and server failure all finish local sign-out");
     saveCustomerSession(session);
@@ -71,7 +82,9 @@ async function main() {
     await pending;
     assert.equal(readCustomerSession()?.userId, "second");
     setAuthSession({ ...session, role: "staff" });
+    temporaryValues.set("double-h.login-account", "test");
     await logoutCustomer(); // No client token: no request and no staff identity cleared.
+    assert.equal(temporaryValues.has("double-h.login-account"), false, "Draft cleanup also works without a client session");
     assert.equal(getOptionalSession()?.role, "staff");
     clearCustomerSession();
     console.log("✓ Delayed logout cannot clear a newly selected account; customer session boundary remains isolated");

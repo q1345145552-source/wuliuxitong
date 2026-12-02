@@ -7,7 +7,8 @@
     "sync": "node scripts-prepare.mjs && cap sync android",
     "apk:debug": "npm run sync && . ./android-env.sh && cd android && ./gradlew assembleDebug",
     "apk:release": "npm run sync && . ./android-env.sh && cd android && ./gradlew assembleRelease",
-    "icons": "node scripts-icons.mjs"
+    "icons": "node scripts-icons.mjs",
+    "aab:release": "npm run sync && . ./android-env.sh && cd android && ./gradlew bundleRelease"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.2",

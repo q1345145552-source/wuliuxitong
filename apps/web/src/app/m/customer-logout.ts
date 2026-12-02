@@ -4,6 +4,7 @@ let pending: Promise<void> | null = null;
 
 // Single flight also covers rapid taps before React has disabled the button.
 export function logoutCustomer(): Promise<void> {
+  try { window.sessionStorage.removeItem("double-h.login-account"); } catch { /* Optional storage. */ }
   if (pending) return pending;
   const session = readCustomerSession();
   if (!session) return Promise.resolve();

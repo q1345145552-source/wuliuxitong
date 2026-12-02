@@ -15,7 +15,13 @@ export default function MobileLoginPage() {
 function MobileLogin() {
   const { t } = useLanguage();
   const router = useRouter();
-  const [account, setAccount] = useState("");
+  const [account, setAccount] = useState(() => {
+    try {
+      const savedAccount = window.sessionStorage.getItem("double-h.login-account") ?? "";
+      window.sessionStorage.removeItem("double-h.login-account");
+      return savedAccount;
+    } catch { return ""; }
+  });
   const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -69,6 +75,7 @@ function MobileLogin() {
         return;
       }
       saveCustomerSession({ userId: user.id, companyId: user.companyId, role: "client", token: data.token });
+      try { window.sessionStorage.removeItem("double-h.login-account"); } catch { /* Optional storage. */ }
       setPassword("");
       router.replace(safeMobileNext(new URLSearchParams(window.location.search).get("next")));
     } catch (cause) {
@@ -96,5 +103,11 @@ function MobileLogin() {
       {error && <p id="mobile-login-error" className={styles.error} role="alert">{t(error)}</p>}
       <button className={styles.submit} type="submit" disabled={busy}>{t(busy ? "loginPending" : "loginSignIn")}</button>
     </form>
+    <p className={styles.privacy}><a href="/m/privacy" onClick={event => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      try { window.sessionStorage.setItem("double-h.login-account", account); } catch { /* Optional storage. */ }
+      router.push("/m/privacy");
+    }}>{t("privacyTitle")}</a></p>
   </main>;
 }

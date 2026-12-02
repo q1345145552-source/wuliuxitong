@@ -116,6 +116,29 @@ async function testAccessLifecycle() {
       close: () => { slots.forEach(slot => slot?.cleanup?.()); globalThis.window = oldWindow; globalThis.fetch = oldFetch; },
     };
   }
+  for (const identity of ["guest", "client", "expired"] as const) {
+    const privacy = await scenario("/m/privacy", identity);
+    try {
+      await privacy.settle();
+      assert.equal(privacy.state, "allowed");
+      assert.equal(privacy.calls, 0, "Public direct entry never confirms login");
+      assert.equal(privacy.redirects.length, 0);
+      privacy.visibility("hidden"); privacy.visibility("visible");
+      await privacy.settle();
+      assert.equal(privacy.calls, 0, "Public resume never sends protected requests");
+      assert.equal(privacy.state, "allowed");
+      privacy.navigate(identity === "guest" ? "/m/login" : "/m");
+      await privacy.settle();
+      if (identity === "client") {
+        assert.equal(privacy.calls, 1, "First protected entry after privacy confirms once");
+        privacy.complete(); await privacy.settle();
+        assert.equal(privacy.state, "allowed");
+        privacy.navigate("/m/privacy"); privacy.navigate("/m/account");
+        assert.equal(privacy.calls, 1, "Privacy round trip does not recheck an admitted session");
+      }
+    } finally { privacy.close(); }
+  }
+  console.log("✓ Public privacy entry/resume makes no requests; first protected entry confirms; admitted round trips stay mounted");
   let app = await scenario("/m");
   try {
     assert.equal(app.state, "checking", "Initial content stays hidden until server confirmation");

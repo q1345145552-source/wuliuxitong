@@ -25,6 +25,8 @@ DH_APP_URL=http://10.0.2.2:3028/m npm run apk:debug
 
 ## 正式包
 
+Google Play 上传用 AAB：`npm run aab:release`（先 sync，再 bundleRelease，沿用全部正式包检查）；自己发给手机安装用 APK：`npm run apk:release`。
+
 ```sh
 DH_APP_URL=https://xianlianth.com/m npm run apk:release
 ```

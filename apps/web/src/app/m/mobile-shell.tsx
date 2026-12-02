@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Home, MessageCircle, Bell, UserRound, ArrowLeft } from "lucide-react";
 import { useLanguage } from "./language-provider";
 import { mobileServices } from "./services";
 import { useCustomerAccess } from "./use-customer-access";
 import styles from "./page.module.css";
+import { readCustomerSession } from "./customer-session";
 import { useChatUnread } from "./use-chat-unread";
 
 const tabs = [
@@ -32,13 +33,21 @@ export function MobileShell({ children }: { children: ReactNode }) {
   const initialized = useRef(false);
   const pendingEntry = useRef<string | null>(null);
   const [ready, setReady] = useState(false);
-  const unread = useChatUnread(pathname, access.state === "allowed");
+  const isPrivacy = pathname === "/m/privacy";
+  const lastPath = useRef(pathname);
+  const privacyFrom = useRef<string | null>(null);
+  const unread = useChatUnread(pathname, access.state === "allowed" && !isPrivacy);
   const isTab = tabs.some((tab) => tab.href === pathname);
   const isLogin = pathname === "/m/login";
 
   // A direct entry gets a real /m route underneath it. Let Next create both
   // history entries so its route tree stays consistent on Back and Forward.
   useEffect(() => {
+    if (pathname !== lastPath.current) {
+      if (pathname === "/m/privacy") privacyFrom.current = lastPath.current;
+      lastPath.current = pathname;
+    }
+    if (pathname === "/m/privacy") { setReady(true); return; }
     if (pathname === "/m/login") {
       initialized.current = false;
       pendingEntry.current = null;
@@ -65,14 +74,19 @@ export function MobileShell({ children }: { children: ReactNode }) {
     setReady(true);
   }, [pathname, router, access.state]);
 
+  const goBack = useCallback(() => {
+    if (isPrivacy && !privacyFrom.current) router.replace(readCustomerSession() ? "/m" : "/m/login");
+    else router.back();
+  }, [isPrivacy, router]);
+
   useEffect(() => {
     const back = (event: Event) => {
       event.preventDefault();
-      if (ready) router.back();
+      if (ready) goBack();
     };
     window.addEventListener("double-h:back", back);
     return () => window.removeEventListener("double-h:back", back);
-  }, [ready, router]);
+  }, [ready, goBack]);
 
   function selectTab(href: string) {
     if (!ready || href === pathname) return;
@@ -83,14 +97,14 @@ export function MobileShell({ children }: { children: ReactNode }) {
 
   return <div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
     <div className={styles.top}>
-      {pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && <div className={styles.demo}>{t("demo")}</div>}
+      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && <div className={styles.demo}>{t("demo")}</div>}
       <header className={styles.header}>
         <h1><span className={styles.brandDot} aria-hidden="true" />Double H 物流</h1>
         <LanguageSwitch />
       </header>
       {!isTab && !isLogin && <div className={styles.subHeader}>
-        <button type="button" disabled={!ready} aria-label={t("back")} onClick={() => router.back()}><ArrowLeft aria-hidden="true" /></button>
-        <h2>{t(mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : "notFound"))}</h2>
+        <button type="button" disabled={!ready} aria-label={t("back")} onClick={goBack}><ArrowLeft aria-hidden="true" /></button>
+        <h2>{t(mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h2>
       </div>}
     </div>
     {access.state === "error" ? <main className={styles.sessionStatus}>
