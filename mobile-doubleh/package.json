@@ -2,19 +2,22 @@
   "name": "doubleh-mobile",
   "private": true,
   "version": "1.0.0",
-  "description": "Double H Android shell",
+  "description": "Double H Android and iOS shell",
   "scripts": {
     "sync": "node scripts-prepare.mjs && cap sync android",
     "apk:debug": "npm run sync && . ./android-env.sh && cd android && ./gradlew assembleDebug",
     "apk:release": "npm run sync && . ./android-env.sh && cd android && ./gradlew assembleRelease",
     "icons": "node scripts-icons.mjs",
-    "aab:release": "npm run sync && . ./android-env.sh && cd android && ./gradlew bundleRelease"
+    "aab:release": "npm run sync && . ./android-env.sh && cd android && ./gradlew bundleRelease",
+    "ios:sync": "node scripts-prepare.mjs && cap sync ios",
+    "ios:sim": "npm run ios:sync && sh scripts-ios-build.sh Debug"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.2",
     "@capacitor/app": "^8.1.2",
     "@capacitor/core": "^8.5.2",
     "@capacitor/filesystem": "^8.1.4",
+    "@capacitor/ios": "8.5.2",
     "@capacitor/share": "^8.0.3"
   },
   "devDependencies": {

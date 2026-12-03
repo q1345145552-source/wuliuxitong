@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "ใช้กล้องเพื่อส่งรูปภาพในข้อความถึงฝ่ายบริการลูกค้า";
+"NSPhotoLibraryUsageDescription" = "เลือกรูปภาพเพื่อส่งในข้อความถึงฝ่ายบริการลูกค้า";

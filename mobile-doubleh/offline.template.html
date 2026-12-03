@@ -34,7 +34,8 @@ a { display:inline-block; padding:12px 18px; margin:0 8px 12px 0; background:#ff
 <script>
 (function () {
   var match = /Chrome\/(\d+)/.exec(navigator.userAgent);
-  var old = match && parseInt(match[1], 10) < 111;
+  var apple = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  var old = !apple && match && parseInt(match[1], 10) < 111;
   document.getElementById("network").style.display = old ? "none" : "block";
   document.getElementById("outdated").style.display = old ? "block" : "none";
   document.getElementById("retry").onclick = function () {

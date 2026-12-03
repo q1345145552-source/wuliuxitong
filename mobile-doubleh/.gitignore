@@ -3,3 +3,11 @@ www/
 *.jks
 *.keystore
 keystore.properties
+
+# iOS build and personal Xcode state
+ios/build/
+**/DerivedData/
+**/xcuserdata/
+*.xcuserstate
+*.ipa
+*.dSYM/
