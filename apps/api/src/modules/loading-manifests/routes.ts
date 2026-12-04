@@ -11,6 +11,7 @@ import { fail, ok, requireRole } from "../core/http-utils";
 import { BusinessError } from "../core/business-error";
 import { requirePositiveInt } from "../core/int-guard";
 import { summarizeOrderProductDims } from "../orders/routes";
+import { alignedProductDims } from "../orders/aligned-product-dims";
 import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
 // 柜子状态流程只在 containers/status-flow.ts 定义一处，本文件不再自己抄
 import {
@@ -543,6 +544,8 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       const products = order?.products ?? [];
       // 长宽高记在「产品行」上，运单本身没有（2026-08-27）；产品行随柜子一起查回来了，这里直接拼
       const productDims = summarizeOrderProductDims(products);
+      // 长宽高按产品对齐（2026-12-04）：原来三列各自去重，个数对不上，看不出哪个尺寸是哪件货的；品名还是用上面这个
+      const sizes = alignedProductDims(products);
       const clientId = order?.clientId ?? "未关联客户";
       const defaultAddress = order?.client?.addresses?.[0];
       let customer = customerMap.get(clientId);
@@ -582,10 +585,10 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
         weightKg: loadedWeight ?? null,
         volumeM3: Number(item.loadedVolumeM3),
         // 长宽高（2026-08-27 加）：来自订单的产品行；
-        // 同一票有多个不同尺寸时是 "60/50" 这样的字符串，没填就是 null
-        lengthCm: productDims?.lengthCm ?? null,
-        widthCm: productDims?.widthCm ?? null,
-        heightCm: productDims?.heightCm ?? null,
+        // 同一票有多个不同尺寸时是 "60/50" 这样的字符串（2026-12-04 起按产品对齐，见 aligned-product-dims.ts），没填就是 null
+        lengthCm: sizes.lengthCm ?? null,
+        widthCm: sizes.widthCm ?? null,
+        heightCm: sizes.heightCm ?? null,
         remark: shipment.remark || "",
         status: shipment.currentStatus,
         containerNos: [container.containerNo],

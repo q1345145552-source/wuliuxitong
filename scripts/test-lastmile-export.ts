@@ -25,6 +25,7 @@ import {
   expandTemplateLines,
   type LastmileExportData,
 } from "../apps/web/src/modules/lastmile/exportDispatchWorkbooks";
+import { alignedProductDims } from "../apps/api/src/modules/orders/aligned-product-dims";
 
 const failures: string[] = [];
 function check(name: string, body: () => void): void {
@@ -432,7 +433,8 @@ async function main(): Promise<void> {
       widthCm: "40/35",
       heightCm: "30/25",
     });
-    for (const [ref, text] of [["G10", "60/50"], ["H10", "40/35"], ["I10", "30/25"]] as Array<[string, string]>) {
+    // 2026-12-04 起多尺寸一种产品占一行（长宽高三格第几行是同一种产品），所以 Excel 里读出来是「60⏎50」
+    for (const [ref, text] of [["G10", "60\n50"], ["H10", "40\n35"], ["I10", "30\n25"]] as Array<[string, string]>) {
       const cell = cellXml(sheet, ref);
       assert.ok(/t="s"/.test(cell), `${ref} 不是文本格，字符串塞进数字格会被写成 0：${cell}`);
       const idx = cell.match(/<v>(\d+)<\/v>/)?.[1];
@@ -470,45 +472,36 @@ async function main(): Promise<void> {
     assert.ok(cellXml(sheet, "E35").includes("<v>1.928</v>"), "方数合计被尺寸重算改掉了");
   });
 
-  await checkAsync("10) 超过 25 行：会克隆出第二张工作表，序号接着排、一票不丢", async () => {
+  await checkAsync("10) 超过 25 行：还是一张表，在第 34 行前面加行；合计挪到最后、算全部；每张纸都印表头", async () => {
     /**
-     * 复核独立变异实测：把「超过 25 行分页」那条路破坏掉，**9 项照样全绿** ——
-     * 之前所有用例都只有 1 票货，一次都没走到克隆那条路上。
-     * 整柜模板一页只有 25 个明细行（第 10~34 行），第 26 票起必须开新页。
+     * 2026-12-04 老板：「东一个西一个」—— 原来 26 票就复制出第二张表、两张各自合计，客户 / 司机拿到的是两张单。
+     * 现在一个柜只有一张：第 26 票接在第 35 行，合计从第 35 行挪到第 36 行、加的是全部 26 票。
+     * 每一行自己的 J:K（电话）、L:M（地址）横向合并，加出来的行也要有，不然那两格是拆开的。
      */
-    const { sheetOf, shared, sheetNames, sheetFiles } = await renderZip(
-      buildDataWithLines(26), TEMPLATE,
-    );
-
-    assert.equal(sheetFiles.length, 2, `26 票货应该分成 2 张工作表，实际 ${sheetFiles.length} 张`);
-    assert.equal(sheetNames.length, 2, `workbook.xml 里应该登记 2 张表，实际：${sheetNames.join(" | ")}`);
-    assert.ok(
-      sheetNames[1].endsWith("-2"),
-      `第二张表名没带页码后缀，Excel 里会看不出这是第 2 页：${sheetNames[1]}`,
-    );
-
-    const page1 = await sheetOf("sheet1");
-    const page2 = await sheetOf("sheet2");
-
-    /**
-     * ⚠️ 2026-08-29 起 A 列放的是**唛头**、不再是序号（老板要求，见第 14 项）。
-     * 所以「分页有没有接着排」改由 B 列运单号来保证 —— 它本来就在这测，
-     * 而且比序号更硬：序号是代码自己生成的，运单号是真数据。
-     */
-    assert.equal(cellValue(page1, shared, "A10"), "TESTCLIENT", "第一页第一行 A 列不是唛头");
-    assert.equal(cellValue(page1, shared, "A34"), "TESTCLIENT", "第一页最后一行 A 列不是唛头");
-    assert.equal(cellValue(page1, shared, "B10"), "SZ000000001", "第一页第一票运单号不对");
-    assert.equal(cellValue(page1, shared, "B34"), "SZ000000025", "第一页最后一票运单号不对");
-
-    // 第二页：必须**接着**排，不能从第 1 票重新开始
-    assert.equal(cellValue(page2, shared, "A10"), "TESTCLIENT", "第二页第一行 A 列不是唛头");
-    assert.equal(cellValue(page2, shared, "B10"), "SZ000000026", "第 26 票没落到第二页第一行");
-
-    // 第二页多余的行必须是空的，不能残留模板里的样板数据
-    assert.ok(
-      !/<(?:\w+:)?v>/.test(cellXmlAnyNs(page2, "A11")),
-      `第二页第 11 行还留着值，会被当成一票不存在的货：${cellXmlAnyNs(page2, "A11")}`,
-    );
+    const { sheetOf, shared, sheetNames, sheetFiles, zip } = await renderZip(buildDataWithLines(26), TEMPLATE);
+    assert.equal(sheetFiles.length, 1, `26 票货应该只有 1 张工作表，实际 ${sheetFiles.length} 张`);
+    assert.equal(sheetNames.length, 1, `workbook.xml 里应该只登记 1 张表，实际：${sheetNames.join(" | ")}`);
+    const sheet = await sheetOf("sheet1");
+    assert.equal(cellValue(sheet, shared, "A10"), "TESTCLIENT", "第一行 A 列不是唛头");
+    assert.equal(cellValue(sheet, shared, "B10"), "SZ000000001", "第一票运单号不对");
+    assert.equal(cellValue(sheet, shared, "B34"), "SZ000000025", "第 25 票运单号不对");
+    assert.equal(cellValue(sheet, shared, "B35"), "SZ000000026", "第 26 票没接在第 35 行");
+    assert.equal(cellValue(sheet, shared, "A35"), "TESTCLIENT", "加出来那行 A 列不是唛头");
+    // 合计挪到第 36 行，公式范围盖住第 10~35 行：0.1+…+2.6 = 35.1 方，10+…+260 = 3510 kg
+    assert.ok(cellXmlAnyNs(sheet, "E36").includes("SUM(E10:E35)"), `方数合计公式没跟着改：${cellXmlAnyNs(sheet, "E36")}`);
+    assert.ok(cellXmlAnyNs(sheet, "F36").includes("SUM(F10:F35)"), "重量合计公式没跟着改");
+    assert.equal(Number(cellValue(sheet, shared, "E36")), 35.1, "方数合计没算全部 26 票");
+    assert.equal(Number(cellValue(sheet, shared, "F36")), 3510, "重量合计没算全部 26 票");
+    for (const ref of ["G36", "H36", "I36"]) assert.ok(!/<(?:\w+:)?[fv]>/.test(cellXmlAnyNs(sheet, ref)), `${ref}（长宽高合计）又冒出来了`);
+    assert.ok(!/<(?:\w+:)?f>/.test(cellXmlAnyNs(sheet, "E35")), "第 35 行变成了明细行，不该还留着合计公式");
+    const refs = mergeRefs(sheet);
+    for (const ref of ["J34:K34", "L34:M34", "J35:K35", "L35:M35"]) assert.ok(refs.includes(ref), `加行后 ${ref} 没合并`);
+    assertNoOverlap(refs);
+    assert.equal(rowHeight(sheet, 35), 60, "加出来的行行高不对");
+    assert.match(sheet, /<dimension ref="A1:T36"\/>/, "dimension 没跟着加行");
+    // 打印标题：货多一张纸印不下时，每张纸顶上都重复第 1~9 行表头
+    const workbook = await zip.file("xl/workbook.xml")!.async("string");
+    assert.match(workbook, /<definedName name="_xlnm\.Print_Titles" localSheetId="0">[^<]*!\$1:\$9<\/definedName>/, "整柜清单没设打印标题");
   });
 
   await checkAsync("14) A 列放唛头（表头也要改）、备注格只放真备注", async () => {
@@ -769,78 +762,66 @@ async function main(): Promise<void> {
     for (const ref of ["J11", "L11", "N11"]) assert.equal(cellValue(sheet, shared, ref), "", `${ref} 被合并了却还藏着值`);
   });
 
-  await checkAsync("26) 一票的几行不拆到两页：这页放不下就整票挪到下一页，总票数/件数不变", async () => {
-    /** 24 票各一行 + 第 25 票两行：硬切的话第 25 票会被切成第 1 页一行、第 2 页一行 */
+  await checkAsync("26) 一票几行的落在加出来的行里：还是一张表，这票整块合并，总票数/件数、合计都算全部", async () => {
+    /** 24 票各一行 + 第 25 票两行 = 26 行：原来整票挪到第 2 张表，现在接在第 34、35 行 */
     const data = buildDataWithLines(24) as any;
     const split = buildSplitWholeData().customers[0].shipments[0];
     data.customers[0].shipments.push(split);
     const { sheetOf, shared, sheetFiles } = await renderZip(data, TEMPLATE);
-    assert.equal(sheetFiles.length, 2, `应该 2 页，实际 ${sheetFiles.length} 页`);
-    const page1 = await sheetOf("sheet1");
-    const page2 = await sheetOf("sheet2");
-    assert.equal(cellValue(page1, shared, "B33"), "SZ000000024", "第 1 页最后一票不对");
-    assert.equal(cellValue(page1, shared, "B34"), "", "第 1 页第 34 行应该空着（整票挪到下一页了）");
-    assert.equal(cellValue(page1, shared, "C34"), "", "第 1 页第 34 行还有品名 —— 一票被切到两页了");
-    assert.equal(cellValue(page2, shared, "B10"), "YW0001585-1");
-    assert.equal(cellValue(page2, shared, "C10"), "镀膜剂");
-    assert.equal(cellValue(page2, shared, "C11"), "喷头");
-    assert.ok(mergeRefs(page2).includes("B10:B11"), "挪到第 2 页后没合并");
-    for (const page of [page1, page2]) {
-      assert.equal(cellValue(page, shared, "L3"), "25", "总票数不对");
-      assert.equal(cellValue(page, shared, "L5"), String((24 * 25) / 2 + 54), "总件数不对");
-    }
-    // 每页小计：第 1 页 24 票 0.1+…+2.4 方，第 2 页就是这票 2.334
-    assert.equal(Number(cellValue(page1, shared, "E35")), 30, "第 1 页方数小计不对");
-    assert.equal(Number(cellValue(page2, shared, "E35")), 2.334, "第 2 页方数小计不对");
+    assert.equal(sheetFiles.length, 1, `应该只有 1 张表，实际 ${sheetFiles.length} 张`);
+    const sheet = await sheetOf("sheet1");
+    assert.equal(cellValue(sheet, shared, "B33"), "SZ000000024");
+    assert.equal(cellValue(sheet, shared, "B34"), "YW0001585-1", "两行那票没接在第 34 行");
+    assert.equal(cellValue(sheet, shared, "C34"), "镀膜剂");
+    assert.equal(cellValue(sheet, shared, "C35"), "喷头", "两行那票的第二行不在加出来的第 35 行");
+    assert.ok(mergeRefs(sheet).includes("B34:B35"), "这票两行没合并");
+    assertNoOverlap(mergeRefs(sheet));
+    assert.equal(cellValue(sheet, shared, "L3"), "25", "总票数不对");
+    assert.equal(cellValue(sheet, shared, "L5"), String((24 * 25) / 2 + 54), "总件数不对");
+    // 合计：24 票 0.1+…+2.4 = 30 方，加这票 2.334
+    assert.equal(Number(cellValue(sheet, shared, "E36")), 32.334, "方数合计没算全部");
   });
 
   const bigProducts = Array.from({ length: 27 }, (_, i) => ({
     itemName: `配件${i + 1}`, packageCount: 1, lengthCm: 10, widthCm: 10, heightCm: 10 + i, weightKg: 1,
   }));
 
-  await checkAsync("27) 一票自己超过 25 行：只能拆页，每页各自合并、运单号每页都印；前面有半页时大票从新的一页开始", async () => {
+  await checkAsync("27) 一票自己超过 25 行：一张表整票放下、合并成一块；前面有 20 行时大票接着往下排，后面的票接在大票后面", async () => {
     const data = buildSplitWholeData({ packageCount: 27, volumeM3: 0.5, weightKg: 27 }, bigProducts);
     const { sheetOf, shared, sheetFiles } = await renderZip(data, TEMPLATE);
-    assert.equal(sheetFiles.length, 2);
-    const page1 = await sheetOf("sheet1");
-    const page2 = await sheetOf("sheet2");
-    assert.equal(cellValue(page1, shared, "C34"), "配件25");
-    assert.equal(cellValue(page2, shared, "C10"), "配件26");
-    assert.equal(cellValue(page2, shared, "C11"), "配件27");
-    assert.ok(mergeRefs(page1).includes("B10:B34"), "第 1 页 25 行没合并成一格");
-    assert.ok(mergeRefs(page2).includes("B10:B11"), "第 2 页那 2 行没合并");
-    assert.equal(cellValue(page2, shared, "B10"), "YW0001585-1", "续页上看不到运单号");
-    assertNoOverlap(mergeRefs(page1));
-    assertNoOverlap(mergeRefs(page2));
-    assert.equal(Math.round((Number(cellValue(page1, shared, "E35")) + Number(cellValue(page2, shared, "E35"))) * 1000) / 1000, 0.5, "两页方数加起来不等于本票");
+    assert.equal(sheetFiles.length, 1, "一票 27 行也应该只有 1 张表");
+    const sheet = await sheetOf("sheet1");
+    assert.equal(cellValue(sheet, shared, "C10"), "配件1");
+    assert.equal(cellValue(sheet, shared, "C34"), "配件25");
+    assert.equal(cellValue(sheet, shared, "C36"), "配件27");
+    assert.ok(mergeRefs(sheet).includes("B10:B36"), "27 行没合并成一格");
+    assertNoOverlap(mergeRefs(sheet));
+    assert.equal(Number(cellValue(sheet, shared, "E37")), 0.5, "合计不等于本票");
 
-    // 前面已经有 20 行：大票不接着填本页剩下的 5 行，而是从第 2 页顶上开始（同一票尽量少翻页），后面的票接在大票尾巴后面
+    // 前面已经有 20 行：大票接着排在第 30~56 行，尾票在第 57 行，合计第 58 行
     const withHead = buildDataWithLines(20) as any;
     withHead.customers[0].shipments.push(buildSplitWholeData({ packageCount: 27, volumeM3: 0.5, weightKg: 27 }, bigProducts).customers[0].shipments[0]);
     withHead.customers[0].shipments.push({ ...withHead.customers[0].shipments[0], trackingNo: "TAIL0001", itemName: "尾票" });
     const r = await renderZip(withHead, TEMPLATE);
-    assert.equal(r.sheetFiles.length, 3, `应该 3 页（20 / 25 / 2+1），实际 ${r.sheetFiles.length} 页`);
-    const [h1, h2, h3] = [await r.sheetOf("sheet1"), await r.sheetOf("sheet2"), await r.sheetOf("sheet3")];
-    assert.equal(cellValue(h1, r.shared, "C30"), "", "大票被塞进了第 1 页剩下的行");
-    assert.equal(cellValue(h2, r.shared, "C10"), "配件1", "大票没从第 2 页顶上开始");
-    assert.equal(cellValue(h3, r.shared, "B12"), "TAIL0001", "大票后面那票没接在尾巴后面");
-    assert.ok(mergeRefs(h3).includes("B10:B11"), "第 3 页大票尾巴没合并");
-    assert.ok(!mergeRefs(h3).some((ref) => ref.startsWith("B12:")), "尾票只有一行，不该合并");
-
-    // 续页（克隆出来的工作表）也要去掉合并块里的横线，而且引用的样式必须真的在 styles.xml 里 ——
-    // 复核实测：每页各用一个样式编辑器时，第 2 页的格子会指向不存在的样式（Excel 报「文件需要修复」），只查第 1 页抓不到
+    assert.equal(r.sheetFiles.length, 1, `应该只有 1 张表，实际 ${r.sheetFiles.length} 张`);
+    const h = await r.sheetOf("sheet1");
+    assert.equal(cellValue(h, r.shared, "C29"), "货品20");
+    assert.equal(cellValue(h, r.shared, "C30"), "配件1", "大票没接在第 20 票后面");
+    assert.equal(cellValue(h, r.shared, "C56"), "配件27");
+    assert.equal(cellValue(h, r.shared, "B57"), "TAIL0001", "大票后面那票没接在尾巴后面");
+    assert.ok(mergeRefs(h).includes("B30:B56"), "大票没合并成一格");
+    assert.ok(!mergeRefs(h).some((ref) => ref.startsWith("B57:")), "尾票只有一行，不该合并");
+    // 合计：0.1+…+2.0 = 21 方 + 大票 0.5 + 尾票 0.1
+    assert.equal(Number(cellValue(h, r.shared, "E58")), 21.6, "合计没算全部");
+    // 引用的样式必须真的在 styles.xml 里；合并块里面的横线去掉、外圈留着
     const styles = await r.zip.file("xl/styles.xml")!.async("string");
     const xfCount = Number(/<cellXfs\b[^>]*\bcount="(\d+)"/.exec(styles)?.[1]);
-    for (const [label, page] of [["第 1 页", h1], ["第 2 页", h2], ["第 3 页", h3]] as Array<[string, string]>) {
-      for (const m of page.matchAll(/<c\b[^>]*\bs="(\d+)"/g)) assert.ok(Number(m[1]) < xfCount, `${label} 有格子引用了不存在的样式 s=${m[1]}（cellXfs 只有 ${xfCount} 条）`);
-    }
-    const edgesOn = (page: string, ref: string) => cellBorder(styles, Number(/\bs="(\d+)"/.exec(cellXml(page, ref))?.[1] ?? 0));
-    assert.deepEqual([edgesOn(h2, "B10").top, edgesOn(h2, "B10").bottom], [true, false], "第 2 页大票首行：应留上框、去下框");
-    assert.deepEqual([edgesOn(h2, "B20").top, edgesOn(h2, "B20").bottom], [false, false], "第 2 页大票中间行：上下框都该去掉");
-    assert.deepEqual([edgesOn(h2, "B34").top, edgesOn(h2, "B34").bottom], [false, true], "第 2 页大票末行（第 34 行）：应去上框、留下框");
-    assert.deepEqual([edgesOn(h3, "B10").top, edgesOn(h3, "B10").bottom], [true, false], "第 3 页大票尾巴首行：应留上框、去下框");
-    assert.deepEqual([edgesOn(h3, "B11").top, edgesOn(h3, "B11").bottom], [false, true], "第 3 页大票尾巴末行：应去上框、留下框");
-    assert.deepEqual([edgesOn(h3, "B12").top, edgesOn(h3, "B12").bottom], [true, true], "第 3 页尾票只有一行，框被动了");
+    for (const m of h.matchAll(/<c\b[^>]*\bs="(\d+)"/g)) assert.ok(Number(m[1]) < xfCount, `有格子引用了不存在的样式 s=${m[1]}（cellXfs 只有 ${xfCount} 条）`);
+    const edgesOn = (ref: string) => cellBorder(styles, Number(/\bs="(\d+)"/.exec(cellXml(h, ref))?.[1] ?? 0));
+    assert.deepEqual([edgesOn("B30").top, edgesOn("B30").bottom], [true, false], "大票首行：应留上框、去下框");
+    assert.deepEqual([edgesOn("B40").top, edgesOn("B40").bottom], [false, false], "大票中间行：上下框都该去掉");
+    assert.deepEqual([edgesOn("B56").top, edgesOn("B56").bottom], [false, true], "大票末行：应去上框、留下框");
+    assert.deepEqual([edgesOn("B57").top, edgesOn("B57").bottom], [true, true], "尾票只有一行，框被动了");
   });
 
   await checkAsync("28) 两个客户的票挨着：各算各的票，不许合并到一起（编号要跨客户连续）", async () => {
@@ -933,7 +914,7 @@ async function main(): Promise<void> {
       templateStyles.replace(/<cellXfs\b[\s\S]*?<\/cellXfs>/, "").replace(/<borders\b[\s\S]*?<\/borders>/, ""), "样式表里 cellXfs / borders 以外的部分被动了");
   });
 
-  await checkAsync("31) 两种单子每个合并区域（表头/标题/签字栏 + 同一票的块）里面都没有边框，外圈和字体对齐等跟模板一样；整柜表头补上 C3:C4、C5:C6", async () => {
+  await checkAsync("31) 两种单子每个合并区域（表头/标题/签字栏 + 同一票的块）里面都没有边框，外圈和字体对齐等跟模板一样（加了行也一样）；整柜表头补上 C3:C4、C5:C6；有意改的样式只许改那三样", async () => {
     /**
      * 老板 2026-10-07 截图：整柜清单表头「柜号：」「TRHU4325852」「起运地：」中间一条线 ——「这里的也还是不合并状态」。
      * ① 那几格是模板自带的合并（A3:A4、B3:B4、D3:D4…），格子自己四周有边框，他的看表软件把块里面的边也画出来了；
@@ -941,6 +922,9 @@ async function main(): Promise<void> {
      * 接着老板定了客户签收单也「合并去线」。规矩（两种单子、所有页）：合并区域里面的边一律去掉；
      * 朝外的边（连线型颜色）、以及边框/底色以外的一切（字体/对齐/数字格式）跟模板同一格一模一样；
      * 底色整块统一成模板里左上角那格的（跟 Excel 显示一致）；合并区域以外的格子样式不动。
+     * 2026-12-04 起：明细装不下往下加行，下面的行整体下挪 —— 比的时候按「模板里对应的那一格」比：明细区照样板行
+     * （整柜第 10 行；中文页第一行照第 6 行、其余照第 7 行；泰文页隔行照第 8、9 行），明细区下面的按加了几行往回挪。
+     * 有意改的只许三样：有泰文的格子字体换 Tahoma；整柜明细电话格自动换行；整柜总票数、总件数整数格式。
      */
     const xfList = (xml: string) => [...(/<(?:\w+:)?cellXfs\b[^>]*>([\s\S]*?)<\/(?:\w+:)?cellXfs>/.exec(xml)?.[1] ?? "").matchAll(/<(?:\w+:)?xf\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:\w+:)?xf>)/g)].map((m) => m[0]);
     const withoutBorderAndFill = (xf: string) => xf.replace(/\s+borderId="\d+"/, "").replace(/\s+applyBorder="[^"]*"/, "").replace(/\s+fillId="\d+"/, "").replace(/\s+applyFill="[^"]*"/, "");
@@ -952,6 +936,23 @@ async function main(): Promise<void> {
     const col = (s: string) => s.split("").reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0);
     const name = (c: number) => { let s = ""; while (c > 0) { c -= 1; s = String.fromCharCode(65 + (c % 26)) + s; c = Math.floor(c / 26); } return s; };
     const box = (ref: string) => { const [, c1, r1, c2, r2] = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(ref)!; return [col(c1), Number(r1), col(c2), Number(r2)]; };
+    const fontList = (xml: string) => [...(/<(?:\w+:)?fonts\b[^>]*>([\s\S]*?)<\/(?:\w+:)?fonts>/.exec(xml)?.[1] ?? "").matchAll(/<(?:\w+:)?font\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:\w+:)?font>)/g)].map((m) => m[0]);
+    const fontNameOf = (fonts: string[], xf: string | undefined) => /<(?:\w+:)?name\b[^>]*\bval="([^"]*)"/.exec(fonts[Number(/\bfontId="(\d+)"/.exec(xf ?? "")?.[1] ?? 0)] ?? "")?.[1] ?? "";
+    type Allow = { font?: boolean; wrap?: boolean; numFmt?: boolean };
+    /** 去掉边框、底色，再去掉这一格允许改的那几样，剩下的（字体、对齐、数字格式……）必须跟模板一字不差 */
+    const comparable = (xf: string, allow: Allow) => {
+      let x = withoutBorderAndFill(xf);
+      if (allow.font) x = x.replace(/\s+fontId="\d+"/, "").replace(/\s+applyFont="[^"]*"/, "");
+      if (allow.wrap) x = x.replace(/\s+wrapText="[^"]*"/, "").replace(/\s+applyAlignment="[^"]*"/, "").replace(/<(?:\w+:)?alignment\s*\/>/, "").replace(/<((?:\w+:)?xf\b[^>]*?)\s*><\/(?:\w+:)?xf>/, "<$1/>");
+      if (allow.numFmt) x = x.replace(/\s+numFmtId="\d+"/, "").replace(/\s+applyNumberFormat="[^"]*"/, "");
+      return x;
+    };
+    /** 每种表的明细区：模板第 first~last 行，样板行（明细格子样式照哪一行） */
+    const LAYOUT = {
+      internal: { first: 10, last: 34, pattern: (_row: number) => 10 },
+      cn: { first: 6, last: 15, pattern: (row: number) => (row === 6 ? 6 : 7) },
+      th: { first: 8, last: 27, pattern: (row: number) => 8 + ((row - 8) % 2) },
+    } as const;
 
     const customerSplit = (() => {
       const d = buildDataWithLines(8, { scope: "customer", deliveryDate: "2026-10-07" }) as any;
@@ -959,31 +960,69 @@ async function main(): Promise<void> {
       d.customers[0].shipments.push({ ...buildSplitWholeData().customers[0].shipments[0], remark: "易碎" }, { ...buildSplitWholeData().customers[0].shipments[0], remark: "轻放" });
       return d as LastmileExportData;
     })();
+    // 有泰文的数据（地址、备注）+ 长电话：管「有泰文的格子换 Tahoma」「电话格自动换行」只改这几样
+    const withThai = (d: any) => {
+      for (const c of d.customers) for (const sh of c.shipments) Object.assign(sh, { receiverAddress: "บริษัท วายวายนา 10/30 ม.2 สมุทรปราการ 10570", receiverPhone: "063-2125258，063-0026795", remark: "โทรนัดก่อนส่ง" });
+      return d as LastmileExportData;
+    };
     const scenarios: Array<[string, LastmileExportData, string]> = [
       ["整柜一票一行", buildDataWithLines(3), TEMPLATE],
-      ["整柜一票多行、多页", (() => {
+      ["整柜一票多行、加行", (() => {
         const d = buildDataWithLines(24) as any;
         d.customers[0].shipments.push(buildSplitWholeData().customers[0].shipments[0]);
         return d as LastmileExportData;
       })(), TEMPLATE],
       ["整柜一票超过 25 行", buildSplitWholeData({ packageCount: 27, volumeM3: 0.5, weightKg: 27 }, bigProducts), TEMPLATE],
-      ["客户签收单一票一行、多页", buildDataWithLines(12, { scope: "customer", deliveryDate: "2026-10-07" }), CUSTOMER_TEMPLATE],
-      ["客户签收单一票多行、多页", customerSplit, CUSTOMER_TEMPLATE],
+      ["整柜泰文地址、长电话、加行", withThai(buildDataWithLines(30)), TEMPLATE],
+      ["客户签收单一票一行、加行", buildDataWithLines(12, { scope: "customer", deliveryDate: "2026-10-07" }), CUSTOMER_TEMPLATE],
+      ["客户签收单一票多行、加行", customerSplit, CUSTOMER_TEMPLATE],
+      ["客户签收单泰文地址、泰文页也加行", withThai(buildDataWithLines(23, { scope: "customer", deliveryDate: "2026-10-07" })), CUSTOMER_TEMPLATE],
     ];
     for (const [label, data, templatePath] of scenarios) {
       const isContainer = templatePath === TEMPLATE;
       const templateZip = await JSZip.loadAsync(fs.readFileSync(templatePath));
       const templateStyles = await templateZip.file("xl/styles.xml")!.async("string");
       const templateXfs = xfList(templateStyles);
-      const { zip, sheetFiles } = await renderZip(data, templatePath);
+      const templateFonts = fontList(templateStyles);
+      const { zip, sheetFiles, shared } = await renderZip(data, templatePath);
       const styles = await zip.file("xl/styles.xml")!.async("string");
       const xfs = xfList(styles);
+      const fonts = fontList(styles);
+      // 这几个场景都只有一个收货地址：整柜只有 sheet1；签收单 sheet1 中文、sheet2 泰文
+      const lineCount = expandTemplateLines(data).length;
       let checkedMerges = 0;
       for (const file of sheetFiles) {
         const sheet = await zip.file(file)!.async("string");
-        // 续页是克隆的：整柜都对应模板 sheet1；客户签收单按「中文、泰文」交替，单数对 sheet1、双数对 sheet2
         const n = Number(/sheet(\d+)\.xml$/.exec(file)![1]);
-        const templateSheet = await templateZip.file(`xl/worksheets/sheet${isContainer ? 1 : (n % 2 === 1 ? 1 : 2)}.xml`)!.async("string");
+        const kind = isContainer ? "internal" : (n === 1 ? "cn" : "th");
+        const layout = LAYOUT[kind];
+        const extra = Math.max(0, lineCount - (layout.last - layout.first + 1));
+        const templateRowOf = (row: number) => (row < layout.first ? row : row <= layout.last + extra ? layout.pattern(row) : row - extra);
+        const templateRefOf = (ref: string) => { const [, c, r] = /^([A-Z]+)(\d+)$/.exec(ref)!; return `${c}${templateRowOf(Number(r))}`; };
+        const templateSheet = await templateZip.file(`xl/worksheets/sheet${isContainer ? 1 : (n === 1 ? 1 : 2)}.xml`)!.async("string");
+        /** 这一格允许改哪几样；允许改的同时要真改对（泰文格子必须是 Tahoma、电话格必须换行、总票数总件数必须整数） */
+        const allowFor = (ref: string, s: number): Allow => {
+          const [, c, r] = /^([A-Z]+)(\d+)$/.exec(ref)!;
+          const allow: Allow = {};
+          if (/[\u0E00-\u0E7F]/.test(cellValue(sheet, shared, ref))) {
+            assert.equal(fontNameOf(fonts, xfs[s]), "Tahoma", `${label} ${file} ${ref} 有泰文却不是 Tahoma（微软雅黑里没有泰文字，老板的看表软件会把字拆散）`);
+            allow.font = true;
+          }
+          if (kind === "internal" && c === "J" && Number(r) >= layout.first && Number(r) <= layout.last + extra) {
+            assert.match(xfs[s], /\bwrapText="1"/, `${label} ${file} ${ref} 电话格没开自动换行`);
+            allow.wrap = true;
+          }
+          // 多尺寸的长宽高一种产品占一行，格子要开自动换行
+          if (kind === "internal" && ["G", "H", "I"].includes(c) && cellValue(sheet, shared, ref).includes("\n")) {
+            assert.match(xfs[s], /\bwrapText="1"/, `${label} ${file} ${ref} 多尺寸格没开自动换行`);
+            allow.wrap = true;
+          }
+          if (kind === "internal" && (ref === "L3" || ref === "L5")) {
+            assert.match(xfs[s], /\bnumFmtId="1"/, `${label} ${file} ${ref} 不是整数格式`);
+            allow.numFmt = true;
+          }
+          return allow;
+        };
         for (const m of sheet.matchAll(/<(?:\w+:)?c\b[^>]*\bs="(\d+)"/g)) assert.ok(Number(m[1]) < xfs.length, `${label} ${file} 有格子引用不存在的样式 s=${m[1]}`);
         const refs = mergeRefs(sheet);
         if (isContainer) for (const ref of ["C3:C4", "C5:C6"]) assert.ok(refs.includes(ref), `${label} ${file} 表头 ${ref} 没合并`);
@@ -992,13 +1031,13 @@ async function main(): Promise<void> {
           checkedMerges += 1;
           // 合并格的底色跟左上角那格走（Excel 显示合并格就用左上角那格）：取模板里那格的底色；
           // 导出后左上角那格不存在（签收单 A55 / A64 那句回传话是按老板要求整格删掉的）= 没有底色
-          const topLeftTemplateStyle = styleOf(templateSheet, `${name(c1)}${r1}`);
+          const topLeftTemplateStyle = styleOf(templateSheet, templateRefOf(`${name(c1)}${r1}`));
           const wantFill = topLeftTemplateStyle === null || styleOf(sheet, `${name(c1)}${r1}`) === null ? 0 : fillOf(templateXfs[topLeftTemplateStyle]);
           for (let r = r1; r <= r2; r += 1) {
             for (let c = c1; c <= c2; c += 1) {
               const cellRef = `${name(c)}${r}`;
               const s = styleOf(sheet, cellRef);
-              const t = styleOf(templateSheet, cellRef);
+              const t = styleOf(templateSheet, templateRefOf(cellRef));
               const where = `${label} ${file} 合并区域 ${ref} 的 ${cellRef}`;
               if (isContainer) assert.ok(s !== null && t !== null, `${where} 这一格不见了`); // 整柜模板合并区域里每格都写着 <c>
               // 带底色的合并（如签收单深红底白字的「重要声明」横幅）：模板缺的格子要补上，不然逐格画的软件只涂得到 A 那一格
@@ -1014,8 +1053,9 @@ async function main(): Promise<void> {
                 assert.equal(fillOf(xfs[s]), wantFill, `${where} 补上的格子底色跟左上角不一样`);
                 continue;
               }
-              // 边框、底色以外的样式（字体、对齐、数字格式…）跟模板同一格一字不差 —— 复核实测：克隆时丢了字体/对齐，之前的测试全绿
-              assert.equal(withoutBorderAndFill(xfs[s]), withoutBorderAndFill(templateXfs[t]), `${where} 除边框、底色外的样式被改了`);
+              // 边框、底色以外的样式（字体、对齐、数字格式…）跟模板对应那一格一字不差（有意改的那三样除外） —— 复核实测：克隆时丢了字体/对齐，之前的测试全绿
+              const allow = allowFor(cellRef, s);
+              assert.equal(comparable(xfs[s], allow), comparable(templateXfs[t], allow), `${where} 除边框、底色外的样式被改了`);
               // 底色整块一样（泰文签收单明细隔行浅蓝，不统一的话逐格画的软件里合并格中间一道深浅交界 —— 复核指出）
               assert.equal(fillOf(xfs[s]), wantFill, `${where} 底色跟这块合并格左上角不一样`);
               const got = cellBorder(styles, s);
@@ -1033,18 +1073,26 @@ async function main(): Promise<void> {
             }
           }
         }
-        // 不在任何合并区域里的格子：样式下标跟模板一样（写值不改样式）
+        // 不在任何合并区域里的格子：样式跟模板对应那一格一样（写值不改样式；有意改的那三样除外）
         const inMerge = (cellRef: string) => {
           const [, cs, rs] = /^([A-Z]+)(\d+)$/.exec(cellRef)!;
           return refs.some((ref) => { const [c1, r1, c2, r2] = box(ref); return c1 <= col(cs) && col(cs) <= c2 && r1 <= Number(rs) && Number(rs) <= r2; });
         };
-        for (const m of templateSheet.matchAll(/<(?:\w+:)?c\b[^>]*?\br="([A-Z]+\d+)"/g)) {
+        let checkedCells = 0;
+        for (const m of sheet.matchAll(/<(?:\w+:)?c\b[^>]*?\br="([A-Z]+\d+)"/g)) {
           if (inMerge(m[1])) continue;
           const got = styleOf(sheet, m[1]);
-          if (got !== null) assert.equal(got, styleOf(templateSheet, m[1]), `${label} ${file} 合并区域以外的 ${m[1]} 样式被改了`);
+          const want = styleOf(templateSheet, templateRefOf(m[1]));
+          if (got === null || want === null) continue;
+          checkedCells += 1;
+          const allow = allowFor(m[1], got);
+          assert.equal(comparable(xfs[got], allow), comparable(templateXfs[want], allow), `${label} ${file} 合并区域以外的 ${m[1]} 样式被改了（对照模板 ${templateRefOf(m[1])}）`);
+          if (!allow.font && !allow.wrap && !allow.numFmt) assert.equal(fontNameOf(fonts, xfs[got]), fontNameOf(templateFonts, templateXfs[want]), `${label} ${file} ${m[1]} 没有泰文却换了字体`);
         }
+        assert.ok(checkedCells > 50, `${label} ${file} 只核了 ${checkedCells} 个合并区域以外的格子`);
       }
-      assert.ok(checkedMerges > 30, `${label} 只查到 ${checkedMerges} 个合并区域，模板的合并没读到`);
+      // 门槛是「模板的合并确实读到了」：一票 27 行合成一大块时整张表 29 个合并区域（原来拆两张表时多一些）
+      assert.ok(checkedMerges > 20, `${label} 只查到 ${checkedMerges} 个合并区域，模板的合并没读到`);
       // 导出新加进共享字符串表的每一条都得有格子在用：合并块下面几行不写（而不是写了再清），清掉的字会成为没人引用的垃圾
       const sharedXml = await zip.file("xl/sharedStrings.xml")!.async("string");
       const templateShared = await templateZip.file("xl/sharedStrings.xml")!.async("string");
@@ -1069,63 +1117,68 @@ async function main(): Promise<void> {
     assert.equal(edgesOf("C1").bottom, false, "标题 A1:N2 中间还有横线");
   });
 
-  await checkAsync("33) 客户签收单：同一票几行时序号/单号/客户/唛头/备注合并、序号按票编、一票不拆到两页；包装状况和打勾列每行一格", async () => {
+  await checkAsync("33) 客户签收单：一个收货地址中文、泰文各一张，货多往下加行；同一票几行合并、序号按票编；多个地址时中文全在前、泰文全在后", async () => {
     /**
-     * 老板 2026-10-07：客户签收单也「合并去线」。
-     * 中文页合并 B 序号、C 单号、H 备注；泰文页合并 A 序号、B 客户、C 唛头、I 备注。
-     * 序号原来按行编，一票两个产品会印成 1、2，看着像两票 —— 改成按票编。
-     * 数据：7 票各一行 + 两票各两个产品（镀膜剂 / 喷头）共 11 行。每页 10 行，按行硬切会把第 9 票切成第 1 页一行、第 2 页一行；
-     * 现在第 1 页只放 9 行（第 15 行空着），第 9 票整票挪到第 2 页。
+     * 2026-12-04 老板：「东一个西一个」—— 原来中文页一张 10 行装满就复制一张，排成中文、泰文、中文、泰文，合计各算各的。
+     * 数据：7 票各一行 + 两票各两个产品（镀膜剂 / 喷头）共 11 行。中文页模板 10 行 → 加 1 行，合计挪到第 17 行；
+     * 泰文页模板 20 行放得下，不加行。中文页合并 B 序号、C 单号、H 备注；泰文页合并 A 序号、B 客户、C 唛头、I 备注（2026-10-07）。
      */
-    const d = buildDataWithLines(7, { scope: "customer", deliveryDate: "2026-10-07" }) as any;
+    const d = buildDataWithLines(7, { scope: "customer", deliveryDate: "2026-10-07", driverName: "王五", phoneNumber: "0899999999" }) as any;
     const split = buildSplitWholeData().customers[0].shipments[0];
     d.customers[0].shipments.push({ ...split, remark: "易碎" }, { ...split, trackingNo: "YW0001601-1", remark: "" });
-    const { sheetOf, shared, sheetFiles } = await renderZip(d as LastmileExportData, CUSTOMER_TEMPLATE);
-    assert.equal(sheetFiles.length, 4, `应该中文/泰文各 2 页，实际 ${sheetFiles.length} 张`);
-    const [cn1, th1, cn2, th2] = [await sheetOf("sheet1"), await sheetOf("sheet2"), await sheetOf("sheet3"), await sheetOf("sheet4")];
+    const { sheetOf, shared, sheetFiles, sheetNames, zip } = await renderZip(d as LastmileExportData, CUSTOMER_TEMPLATE);
+    assert.equal(sheetFiles.length, 2, `一个收货地址应该只有中文、泰文各 1 张，实际 ${sheetFiles.length} 张`);
+    assert.deepEqual(sheetNames, ["到货通知签收单(中文)", "到货通知签收单(泰语)"], "表名或顺序不对");
+    const [cn, th] = [await sheetOf("sheet1"), await sheetOf("sheet2")];
 
-    // 中文页第 1 页：第 8 票占第 13~14 行
-    assert.equal(cellValue(cn1, shared, "B12"), "7");
-    assert.equal(cellValue(cn1, shared, "B13"), "8", "序号要按票编：第 8 票");
-    assert.equal(cellValue(cn1, shared, "C13"), "YW0001585-1");
-    assert.equal(cellValue(cn1, shared, "H13"), "易碎");
-    assert.equal(cellValue(cn1, shared, "D13"), "镀膜剂");
-    assert.equal(cellValue(cn1, shared, "D14"), "喷头");
+    // 中文页：第 8 票占第 13~14 行，第 9 票占第 15~16 行（第 16 行是加出来的）
+    assert.equal(cellValue(cn, shared, "B12"), "7");
+    assert.equal(cellValue(cn, shared, "B13"), "8", "序号要按票编：第 8 票");
+    assert.equal(cellValue(cn, shared, "C13"), "YW0001585-1");
+    assert.equal(cellValue(cn, shared, "H13"), "易碎");
+    assert.equal(cellValue(cn, shared, "D13"), "镀膜剂");
+    assert.equal(cellValue(cn, shared, "D14"), "喷头");
     // 第二行的产品列每格都要有 —— 复核实测：把体积当成合并列跳过，原来测不出来
-    assert.deepEqual(["E14", "F14", "G14"].map((ref) => cellValue(cn1, shared, ref)), ["4", "0.364", "40"], "中文页喷头那行的件数/体积/重量缺了");
-    for (const ref of ["B14", "C14", "H14"]) assert.equal(cellValue(cn1, shared, ref), "", `中文页 ${ref} 被合并了却还藏着值`);
-    for (const ref of ["B13:B14", "C13:C14", "H13:H14"]) assert.ok(mergeRefs(cn1).includes(ref), `中文页同一票 ${ref} 没合并`);
-    for (const ref of ["D13:D14", "E13:E14", "F13:F14", "G13:G14"]) assert.ok(!mergeRefs(cn1).includes(ref), `中文页产品列 ${ref} 不该合并`);
-    // 第 9 票（两行）放不下第 15 行这一个空位：整票挪到第 2 页，第 15 行空着
-    for (const ref of ["B15", "C15", "D15"]) assert.equal(cellValue(cn1, shared, ref), "", `中文页 ${ref} 有内容 —— 第 9 票被切到两页了`);
-    assertNoOverlap(mergeRefs(cn1));
+    assert.deepEqual(["E14", "F14", "G14"].map((ref) => cellValue(cn, shared, ref)), ["4", "0.364", "40"], "中文页喷头那行的件数/体积/重量缺了");
+    for (const ref of ["B14", "C14", "H14"]) assert.equal(cellValue(cn, shared, ref), "", `中文页 ${ref} 被合并了却还藏着值`);
+    for (const ref of ["B13:B14", "C13:C14", "H13:H14", "B15:B16", "C15:C16"]) assert.ok(mergeRefs(cn).includes(ref), `中文页同一票 ${ref} 没合并`);
+    for (const ref of ["D13:D14", "E13:E14", "F13:F14", "G13:G14"]) assert.ok(!mergeRefs(cn).includes(ref), `中文页产品列 ${ref} 不该合并`);
+    assert.equal(cellValue(cn, shared, "B15"), "9", "第 9 票序号不对");
+    assert.equal(cellValue(cn, shared, "C15"), "YW0001601-1");
+    assert.equal(cellValue(cn, shared, "D16"), "喷头", "第 9 票第二行不在加出来的第 16 行");
+    assert.ok(mergeRefs(cn).includes("A6:A16"), "唛头那一列没跟着加的行合并到底");
+    assertNoOverlap(mergeRefs(cn));
+    // 合计在第 17 行，算全部 9 票：1+…+7 = 28 件 + 54 + 54
+    assert.ok(cellXmlAnyNs(cn, "E17").includes("SUM(E6:E16)"), "中文页件数合计公式没盖住加出来的行");
+    assert.equal(cellValue(cn, shared, "E17"), String(28 + 54 + 54), "中文页件数合计不对");
+    for (const ref of ["F17", "G17"]) assert.ok(/<(?:\w+:)?f>SUM\(/.test(cellXmlAnyNs(cn, ref)), `中文页 ${ref} 的合计公式丢了`);
+    // 签字栏、免责声明整块往下挪了 1 行
+    assert.equal(cellValue(cn, shared, "G19"), "2026-10-07", "派送日期没跟着签字栏挪到第 19 行");
+    assert.ok(cellValue(cn, shared, "G20").includes("王五"), "司机没跟着挪到第 20 行");
+    assert.ok(cellValue(cn, shared, "A22").includes("重要声明"), "免责声明的横幅没跟着往下挪");
 
-    // 泰文页第 1 页：第 8 票占第 15~16 行
-    assert.equal(cellValue(th1, shared, "A15"), "8");
-    assert.equal(cellValue(th1, shared, "B15"), "TESTCLIENT");
-    assert.equal(cellValue(th1, shared, "C15"), "TESTCLIENT");
-    assert.equal(cellValue(th1, shared, "I15"), "易碎");
-    for (const ref of ["A16", "B16", "C16", "I16"]) assert.equal(cellValue(th1, shared, ref), "", `泰文页 ${ref} 被合并了却还藏着值`);
-    // 泰文页第二行的产品列 —— 复核实测：品名/件数/重量当成合并列跳过，原来一个都测不出来
-    assert.deepEqual(["D16", "E16", "F16", "G16"].map((ref) => cellValue(th1, shared, ref)), ["喷头", "4", "0.364", "40"], "泰文页喷头那行的品名/件数/体积/重量缺了");
-    for (const ref of ["A15:A16", "B15:B16", "C15:C16", "I15:I16"]) assert.ok(mergeRefs(th1).includes(ref), `泰文页同一票 ${ref} 没合并`);
-    for (const ref of ["H15:H16", "J15:J16", "D15:D16"]) assert.ok(!mergeRefs(th1).includes(ref), `泰文页 ${ref}（每行手写/打勾或产品列）不该合并`);
-    assert.equal(cellValue(th1, shared, "D17"), "", "泰文页第 17 行有内容 —— 第 9 票被切到两页了");
-    assertNoOverlap(mergeRefs(th1));
+    // 泰文页：20 行放得下，不加行，第 8 票第 15~16 行、第 9 票第 17~18 行，合计还在第 28 行
+    assert.equal(cellValue(th, shared, "A15"), "8");
+    assert.equal(cellValue(th, shared, "B15"), "TESTCLIENT");
+    assert.equal(cellValue(th, shared, "C15"), "TESTCLIENT");
+    assert.equal(cellValue(th, shared, "I15"), "易碎");
+    for (const ref of ["A16", "B16", "C16", "I16"]) assert.equal(cellValue(th, shared, ref), "", `泰文页 ${ref} 被合并了却还藏着值`);
+    assert.deepEqual(["D16", "E16", "F16", "G16"].map((ref) => cellValue(th, shared, ref)), ["喷头", "4", "0.364", "40"], "泰文页喷头那行的品名/件数/体积/重量缺了");
+    for (const ref of ["A15:A16", "B15:B16", "C15:C16", "I15:I16", "A17:A18"]) assert.ok(mergeRefs(th).includes(ref), `泰文页同一票 ${ref} 没合并`);
+    for (const ref of ["H15:H16", "J15:J16", "D15:D16"]) assert.ok(!mergeRefs(th).includes(ref), `泰文页 ${ref}（每行手写/打勾或产品列）不该合并`);
+    assert.equal(cellValue(th, shared, "A17"), "9");
+    assertNoOverlap(mergeRefs(th));
+    assert.equal(cellValue(th, shared, "E28"), String(28 + 54 + 54), "泰文页件数合计不对");
+    // 泰文页体积、重量合计也是活公式（2026-12-04；原来写死成数值，改了明细不跟着变）
+    assert.ok(cellXmlAnyNs(th, "F28").includes("SUM(F8:F27)"), "泰文页体积合计不是公式");
+    assert.ok(cellXmlAnyNs(th, "G28").includes("SUM(G8:G27)"), "泰文页重量合计不是公式");
+    // 打印标题：中文页第 1~5 行、泰文页第 1~7 行
+    const workbook = await zip.file("xl/workbook.xml")!.async("string");
+    assert.match(workbook, /<x:definedName name="_xlnm\.Print_Titles" localSheetId="0">&apos;到货通知签收单\(中文\)&apos;!\$1:\$5<\/x:definedName>/, "中文页没设打印标题");
+    assert.match(workbook, /<x:definedName name="_xlnm\.Print_Titles" localSheetId="1">&apos;到货通知签收单\(泰语\)&apos;!\$1:\$7<\/x:definedName>/, "泰文页没设打印标题");
 
-    // 第 9 票整票在第 2 页，序号接着按票编（9），不是按行算的 10
-    assert.equal(cellValue(cn2, shared, "B6"), "9", "第 2 页序号没接着按票编");
-    assert.equal(cellValue(cn2, shared, "C6"), "YW0001601-1");
-    assert.equal(cellValue(cn2, shared, "D7"), "喷头", "第 9 票第二行不在第 2 页");
-    assert.ok(mergeRefs(cn2).includes("C6:C7"), "挪到第 2 页后没合并");
-    assert.equal(cellValue(th2, shared, "A8"), "9");
-    assert.ok(mergeRefs(th2).includes("A8:A9"), "泰文页第 2 页没合并");
-    // 页内合计：第 1 页 7 票（1+…+7=28 件）+ 第 8 票 54 件；第 2 页 54 件
-    assert.equal(cellValue(cn1, shared, "E16"), String(28 + 54), "第 1 页件数合计不对");
-    assert.equal(cellValue(cn2, shared, "E16"), "54", "第 2 页件数合计不对");
-
-    // 多个收货地址：签收单先按地址分页，序号按页面上出现的先后编 —— 复核实测：改成按数据顺序编、或分组前就编号，前面全绿。
-    // 四票交替发往 X、Y，第 3 票两个产品：第 1 页（X）是第 1、3 票 → 序号 1、2；第 2 页（Y）是第 2、4 票 → 序号 3、4
+    // 多个收货地址：一个地址一张，中文全在前、泰文全在后；序号按单子上出现的先后编 —— 复核实测：改成按数据顺序编、或分组前就编号，前面全绿。
+    // 四票交替发往 X、Y，第 3 票两个产品：地址 X 那张是第 1、3 票 → 序号 1、2；地址 Y 那张是第 2、4 票 → 序号 3、4
     const multi = buildDataWithLines(4, { scope: "customer", deliveryDate: "2026-10-07" }) as any;
     const toX = { receiverPhone: "0811111111", receiverAddress: "曼谷某路 2 号" };
     const toY = { receiverPhone: "0822222222", receiverAddress: "清迈某路 3 号" };
@@ -1134,11 +1187,18 @@ async function main(): Promise<void> {
     multi.customers[0].shipments[2] = { ...split, ...toX, trackingNo: "S3" };
     Object.assign(multi.customers[0].shipments[3], toY, { trackingNo: "S4" });
     const m = await renderZip(multi as LastmileExportData, CUSTOMER_TEMPLATE);
-    const [mcn1, mcn2, mth2] = [await m.sheetOf("sheet1"), await m.sheetOf("sheet3"), await m.sheetOf("sheet4")];
-    assert.deepEqual([cellValue(mcn1, m.shared, "C6"), cellValue(mcn1, m.shared, "B6"), cellValue(mcn1, m.shared, "C7"), cellValue(mcn1, m.shared, "B7")], ["S1", "1", "S3", "2"], "地址 X 那一页的序号不对");
-    assert.ok(mergeRefs(mcn1).includes("B7:B8"), "地址 X 那页第 3 票（两行）没合并");
-    assert.deepEqual([cellValue(mcn2, m.shared, "C6"), cellValue(mcn2, m.shared, "B6"), cellValue(mcn2, m.shared, "C7"), cellValue(mcn2, m.shared, "B7")], ["S2", "3", "S4", "4"], "地址 Y 那一页的序号没接着按页面顺序编");
-    assert.equal(cellValue(mth2, m.shared, "A9"), "4", "泰文页第 2 页序号不对");
+    assert.deepEqual(m.sheetNames, ["到货通知签收单(中文)", "到货通知签收单(中文)-地址2", "到货通知签收单(泰语)", "到货通知签收单(泰语)-地址2"], "多个地址时应该中文全在前、泰文全在后");
+    // 模板原来那两张（sheet1 中文、sheet2 泰文）是地址 X；复制出来的 sheet3 中文、sheet4 泰文是地址 Y
+    const [mcnX, mcnY, mthY] = [await m.sheetOf("sheet1"), await m.sheetOf("sheet3"), await m.sheetOf("sheet4")];
+    assert.deepEqual([cellValue(mcnX, m.shared, "C6"), cellValue(mcnX, m.shared, "B6"), cellValue(mcnX, m.shared, "C7"), cellValue(mcnX, m.shared, "B7")], ["S1", "1", "S3", "2"], "地址 X 那张的序号不对");
+    assert.ok(mergeRefs(mcnX).includes("B7:B8"), "地址 X 那张第 3 票（两行）没合并");
+    assert.equal(cellValue(mcnX, m.shared, "C4"), "曼谷某路 2 号", "地址 X 那张印的不是地址 X");
+    assert.deepEqual([cellValue(mcnY, m.shared, "C6"), cellValue(mcnY, m.shared, "B6"), cellValue(mcnY, m.shared, "C7"), cellValue(mcnY, m.shared, "B7")], ["S2", "3", "S4", "4"], "地址 Y 那张的序号没接着按单子顺序编");
+    assert.equal(cellValue(mcnY, m.shared, "C4"), "清迈某路 3 号", "地址 Y 那张印的不是地址 Y");
+    assert.equal(cellValue(mthY, m.shared, "A9"), "4", "地址 Y 泰文那张序号不对");
+    const mWorkbook = await m.zip.file("xl/workbook.xml")!.async("string");
+    const titled = [...mWorkbook.matchAll(/localSheetId="(\d+)">&apos;([^&]+)&apos;!\$1:\$(\d+)</g)].map((x) => `${x[1]}:${x[2]}:${x[3]}`);
+    assert.deepEqual(titled, ["0:到货通知签收单(中文):5", "1:到货通知签收单(中文)-地址2:5", "2:到货通知签收单(泰语):7", "3:到货通知签收单(泰语)-地址2:7"], "打印标题跟表的位置对不上");
   });
 
   await checkAsync("32) 表头补合并的两条保护：下半格有字不补（字会被藏起来）；模板已经有跟它交叉的合并就不补，照样能导", async () => {
@@ -1202,6 +1262,189 @@ async function main(): Promise<void> {
     assert.equal(cellBorder(styles, sOf("A21")).right, false, "A21 是合并块左上角，右边框（块里面）应该去掉");
   });
 
+  // ══════════════════════════════════════════════════════════════════════
+  // 第 35~37 项：2026-12-04 老板「东一个西一个」—— 一家客户 / 一个柜只出一张，货多往下加行；顺手修的样式
+  // ══════════════════════════════════════════════════════════════════════
+
+  /** 某一格样式的字体名、底色、字的颜色、数字格式、是否自动换行（读 styles.xml） */
+  async function styleInfo(zip: JSZip, sheet: string, ref: string) {
+    const stylesXml = await zip.file("xl/styles.xml")!.async("string");
+    const block = (name: string, item: string) => [...(new RegExp(`<(?:\\w+:)?${name}\\b[^>]*>([\\s\\S]*?)<\\/(?:\\w+:)?${name}>`).exec(stylesXml)?.[1] ?? "")
+      .matchAll(new RegExp(`<(?:\\w+:)?${item}\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/(?:\\w+:)?${item}>)`, "g"))].map((m) => m[0]);
+    const xf = block("cellXfs", "xf")[Number(/\bs="(\d+)"/.exec(cellXmlAnyNs(sheet, ref))?.[1] ?? 0)] ?? "";
+    const font = block("fonts", "font")[Number(/\bfontId="(\d+)"/.exec(xf)?.[1] ?? 0)] ?? "";
+    return {
+      font: /<(?:\w+:)?name\b[^>]*\bval="([^"]*)"/.exec(font)?.[1] ?? "",
+      color: /<(?:\w+:)?color\b[^>]*\brgb="([^"]*)"/.exec(font)?.[1] ?? "",
+      fill: Number(/\bfillId="(\d+)"/.exec(xf)?.[1] ?? 0),
+      numFmt: Number(/\bnumFmtId="(\d+)"/.exec(xf)?.[1] ?? 0),
+      wrap: /\bwrapText="(?:1|true)"/.test(xf),
+    };
+  }
+
+  await checkAsync("35) 客户签收单一家货很多（30 票、每票 3 种产品 = 90 行）：中文、泰文还是各一张；合计算全部；签字栏、免责声明整块挪到最下面；泰文隔行底色接着排", async () => {
+    const products = [
+      { itemName: "甲", packageCount: 1, lengthCm: 10, widthCm: 10, heightCm: 10, weightKg: 1 },
+      { itemName: "乙", packageCount: 2, lengthCm: 10, widthCm: 10, heightCm: 20, weightKg: 2 },
+      { itemName: "丙", packageCount: 3, lengthCm: 10, widthCm: 10, heightCm: 30, weightKg: 3 },
+    ];
+    const one = buildSplitWholeData({ packageCount: 6, volumeM3: 0.014, weightKg: 14 }, products).customers[0].shipments[0];
+    const data = buildDataWithLines(1, { scope: "customer", deliveryDate: "2026-12-04", driverName: "王五", phoneNumber: "0899999999" }) as any;
+    data.customers[0].shipments = Array.from({ length: 30 }, (_, i) => ({ ...one, trackingNo: `BIG${String(i + 1).padStart(3, "0")}`, remark: i === 29 ? "最后一票" : "" }));
+    const { sheetOf, shared, sheetFiles, sheetNames, zip } = await renderZip(data as LastmileExportData, CUSTOMER_TEMPLATE);
+    assert.equal(sheetFiles.length, 2, `90 行也只能有中文、泰文各 1 张，实际 ${sheetFiles.length} 张`);
+    assert.deepEqual(sheetNames, ["到货通知签收单(中文)", "到货通知签收单(泰语)"]);
+    const [cn, th] = [await sheetOf("sheet1"), await sheetOf("sheet2")];
+    const templateZip = await JSZip.loadAsync(fs.readFileSync(CUSTOMER_TEMPLATE));
+    const [tcn, tth] = [await templateZip.file("xl/worksheets/sheet1.xml")!.async("string"), await templateZip.file("xl/worksheets/sheet2.xml")!.async("string")];
+    const maxRow = (xml: string) => Math.max(...[...xml.matchAll(/<(?:\w+:)?row\b[^>]*\br="(\d+)"/g)].map((m) => Number(m[1])));
+
+    // 中文页：明细第 6~95 行（加了 80 行），合计第 96 行，签字栏第 98、99 行，模板最后一行（第 55 行）挪到第 135 行
+    assert.equal(cellValue(cn, shared, "C6"), "BIG001");
+    assert.equal(cellValue(cn, shared, "C93"), "BIG030", "第 30 票没在第 93 行");
+    assert.equal(cellValue(cn, shared, "D95"), "丙", "最后一行不是第 30 票的第 3 种产品");
+    assert.equal(cellValue(cn, shared, "B93"), "30", "序号没按票编到 30");
+    assert.equal(cellValue(cn, shared, "H93"), "最后一票");
+    assert.ok(mergeRefs(cn).includes("A6:A95"), "唛头那一列没合并到底");
+    assert.ok(mergeRefs(cn).includes("C93:C95"), "最后一票没合并");
+    assertNoOverlap(mergeRefs(cn));
+    assert.ok(cellXmlAnyNs(cn, "E96").includes("SUM(E6:E95)"), "中文页件数合计公式没盖住全部明细");
+    assert.equal(cellValue(cn, shared, "E96"), String(30 * 6), "中文页件数合计不对");
+    assert.equal(Number(cellValue(cn, shared, "G96")), 30 * 14, "中文页重量合计不对");
+    assert.equal(cellValue(cn, shared, "G98"), "2026-12-04", "派送日期没挪到第 98 行");
+    assert.ok(cellValue(cn, shared, "G99").includes("王五"), "司机没挪到第 99 行");
+    assert.equal(maxRow(cn), maxRow(tcn) + 80, "免责声明没有整块挪下去（最后一行对不上）");
+    assert.ok(cellValue(cn, shared, "A101").includes("重要声明"), "「重要声明」横幅没挪到第 101 行");
+    for (const row of [6, 50, 95]) assert.equal(rowHeight(cn, row), 35, `中文页第 ${row} 行行高不对`);
+    // 泰文页：明细第 8~97 行（加了 70 行），合计第 98 行，签收栏第 101 行
+    assert.equal(cellValue(th, shared, "A95"), "30", "泰文页第 30 票没在第 95 行");
+    assert.equal(cellValue(th, shared, "D97"), "丙");
+    assert.ok(cellXmlAnyNs(th, "E98").includes("SUM(E8:E97)"), "泰文页件数合计公式没盖住全部明细");
+    assert.equal(cellValue(th, shared, "E98"), String(30 * 6), "泰文页件数合计不对");
+    assert.ok(cellXmlAnyNs(th, "F98").includes("SUM(F8:F97)"), "泰文页体积合计不是公式或没盖住全部");
+    assert.equal(cellValue(th, shared, "B101"), "2026-12-04", "泰文页签收栏的日期没挪到第 101 行");
+    assert.equal(maxRow(th), maxRow(tth) + 70, "泰文页免责声明没有整块挪下去");
+    // 隔行浅蓝底色接着排：跟第 8 行同一种的是第 10、96 行，跟第 9 行同一种的是第 11、97 行（只看不合并的产品列）
+    const [even, odd] = [(await styleInfo(zip, th, "D8")).fill, (await styleInfo(zip, th, "D9")).fill];
+    assert.notEqual(even, odd, "泰文页明细本来就是隔行两种底色");
+    for (const row of [10, 50, 96]) assert.equal((await styleInfo(zip, th, `D${row}`)).fill, even, `泰文页第 ${row} 行底色没按隔行排`);
+    for (const row of [11, 51, 97]) assert.equal((await styleInfo(zip, th, `D${row}`)).fill, odd, `泰文页第 ${row} 行底色没按隔行排`);
+  });
+
+  await checkAsync("36) 整柜清单明细每一行格子样式统一：运单号不再无故变红、品名不带底色；电话格自动换行；总票数总件数是整数", async () => {
+    /**
+     * 老板 2026-12-04 截图：YW0001826-2、YW0001850-1 两个运单号是红字 —— 模板第 19~22 行运单号格子本来就是红字，
+     * 谁的货落到这几行谁就变红。模板各行样式还有别的乱：第 16~18 行品名带底色、第 19~33 行备注是小号红字。现在统一照第 10 行。
+     */
+    const data = buildDataWithLines(30) as any;
+    data.customers[0].shipments[0].receiverPhone = "063-2125258，063-0026795";
+    const { sheetOf, shared, zip } = await renderZip(data as LastmileExportData, TEMPLATE);
+    const sheet = await sheetOf("sheet1");
+    for (const column of ["A", "B", "C", "D", "E", "F", "G", "N"]) {
+      const first = await styleInfo(zip, sheet, `${column}10`);
+      for (let row = 11; row <= 39; row += 1) {
+        assert.deepEqual(await styleInfo(zip, sheet, `${column}${row}`), first, `第 ${row} 行 ${column} 列的样式跟第 10 行不一样`);
+      }
+    }
+    for (const row of [10, 19, 20, 21, 22, 39]) assert.notEqual((await styleInfo(zip, sheet, `B${row}`)).color, "FFFF0000", `第 ${row} 行运单号是红字`);
+    assert.equal((await styleInfo(zip, sheet, "C17")).fill, 0, "第 17 行品名还带着底色");
+    for (const row of [10, 35, 39]) assert.equal((await styleInfo(zip, sheet, `J${row}`)).wrap, true, `第 ${row} 行电话格没开自动换行`);
+    assert.equal(cellValue(sheet, shared, "J10"), "063-2125258，\n063-0026795", "两个电话没有一行一个（从号码中间断开，司机照着拨容易拨错）");
+    for (const ref of ["L3", "L5"]) assert.equal((await styleInfo(zip, sheet, ref)).numFmt, 1, `${ref} 不是整数格式（总件数会印成「2051.00」）`);
+    assert.equal(cellValue(sheet, shared, "L5"), String((30 * 31) / 2), "总件数不对");
+  });
+
+  await checkAsync("37) 有泰文的格子用 Tahoma（模板自带的泰文字和导出写进去的泰文都管），纯中文的格子还是微软雅黑；样式表原有的字体一个不动", async () => {
+    /**
+     * 老板 2026-12-04 截图：泰文页标题、表头、地址、「ผู้ส่งสินค้า」在他的看表软件里上下标跟字母拆开、带虚线圈；
+     * 同一张单上本来用 Tahoma 的「ใบจัดส่งสินค้า」「ผู้ลงนามรับสินค้า」显示正常 —— 散掉的全是微软雅黑（里面没有泰文字）。
+     */
+    const thaiAddress = "บริษัท วายวายนา อินเตอร์เนชั่นแนล (ไทยแลนด์) จำกัด 10/30 ม.2 สมุทรปราการ 10570";
+    const customer = buildDataWithLines(2, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+    for (const sh of customer.customers[0].shipments) sh.receiverAddress = thaiAddress;
+    const c = await renderZip(customer as LastmileExportData, CUSTOMER_TEMPLATE);
+    const [cn, th] = [await c.sheetOf("sheet1"), await c.sheetOf("sheet2")];
+    for (const [page, xml, ref] of [["中文页", cn, "C4"], ["中文页", cn, "E19"], ["中文页", cn, "A21"], ["中文页", cn, "A2"], ["泰文页", th, "A1"], ["泰文页", th, "A7"], ["泰文页", th, "C4"]] as Array<[string, string, string]>) {
+      assert.ok(/[฀-๿]/.test(cellValue(xml, c.shared, ref)), `${page} ${ref} 里没有泰文，这项数据造错了`);
+      assert.equal((await styleInfo(c.zip, xml, ref)).font, "Tahoma", `${page} ${ref} 有泰文却不是 Tahoma`);
+    }
+    for (const [page, xml, ref] of [["中文页", cn, "A1"], ["中文页", cn, "D6"], ["中文页", cn, "C6"]] as Array<[string, string, string]>) {
+      assert.equal((await styleInfo(c.zip, xml, ref)).font, "微软雅黑", `${page} ${ref} 没有泰文却被换了字体`);
+    }
+    const container = buildDataWithLines(1) as any;
+    container.customers[0].shipments[0].receiverAddress = thaiAddress;
+    const k = await renderZip(container as LastmileExportData, TEMPLATE);
+    const ks = await k.sheetOf("sheet1");
+    assert.equal((await styleInfo(k.zip, ks, "L10")).font, "Tahoma", "整柜清单泰文地址不是 Tahoma");
+    assert.equal((await styleInfo(k.zip, ks, "C10")).font, "微软雅黑", "整柜清单中文品名被换了字体");
+    // 样式表：原有的字体条目一个字不改，只在末尾追加
+    const fontsOf = (xml: string) => [...(/<(?:\w+:)?fonts\b[^>]*>([\s\S]*?)<\/(?:\w+:)?fonts>/.exec(xml)?.[1] ?? "").matchAll(/<(?:\w+:)?font\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:\w+:)?font>)/g)].map((m) => m[0]);
+    const before = fontsOf(await (await JSZip.loadAsync(fs.readFileSync(CUSTOMER_TEMPLATE))).file("xl/styles.xml")!.async("string"));
+    const afterXml = await c.zip.file("xl/styles.xml")!.async("string");
+    const after = fontsOf(afterXml);
+    assert.deepEqual(after.slice(0, before.length), before, "样式表原有的字体被改了");
+    assert.ok(after.length > before.length, "没有追加 Tahoma 字体");
+    assert.equal(Number(/<(?:\w+:)?fonts\b[^>]*\bcount="(\d+)"/.exec(afterXml)?.[1]), after.length, "fonts 的 count 跟实际条数对不上");
+    for (const font of after.slice(before.length)) assert.ok(!/charset/.test(font), `追加的字体还带着字符集（原来是 GB2312）：${font}`);
+  });
+
+  await checkAsync("38) 整柜清单一票不展开时，长宽高按产品对齐：第 k 个长/宽/高是同一种产品的，三列个数一样", async () => {
+    /**
+     * 老板 12-04 的真单子 OOCU7179239：YW0001860-1（卡箍 / 水带，货拆在两个柜，这一票不展开产品行）
+     * 原来长宽高各自去重再拼：长 9 个数、宽 8 个、高 7 个，看不出哪个尺寸是哪件货的。下面是这张订单 10 种产品的真实尺寸。
+     */
+    const real = [
+      [35, 26, 16], [26, 26.5, 12], [51, 26, 24.5], [38.5, 39, 38.5], [37, 37, 38.5],
+      [38.5, 40, 36.5], [39, 39, 35.5], [55, 53, 26.5], [44.5, 43, 38.5], [44, 44, 35.5],
+    ].map(([lengthCm, widthCm, heightCm]) => ({ lengthCm, widthCm, heightCm }));
+    const dims = alignedProductDims(real);
+    const parts = (v: unknown) => String(v).split("/");
+    assert.deepEqual([parts(dims.lengthCm).length, parts(dims.widthCm).length, parts(dims.heightCm).length], [10, 10, 10], `三列个数对不上：${JSON.stringify(dims)}`);
+    assert.equal(dims.lengthCm, "35/26/51/38.5/37/38.5/39/55/44.5/44");
+    assert.equal(dims.widthCm, "26/26.5/26/39/37/40/39/53/43/44");
+    assert.equal(dims.heightCm, "16/12/24.5/38.5/38.5/36.5/35.5/26.5/38.5/35.5");
+    // 长宽高三样都一样的产品只列一次；全都一样就是三个数字（数字格，不是文本）
+    assert.deepEqual(alignedProductDims([{ lengthCm: 60, widthCm: 40, heightCm: 30 }, { lengthCm: 60, widthCm: 40, heightCm: 30 }]), { lengthCm: 60, widthCm: 40, heightCm: 30 });
+    assert.deepEqual(alignedProductDims([{ lengthCm: 60, widthCm: 40, heightCm: 30 }, { lengthCm: 50, widthCm: 40, heightCm: 30 }, { lengthCm: 60, widthCm: 40, heightCm: 30 }]), { lengthCm: "60/50", widthCm: "40/40", heightCm: "30/30" });
+    // 某一样没填写「-」占位，位置不错开；三样都没填的产品不占位置；整票都没填就是没有
+    assert.deepEqual(alignedProductDims([{ lengthCm: 60, widthCm: 40, heightCm: null }, { lengthCm: null, widthCm: null, heightCm: null }, { lengthCm: 50, widthCm: 35, heightCm: 25 }]), { lengthCm: "60/50", widthCm: "40/35", heightCm: "-/25" });
+    assert.deepEqual(alignedProductDims([{ lengthCm: null, widthCm: null, heightCm: null }]), {});
+    assert.deepEqual(alignedProductDims([]), {});
+    // 导到整柜清单上：一种产品占一行，长宽高三格都是 10 行、开自动换行，行高撑到放得下 10 行
+    const data = buildData({ lengthCm: dims.lengthCm ?? null, widthCm: dims.widthCm ?? null, heightCm: dims.heightCm ?? null });
+    const { sheetOf, shared, zip } = await renderZip(data, TEMPLATE);
+    const sheet = await sheetOf("sheet1");
+    for (const ref of ["G10", "H10", "I10"]) {
+      assert.equal(cellValue(sheet, shared, ref).split("\n").length, 10, `${ref} 不是一种产品一行`);
+      assert.equal((await styleInfo(zip, sheet, ref)).wrap, true, `${ref} 没开自动换行，10 行挤在一行里看不全`);
+    }
+    assert.equal(cellValue(sheet, shared, "G10").split("\n")[3], "38.5", "第 4 种产品的长不对");
+    assert.equal(cellValue(sheet, shared, "H10").split("\n")[3], "39", "第 4 种产品的宽不对");
+    assert.equal(cellValue(sheet, shared, "I10").split("\n")[3], "38.5", "第 4 种产品的高不对");
+    const height = rowHeight(sheet, 10);
+    assert.ok(height != null && height >= 10 * 13 * 1.35, `行高 ${height} 放不下 10 行`);
+    // 整柜清单接口真的用的是它（超管运单列表照旧用 summarizeOrderProductDims，不归这里管）
+    const route = fs.readFileSync(path.join(__dirname, "..", "apps", "api", "src", "modules", "loading-manifests", "routes.ts"), "utf8");
+    assert.match(route, /const sizes = alignedProductDims\(products\);/, "整柜清单接口没用按产品对齐的长宽高");
+    for (const key of ["lengthCm", "widthCm", "heightCm"]) assert.match(route, new RegExp(`${key}: sizes\\.${key} \\?\\? null,`), `整柜清单的 ${key} 不是按产品对齐的那份`);
+  });
+
+  await checkAsync("39) 模板里别的公式也跟着加行挪：引用明细区的范围撑长，引用明细区上面的不动", async () => {
+    // 现在模板的公式只有合计（代码会重写），这项防的是以后有人往模板里加公式：不跟着挪就静默算错行
+    const zipped = await JSZip.loadAsync(fs.readFileSync(CUSTOMER_TEMPLATE));
+    const xml = await zipped.file("xl/worksheets/sheet1.xml")!.async("string");
+    // ⚠️ 用函数替换：替换串里的「$E$16」会被当成「第 1 段匹配 + 6」（第一版就这么把模板写坏了）
+    const patched = xml.replace(/(<x:c r="H17"[^>]*?)\s*\/>/, (_m, open: string) => `${open}><x:f>SUM(E6:E15)+E3+$E$16</x:f><x:v>0</x:v></x:c>`);
+    assert.notEqual(patched, xml, "模板 H17 的写法变了，这项没造出数据");
+    zipped.file("xl/worksheets/sheet1.xml", patched);
+    const template = await zipped.generateAsync({ type: "uint8array" });
+    const data = buildDataWithLines(12, { scope: "customer", deliveryDate: "2026-12-04" });
+    const out = await JSZip.loadAsync(await buildLastmileTemplateWorkbook(data, template));
+    const cn = await out.file("xl/worksheets/sheet1.xml")!.async("string");
+    // 12 行 → 加 2 行：第 17 行挪到第 19 行；SUM(E6:E15) → SUM(E6:E17)；E3 在上面不动；$E$16（合计）→ $E$18
+    assert.ok(cellXmlAnyNs(cn, "H19").includes("SUM(E6:E17)+E3+$E$18"), `公式没跟着挪：${cellXmlAnyNs(cn, "H19")}`);
+  });
+
   await checkAsync("17) 撑开行高不许把 row 标签写坏：customHeight 在、序号件数合计照旧", async () => {
     const { sheetOf, shared } = await renderZip(buildMixedNameData("customer"), CUSTOMER_TEMPLATE);
     const cn = await sheetOf("sheet1");
@@ -1221,10 +1464,10 @@ async function main(): Promise<void> {
 main()
   .then(() => {
     if (failures.length > 0) {
-      console.error(`\n${failures.length}/34 项不通过：${failures.join("；")}`);
+      console.error(`\n${failures.length}/39 项不通过：${failures.join("；")}`);
       process.exit(1);
     }
-    console.log("整柜拆柜派送清单导出：34 项全部通过");
+    console.log("整柜拆柜派送清单导出：39 项全部通过");
   })
   .catch((error) => {
     console.error(error);

@@ -35,14 +35,14 @@ async function build(scope: "container" | "customer", itemName: string, count = 
 }
 const rowHeight = (sheet: XLSX.WorkSheet, row: number) => Number(sheet["!rows"]?.[row - 1]?.hpt);
 /**
- * 样式表只许在 borders / cellXfs 末尾追加条目，别的一个字不许动（2026-10-07 起：合并区域里面去边框、统一底色
- * 靠追加克隆样式，见 exportDispatchWorkbooks.ts 的 CellStyleEditor）。
+ * 样式表只许在 fonts / borders / cellXfs 末尾追加条目，别的一个字不许动（2026-10-07 起：合并区域里面去边框、统一底色
+ * 靠追加克隆样式，见 exportDispatchWorkbooks.ts 的 CellStyleEditor；2026-12-04 起有泰文的格子换 Tahoma，追加字体）。
  * 单元格是按「第几个样式」引用的，原有条目改一个字，模板里引用它的格子全跟着变。
  */
 function assertStylesOnlyAppended(after: string, before: string, label: string): void {
-  const blocks: Array<[string, string]> = [["borders", "border"], ["cellXfs", "xf"]];
+  const blocks: Array<[string, string]> = [["fonts", "font"], ["borders", "border"], ["cellXfs", "xf"]];
   const strip = (xml: string) => blocks.reduce((x, [b]) => x.replace(new RegExp(`<(?:\\w+:)?${b}\\b[\\s\\S]*?<\\/(?:\\w+:)?${b}>`), `<${b}/>`), xml);
-  assert.equal(strip(after), strip(before), `${label}：样式表 borders / cellXfs 以外的部分被动了`);
+  assert.equal(strip(after), strip(before), `${label}：样式表 fonts / borders / cellXfs 以外的部分被动了`);
   for (const [b, item] of blocks) {
     const list = (xml: string) => [...(new RegExp(`<(?:\\w+:)?${b}\\b[^>]*>([\\s\\S]*?)<\\/(?:\\w+:)?${b}>`).exec(xml)?.[1] ?? "")
       .matchAll(new RegExp(`<(?:\\w+:)?${item}\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/(?:\\w+:)?${item}>)`, "g"))].map((m) => m[0]);
@@ -102,7 +102,7 @@ async function main() {
       }
     }
   });
-  await check("5 template font/column changes drive height, including cloned pages", async () => {
+  await check("5 template font/column changes drive height, including added rows", async () => {
     const zipped = await JSZip.loadAsync(await template("container"));
     const styles = await zipped.file("xl/styles.xml")!.async("string");
     zipped.file("xl/styles.xml", styles.replace(/<sz val="13"\s*\/>/g, '<sz val="18"/>'));
@@ -111,25 +111,28 @@ async function main() {
     const baseHeight = rowHeight(base.book.Sheets[base.book.SheetNames[0]], 10);
     const largeHeight = rowHeight(larger.book.Sheets[larger.book.SheetNames[0]], 10);
     assert.ok(largeHeight > baseHeight, `模板改成18pt后行高没变 ${baseHeight}/${largeHeight}`);
-    assert.equal(rowHeight(larger.book.Sheets[larger.book.SheetNames[1]], 10), largeHeight, "续页未使用实际字体");
+    // 26 票时一张表放下（2026-12-04 起往下加行，不再复制续页）：加出来的第 35 行也要按实际字体估高
+    assert.equal(larger.book.SheetNames.length, 1, "26 票的整柜清单应该只有一张表");
+    assert.equal(rowHeight(larger.book.Sheets[larger.book.SheetNames[0]], 35), largeHeight, "加出来的行没按实际字体估高");
     const xml = await zipped.file("xl/worksheets/sheet1.xml")!.async("string");
     zipped.file("xl/worksheets/sheet1.xml", xml.replace(/(<col\b[^>]*min="3"[^>]*width=")[^"]+/, '$112'));
     const narrow = await build("container", longName, 1, await zipped.generateAsync({ type: "uint8array" }));
     assert.ok(rowHeight(narrow.book.Sheets[narrow.book.SheetNames[0]], 10) > largeHeight, "实际列宽没参与估高");
   });
-  await check("6 26 shipments keep every name, dimensions, quantities and page totals", async () => {
+  await check("6 26 shipments: one sheet per kind, every name/dimension/quantity kept, totals cover all rows", async () => {
     for (const scope of ["customer", "container"] as const) {
       const { book } = await build(scope, longName, 26);
-      assert.equal(book.SheetNames.length, scope === "container" ? 2 : 6);
+      // 2026-12-04 起不再按行数复制续页：一个柜一张清单；一个收货地址中文、泰文各一张，装不下就往下加行
+      assert.equal(book.SheetNames.length, scope === "container" ? 1 : 2);
       const qtyCol = scope === "container" ? "D" : "E", volumeCol = scope === "container" ? "E" : "F", weightCol = scope === "container" ? "F" : "G";
       for (let i = 0; i < book.SheetNames.length; i++) {
-        const page = scope === "container" ? i : Math.floor(i / 2), cap = scope === "container" ? 25 : 10;
-        const row = scope === "container" ? 10 : i % 2 === 0 ? 6 : 8, col = scope === "container" ? "C" : "D", total = scope === "container" ? 35 : i % 2 === 0 ? 16 : 28;
-        const s = book.Sheets[book.SheetNames[i]], count = Math.min(cap, 26 - page * cap);
+        const row = scope === "container" ? 10 : i === 0 ? 6 : 8, col = scope === "container" ? "C" : "D", total = row + 26;
+        const s = book.Sheets[book.SheetNames[i]], count = 26;
         for (let j = 0; j < count; j++) {
           assert.equal(s[`${col}${row + j}`].v, longName); assert.equal(s[`${qtyCol}${row + j}`].v, 2);
           assert.equal(s[`${volumeCol}${row + j}`].v, 0.048); assert.equal(s[`${weightCol}${row + j}`].v, 19.76);
-          if (scope === "container") assert.equal(s[`G${row + j}`].v, "60/50");
+          // 多尺寸一种产品占一行（2026-12-04）
+          if (scope === "container") assert.equal(s[`G${row + j}`].v, "60\n50");
         }
         assert.equal(s[`${volumeCol}${total}`].v, Math.round(count * 0.048 * 1e6) / 1e6);
         assert.equal(s[`${weightCol}${total}`].v, Math.round(count * 19.76 * 100) / 100);

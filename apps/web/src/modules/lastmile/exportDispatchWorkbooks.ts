@@ -146,6 +146,8 @@ function escapeRegExp(value: string): string {
 
 class SharedStringsEditor {
   private readonly additions: string[] = [];
+  /** textAt 用的缓存：模板原有那几条的文字；blankOriginal / replaceInOriginal 改过以后作废 */
+  private originalTexts: string[] | null = null;
   private readonly originalCount: number;
   private readonly originalUniqueCount: number;
   private readonly prefix: string;
@@ -165,6 +167,7 @@ class SharedStringsEditor {
    */
   blankOriginal(match: (text: string) => boolean): Set<number> {
     const p = escapeRegExp(this.prefix);
+    this.originalTexts = null;
     const blanked = new Set<number>();
     let index = 0;
     this.xml = this.xml.replace(new RegExp(`<${p}si\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/${p}si>)`, "g"), (block) => {
@@ -185,6 +188,7 @@ class SharedStringsEditor {
    */
   replaceInOriginal(from: string, to: string): number {
     const p = escapeRegExp(this.prefix);
+    this.originalTexts = null;
     let changed = 0;
     this.xml = this.xml.replace(new RegExp(`(<${p}t\\b[^>]*>)([\\s\\S]*?)(<\\/${p}t>)`, "g"), (whole, open: string, body: string, close: string) => {
       if (!body.includes(from)) return whole;
@@ -198,6 +202,18 @@ class SharedStringsEditor {
     const index = this.originalUniqueCount + this.additions.length;
     this.additions.push(String(value ?? ""));
     return index;
+  }
+
+  /** 第 index 条共享字符串的文字（模板原有的按当前内容读，含 blankOriginal / replaceInOriginal 改过的；导出新加的读 additions） */
+  textAt(index: number): string {
+    if (index >= this.originalUniqueCount) return this.additions[index - this.originalUniqueCount] ?? "";
+    if (!this.originalTexts) {
+      const p = escapeRegExp(this.prefix);
+      this.originalTexts = [...this.xml.matchAll(new RegExp(`<${p}si\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/${p}si>)`, "g"))].map((block) => unescapeXml(
+        [...block[0].matchAll(new RegExp(`<${p}t\\b[^>]*>([\\s\\S]*?)<\\/${p}t>`, "g"))].map((m) => m[1]).join(""),
+      ));
+    }
+    return this.originalTexts[index] ?? "";
   }
 
   finish(): string {
@@ -241,10 +257,19 @@ function appendToStyleList(xml: string, name: string, items: string[], count: nu
 const BORDER_EDGES = ["left", "right", "top", "bottom"] as const;
 type BorderEdge = (typeof BORDER_EDGES)[number];
 
+/** 给 XML 元素的开始标签设一个属性（有就改值，没有就加在标签名后面） */
+function setXmlAttribute(element: string, name: string, value: string): string {
+  return new RegExp(`\\b${name}="[^"]*"`).test(element)
+    ? element.replace(new RegExp(`\\b${name}="[^"]*"`), `${name}="${value}"`)
+    : element.replace(/^<([\w.:-]+)/, `<$1 ${name}="${value}"`);
+}
+
 class CellStyleEditor {
   private readonly prefix: string;
+  private readonly fonts: string[];
   private readonly borders: string[];
   private readonly xfs: string[];
+  private readonly addedFonts: string[] = [];
   private readonly addedBorders: string[] = [];
   private readonly addedXfs: string[] = [];
   private readonly cache = new Map<string, number>();
@@ -254,8 +279,95 @@ class CellStyleEditor {
   constructor(private readonly xml: string) {
     this.prefix = xmlPrefix(xml, "styleSheet");
     const p = escapeRegExp(this.prefix);
+    this.fonts = [...xmlBlock(xml, "fonts").matchAll(new RegExp(`<${p}font\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/${p}font>)`, "g"))].map((m) => m[0]);
     this.borders = [...xmlBlock(xml, "borders").matchAll(new RegExp(`<${p}border\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/${p}border>)`, "g"))].map((m) => m[0]);
     this.xfs = [...xmlBlock(xml, "cellXfs").matchAll(new RegExp(`<${p}xf\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/${p}xf>)`, "g"))].map((m) => m[0]);
+  }
+
+  private fontAt(index: number): string | undefined {
+    return index < this.fonts.length ? this.fonts[index] : this.addedFonts[index - this.fonts.length];
+  }
+
+  /**
+   * 照 style 克隆一个样式，只改 mutate 改的那一点（2026-12-04 起换字体、开自动换行、改数字格式都走这里）。
+   * 改完跟原来一样就不克隆；同一个 key 只克隆一次。跟 restyle 一样只在末尾追加，原有条目一个字不动。
+   */
+  private cloneXf(style: number, key: string, mutate: (xf: string) => string): number {
+    const xf = this.xfAt(style);
+    if (!xf) throw new Error(`模板格式不符：找不到第 ${style} 号单元格样式`);
+    const cached = this.cache.get(key);
+    if (cached !== undefined) return cached;
+    const clone = mutate(xf);
+    if (clone === xf) {
+      this.cache.set(key, style);
+      return style;
+    }
+    const index = this.xfs.length + this.addedXfs.length;
+    this.addedXfs.push(clone);
+    this.cache.set(key, index);
+    return index;
+  }
+
+  /**
+   * 跟 style 一样、只是字体换成 fontName（2026-12-04）。
+   * 为什么：模板几乎全用「微软雅黑」，里面没有泰文字。老板用的看表软件遇到泰文就把上下标拆散，
+   * 字旁边带着虚线圈（截图：泰文页标题、表头、地址、「ผู้ส่งสินค้า」）；模板里本来就用 Tahoma 的几格
+   * （「ใบจัดส่งสินค้า」「ผู้ลงนามรับสินค้า」）在同一个软件里显示正常。Tahoma 苹果、Windows 都自带，有泰文字。
+   * 新字体只换名字，去掉字符集（原来是 GB2312）和主题字体，字号、粗细、颜色不变。
+   */
+  withFont(style: number, fontName: string): number {
+    const p = escapeRegExp(this.prefix);
+    return this.cloneXf(style, `font:${style}:${fontName}`, (xf) => {
+      const fontId = Number(/\bfontId="(\d+)"/.exec(xf)?.[1] ?? 0);
+      const font = this.fontAt(fontId);
+      if (!font) throw new Error(`模板格式不符：找不到第 ${fontId} 号字体`);
+      if (new RegExp(`<${p}name\\b[^>]*\\bval="([^"]*)"`).exec(font)?.[1] === fontName) return xf;
+      let clone = font
+        .replace(new RegExp(`<${p}charset\\b[^>]*\\/>`, "g"), "")
+        .replace(new RegExp(`<${p}scheme\\b[^>]*\\/>`, "g"), "");
+      const named = escapeXml(fontName);
+      if (new RegExp(`<${p}name\\b`).test(clone)) {
+        clone = clone.replace(new RegExp(`(<${p}name\\b[^>]*\\bval=")[^"]*(")`), `$1${named}$2`);
+      } else if (/\/>$/.test(clone)) {
+        clone = clone.replace(/\s*\/>$/, `><${this.prefix}name val="${named}"/></${this.prefix}font>`);
+      } else {
+        clone = clone.replace(new RegExp(`<\\/${p}font>$`), `<${this.prefix}name val="${named}"/></${this.prefix}font>`);
+      }
+      const existing = this.fonts.indexOf(clone);
+      const added = this.addedFonts.indexOf(clone);
+      let newFontId: number;
+      if (existing >= 0) newFontId = existing;
+      else if (added >= 0) newFontId = this.fonts.length + added;
+      else {
+        newFontId = this.fonts.length + this.addedFonts.length;
+        this.addedFonts.push(clone);
+      }
+      return setXmlAttribute(setXmlAttribute(xf, "fontId", String(newFontId)), "applyFont", "1");
+    });
+  }
+
+  /** 跟 style 一样、只是格子里的字自动换行（2026-12-04：整柜清单的电话格，两个号码挤不下会冒出格子压到地址上） */
+  withWrapText(style: number): number {
+    const p = escapeRegExp(this.prefix);
+    return this.cloneXf(style, `wrap:${style}`, (xf) => {
+      const alignment = new RegExp(`<${p}alignment\\b[^>]*?\\/?>`).exec(xf)?.[0];
+      if (alignment && /\bwrapText="(?:1|true)"/.test(alignment)) return xf;
+      const withWrap = alignment
+        ? xf.replace(alignment, setXmlAttribute(alignment, "wrapText", "1"))
+        : (/\/>$/.test(xf)
+          ? xf.replace(/\s*\/>$/, `><${this.prefix}alignment wrapText="1"/></${this.prefix}xf>`)
+          : xf.replace(new RegExp(`(<${p}xf\\b[^>]*>)`), `$1<${this.prefix}alignment wrapText="1"/>`));
+      return setXmlAttribute(withWrap, "applyAlignment", "1");
+    });
+  }
+
+  /** 跟 style 一样、只是数字格式换成 numFmtId（内置格式号，1 = 整数「0」）。2026-12-04：总件数印成「2051.00」 */
+  withNumberFormat(style: number, numFmtId: number): number {
+    return this.cloneXf(style, `numfmt:${style}:${numFmtId}`, (xf) => (
+      Number(/\bnumFmtId="(\d+)"/.exec(xf)?.[1] ?? 0) === numFmtId
+        ? xf
+        : setXmlAttribute(setXmlAttribute(xf, "numFmtId", String(numFmtId)), "applyNumberFormat", "1")
+    ));
   }
 
   /** 第 index 号样式（模板原有的或这次追加的；补格子算出的新样式会被再处理一次，必须查得到 —— 复核实测会崩） */
@@ -313,14 +425,9 @@ class CellStyleEditor {
       this.cache.set(key, style);
       return style;
     }
-    const setAttribute = (element: string, name: string, value: string): string => (
-      new RegExp(`\\b${name}="[^"]*"`).test(element)
-        ? element.replace(new RegExp(`\\b${name}="[^"]*"`), `${name}="${value}"`)
-        : element.replace(/^<([\w.:-]+)/, `<$1 ${name}="${value}"`)
-    );
     let clone = xf;
-    if (newBorderId !== borderId) clone = setAttribute(setAttribute(clone, "borderId", String(newBorderId)), "applyBorder", "1");
-    if (fillChanges) clone = setAttribute(setAttribute(clone, "fillId", String(fillId)), "applyFill", "1");
+    if (newBorderId !== borderId) clone = setXmlAttribute(setXmlAttribute(clone, "borderId", String(newBorderId)), "applyBorder", "1");
+    if (fillChanges) clone = setXmlAttribute(setXmlAttribute(clone, "fillId", String(fillId)), "applyFill", "1");
     const index = this.xfs.length + this.addedXfs.length;
     this.addedXfs.push(clone);
     this.cache.set(key, index);
@@ -329,8 +436,10 @@ class CellStyleEditor {
 
   finish(): string {
     if (this.addedXfs.length === 0) return this.xml;
-    const withBorders = appendToStyleList(this.xml, "borders", this.addedBorders, this.borders.length + this.addedBorders.length);
-    return appendToStyleList(withBorders, "cellXfs", this.addedXfs, this.xfs.length + this.addedXfs.length);
+    let output = this.xml;
+    if (this.addedFonts.length > 0) output = appendToStyleList(output, "fonts", this.addedFonts, this.fonts.length + this.addedFonts.length);
+    if (this.addedBorders.length > 0) output = appendToStyleList(output, "borders", this.addedBorders, this.borders.length + this.addedBorders.length);
+    return appendToStyleList(output, "cellXfs", this.addedXfs, this.xfs.length + this.addedXfs.length);
   }
 }
 
@@ -445,6 +554,31 @@ function setDimensionCell(
   if (value == null || value === "") return sheetXml;
   if (typeof value === "number") return Number.isFinite(value) ? setNumberCell(sheetXml, ref, value) : sheetXml;
   return setTextCell(sheetXml, ref, value, strings);
+}
+
+/**
+ * 整柜清单的长 / 宽 / 高格（2026-12-04）：数字照旧一格一个数；「35/26/51」这种多尺寸改成一种产品占一行，
+ * 格子开自动换行、行高按行数撑开（一张订单的产品尺寸按产品对齐，见后端 aligned-product-dims.ts）。
+ */
+function setStackedDimensionCell(
+  sheetXml: string,
+  column: string,
+  row: number,
+  value: number | string | null | undefined,
+  strings: SharedStringsEditor,
+  styles: CellStyleEditor,
+  fonts: TemplateFonts,
+): string {
+  if (typeof value !== "string" || !value.includes("/")) return setDimensionCell(sheetXml, `${column}${row}`, value, strings);
+  const ref = `${column}${row}`;
+  const text = value.split("/").map((part) => part.trim()).join("\n");
+  // 字号要在换样式之前量（换完是追加的新样式，量不到模板里的字号）
+  const fontSize = cellFontSize(sheetXml, ref, fonts);
+  const width = columnWidthOf(sheetXml, column) * Math.min(1, fonts.normalSize / fontSize);
+  let xml = setTextCell(sheetXml, ref, text, strings);
+  xml = setCellStyle(xml, ref, styles.withWrapText(cellStyleOf(xml, ref)));
+  const height = wrapRowHeight(text, width, rowHeightOf(xml, row), fontSize);
+  return height == null ? xml : setRowHeight(xml, row, height);
 }
 
 function setFormulaCell(sheetXml: string, ref: string, formula: string, cachedValue: number): string {
@@ -763,41 +897,11 @@ function groupByShipment(lines: TemplateLine[]): TemplateLine[][] {
 }
 
 /**
- * 分页：一票的几行**不拆到两页**（2026-10-07，老板：参考仓库装柜表，一票的唛头/运单号合并成一格；整柜清单和客户签收单都用）。
- *
- * 合并格子不能跨工作表，原来按 25 行硬切会把「驱蚊饼 / 挂帽架」这种一票两行切到两页，
- * 司机翻页才看得到同一票的另一半。现在这一页放不下整票就整票挪到下一页（本页留空行）。
- * 一票自己就超过一页（> pageSize 行）时没法不拆，只能按页切开，每页各自合并。
- * 每票只有一行时，跟原来每满 pageSize 行切一刀的分法结果完全一样。
+ * 客户签收单按收货地址（站点）分组：一个地址一张中文、一张泰文（2026-12-04 起不再按行数分页）。
+ * 同一客户这次要送几个地址时，收货人不一样、各签各的；客户模板的表头也只有一个地址栏。
+ * 每组保留第一次出现的顺序，组内保留原运单顺序；同一票的收货人/地址相同，一定在同一组里。
  */
-function paginateKeepingShipments(lines: TemplateLine[], pageSize: number): TemplateLine[][] {
-  if (lines.length === 0) return [[]];
-  const pages: TemplateLine[][] = [];
-  let current: TemplateLine[] = [];
-  for (const group of groupByShipment(lines)) {
-    if (current.length > 0 && current.length + group.length > pageSize) {
-      pages.push(current);
-      current = [];
-    }
-    let rest = group;
-    while (current.length + rest.length > pageSize) {
-      const room = pageSize - current.length;
-      pages.push([...current, ...rest.slice(0, room)]);
-      current = [];
-      rest = rest.slice(room);
-    }
-    current.push(...rest);
-  }
-  if (current.length > 0) pages.push(current);
-  return pages;
-}
-
-/**
- * 同一客户可能有多个收货人或地址。客户模板的表头只有一个地址栏，不能把不同站点
- * 硬塞进固定行高的备注格（会遮挡下一行），所以先按站点分组，再按模板容量分页。
- * 每组保留第一次出现的顺序，组内保留原运单顺序。
- */
-function paginateCustomerLines(lines: TemplateLine[], pageSize: number): TemplateLine[][] {
+function groupCustomerLinesByStop(lines: TemplateLine[]): TemplateLine[][] {
   if (lines.length === 0) return [[]];
   const stops = new Map<string, TemplateLine[]>();
   for (const line of lines) {
@@ -806,8 +910,160 @@ function paginateCustomerLines(lines: TemplateLine[], pageSize: number): Templat
     if (stopLines) stopLines.push(line);
     else stops.set(key, [line]);
   }
-  // 同一票的几行不拆到两页（2026-10-07，同整柜清单，见 paginateKeepingShipments）；同一票的收货人/地址相同，一定在同一个站点组里
-  return [...stops.values()].flatMap((stopLines) => paginateKeepingShipments(stopLines, pageSize));
+  return [...stops.values()];
+}
+
+/* ==========================================================================
+   往表里加行（2026-12-04，老板：「东一个西一个」）
+   --------------------------------------------------------------------------
+   原来模板的明细行数写死（中文签收单 10 行、泰文 20 行、整柜清单 25 行），装满就把整张表复制一份接着写：
+   一家客户拆成好几张签收单、中文泰文交替排、每张只合计自己那几行、客户要签好几次。
+   现在货多了就在模板明细区里加行，下面的合计、签字栏、免责声明整块往下挪，一家客户 / 一个柜永远只有一张。
+   挪的时候行号、格子位置、合并区域、公式引用、dimension 一起改；加出来的行照抄明细区里一行的格子样式和行高（不带值），
+   那一行自己的横向合并（整柜清单每行的 J:K 电话、L:M 地址）也给新行抄一份。
+   ========================================================================== */
+
+/** 「E15」这种格子引用：行号 ≥ from 的往下挪 count 行 */
+function shiftCellRef(ref: string, from: number, count: number): string {
+  const m = /^([A-Z]+)(\d+)$/.exec(ref);
+  if (!m) return ref;
+  const row = Number(m[2]);
+  return row >= from ? `${m[1]}${row + count}` : ref;
+}
+
+/** 合并区域 / 范围：整块在 from 及以下的整体下挪；上边在上面、下边在下面（跨过插入处）的把下边撑长 */
+function shiftRangeRef(ref: string, from: number, count: number): string {
+  const [start, end] = ref.split(":");
+  if (end === undefined) return shiftCellRef(start, from, count);
+  return `${shiftCellRef(start, from, count)}:${shiftCellRef(end, from, count)}`;
+}
+
+/** 公式里的格子引用跟着挪（模板里只有 SUM(E6:E15) 这种；函数名后面紧跟「(」，不会被当成格子） */
+function shiftFormulaRows(formula: string, from: number, count: number): string {
+  return formula.replace(/(^|[^A-Za-z0-9_$.'"])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![\dA-Za-z_(])/g, (whole, lead: string, colAbs: string, col: string, rowAbs: string, row: string) => (
+    Number(row) >= from ? `${lead}${colAbs}${col}${rowAbs}${Number(row) + count}` : whole
+  ));
+}
+
+/**
+ * 在第 before 行前面插 count 行空行（第 before 行和下面的整体往下挪）。新行照抄第 sourceRow 行（必须在 before 上面）的
+ * 行属性和格子样式，值、公式、类型都去掉；超过第 lastColumn 列的格子不抄（整柜模板表格右边还散着几个没用的格子）。
+ */
+function insertRowsLike(sheetXml: string, before: number, count: number, sourceRow: number, lastColumn: number): string {
+  if (count <= 0) return sheetXml;
+  if (sourceRow >= before) throw new Error("加行时照抄的那一行必须在插入位置上面");
+  const rowTag = `${xmlPrefix(sheetXml, "row")}row`;
+  const cellTag = `${xmlPrefix(sheetXml, "c")}c`;
+  const rowElement = new RegExp(`<${escapeRegExp(rowTag)}\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${escapeRegExp(rowTag)}>)`, "g");
+  const cellElement = new RegExp(`<${escapeRegExp(cellTag)}\\b([^>]*?)(?:\\/>|>[\\s\\S]*?<\\/${escapeRegExp(cellTag)}>)`, "g");
+  const rowNumberOf = (attributes: string) => Number(/\br="(\d+)"/.exec(attributes)?.[1] ?? 0);
+  const source = [...sheetXml.matchAll(rowElement)].find((m) => rowNumberOf(m[1]) === sourceRow);
+  if (!source) throw new Error(`模板格式不符：找不到第 ${sourceRow} 行`);
+  const blankRow = (row: number): string => {
+    const cells = [...(source[2] ?? "").matchAll(cellElement)].flatMap((cell) => {
+      const ref = /\br="([A-Z]+)\d+"/.exec(cell[1]);
+      if (!ref || columnNumber(ref[1]) > lastColumn) return [];
+      const style = /\bs="(\d+)"/.exec(cell[1])?.[1];
+      return [`<${cellTag} r="${ref[1]}${row}"${style ? ` s="${style}"` : ""}/>`];
+    });
+    return `<${rowTag}${source[1].replace(/\br="\d+"/, `r="${row}"`)}>${cells.join("")}</${rowTag}>`;
+  };
+  const added = Array.from({ length: count }, (_, i) => blankRow(before + i)).join("");
+  let inserted = false;
+  let output = sheetXml.replace(rowElement, (whole, attributes: string, body: string | undefined) => {
+    const row = rowNumberOf(attributes);
+    if (row < before) return whole;
+    const shiftedAttributes = attributes.replace(/\br="\d+"/, `r="${row + count}"`);
+    const shiftedBody = (body ?? "").replace(/\br="([A-Z]+)(\d+)"/g, (_m, column: string, cellRow: string) => `r="${column}${Number(cellRow) + count}"`);
+    const element = body === undefined ? `<${rowTag}${shiftedAttributes}/>` : `<${rowTag}${shiftedAttributes}>${shiftedBody}</${rowTag}>`;
+    if (inserted) return element;
+    inserted = true;
+    return `${added}${element}`;
+  });
+  if (!inserted) throw new Error(`模板格式不符：第 ${before} 行以下没有行，没法往中间加行`);
+  const fTag = `${xmlPrefix(output, "f")}f`;
+  output = output.replace(new RegExp(`(<${escapeRegExp(fTag)}\\b[^>]*>)([^<]*)(<\\/${escapeRegExp(fTag)}>)`, "g"), (_m, open: string, formula: string, close: string) => (
+    `${open}${escapeXml(shiftFormulaRows(unescapeXml(formula), before, count))}${close}`
+  ));
+  const dimensionTag = `${xmlPrefix(output, "dimension")}dimension`;
+  output = output.replace(new RegExp(`(<${escapeRegExp(dimensionTag)}\\b[^>]*\\bref=")([^"]+)(")`), (_m, open: string, ref: string, close: string) => `${open}${shiftRangeRef(ref, before, count)}${close}`);
+  // 合并区域：挪 / 撑长；照抄那一行自己的单行合并给每个新行抄一份
+  const mergeTag = `${xmlPrefix(output, "mergeCells")}mergeCells`;
+  const mergeCellTag = `${xmlPrefix(output, "mergeCell")}mergeCell`;
+  const mergeBlock = new RegExp(`<${escapeRegExp(mergeTag)}\\b([^>]*)>([\\s\\S]*?)<\\/${escapeRegExp(mergeTag)}>`).exec(output);
+  if (mergeBlock) {
+    const refs = [...mergeBlock[2].matchAll(new RegExp(`<${escapeRegExp(mergeCellTag)}\\b[^>]*?\\bref="([^"]+)"[^>]*?\\/>`, "g"))].map((m) => m[1]);
+    const copies: string[] = [];
+    for (const ref of refs) {
+      const range = parseRange(ref);
+      if (!range || range.r1 !== sourceRow || range.r2 !== sourceRow) continue;
+      for (let i = 0; i < count; i += 1) copies.push(`${columnName(range.c1)}${before + i}:${columnName(range.c2)}${before + i}`);
+    }
+    const items = [...refs.map((ref) => shiftRangeRef(ref, before, count)), ...copies].map((ref) => `<${mergeCellTag} ref="${ref}"/>`);
+    const attributes = /\bcount="\d+"/.test(mergeBlock[1]) ? mergeBlock[1].replace(/\bcount="\d+"/, `count="${items.length}"`) : mergeBlock[1];
+    output = output.replace(mergeBlock[0], `<${mergeTag}${attributes}>${items.join("")}</${mergeTag}>`);
+  }
+  return output;
+}
+
+/** 某一行每个格子的样式号（列名 → 样式），没写 s 的不算 */
+function rowStyles(sheetXml: string, row: number): Map<string, number> {
+  const styles = new Map<string, number>();
+  const tag = `${xmlPrefix(sheetXml, "c")}c`;
+  for (const m of sheetXml.matchAll(new RegExp(`<${escapeRegExp(tag)}\\b([^>]*?\\br="([A-Z]+)${row}"[^>]*?)\\/?>`, "g"))) {
+    const style = /\bs="(\d+)"/.exec(m[1])?.[1];
+    if (style) styles.set(m[2], Number(style));
+  }
+  return styles;
+}
+
+/** 把第 row 行的格子样式换成 styles 里给的（只改已有的格子，给的列以外不动） */
+function setRowStyles(sheetXml: string, row: number, styles: Map<string, number>): string {
+  const tag = `${xmlPrefix(sheetXml, "c")}c`;
+  return sheetXml.replace(new RegExp(`<${escapeRegExp(tag)}\\b([^>]*?\\br="([A-Z]+)${row}"[^>]*?)(\\s*\\/?)>`, "g"), (whole, attributes: string, column: string, closing: string) => {
+    const style = styles.get(column);
+    if (style === undefined) return whole;
+    return `<${tag}${attributes.replace(/\s+s="\d+"/, "")} s="${style}"${closing}>`;
+  });
+}
+
+/** 把某一格的样式换成 style（格子必须存在） */
+function setCellStyle(sheetXml: string, ref: string, style: number): string {
+  const tag = `${xmlPrefix(sheetXml, "c")}c`;
+  const pattern = new RegExp(`<${escapeRegExp(tag)}\\b([^>]*?\\br="${escapeRegExp(ref)}"[^>]*?)(\\s*\\/?)>`);
+  if (!pattern.test(sheetXml)) throw new Error(`模板格式不符：找不到单元格 ${ref}`);
+  return sheetXml.replace(pattern, (_m, attributes: string, closing: string) => `<${tag}${attributes.replace(/\s+s="\d+"/, "")} s="${style}"${closing}>`);
+}
+
+function cellStyleOf(sheetXml: string, ref: string): number {
+  const tag = `${xmlPrefix(sheetXml, "c")}c`;
+  const cell = new RegExp(`<${escapeRegExp(tag)}\\b([^>]*?\\br="${escapeRegExp(ref)}"[^>]*?)\\/?>`).exec(sheetXml);
+  return Number(/\bs="(\d+)"/.exec(cell?.[1] ?? "")?.[1] ?? 0);
+}
+
+/** 有泰文的格子换成 Tahoma（原因见 CellStyleEditor.withFont）。模板自带的字和导出写进去的字都管；没有泰文的格子一个不动 */
+const THAI_TEXT = /[฀-๿]/;
+const THAI_FONT = "Tahoma";
+
+function applyThaiFont(sheetXml: string, strings: SharedStringsEditor, styles: CellStyleEditor): string {
+  const tag = `${xmlPrefix(sheetXml, "c")}c`;
+  const p = escapeRegExp(tag);
+  // 第一种写法是自闭合的空格子（没有字），原样留着；第二种才有值
+  return sheetXml.replace(new RegExp(`<${p}\\b[^>]*?\\/>|<${p}\\b([^>]*)>([\\s\\S]*?)<\\/${p}>`, "g"), (whole, attributes: string | undefined, inner: string | undefined) => {
+    if (attributes === undefined || inner === undefined) return whole;
+    let text = "";
+    if (/\bt="s"/.test(attributes)) {
+      const index = /<(?:[A-Za-z_][\w.-]*:)?v>(\d+)<\//.exec(inner)?.[1];
+      if (index !== undefined) text = strings.textAt(Number(index));
+    } else if (/\bt="(?:str|inlineStr)"/.test(attributes)) {
+      text = unescapeXml(inner.replace(/<(?:[A-Za-z_][\w.-]*:)?f\b[\s\S]*?<\/(?:[A-Za-z_][\w.-]*:)?f>/g, "").replace(/<[^>]+>/g, ""));
+    }
+    if (!THAI_TEXT.test(text)) return whole;
+    const style = Number(/\bs="(\d+)"/.exec(attributes)?.[1] ?? 0);
+    const next = styles.withFont(style, THAI_FONT);
+    if (next === style) return whole;
+    return `<${tag}${attributes.replace(/\s+s="\d+"/, "")} s="${next}">${inner}</${tag}>`;
+  });
 }
 
 /**
@@ -1087,6 +1343,12 @@ function clearMergedInteriorBorders(rawSheetXml: string, styles: CellStyleEditor
   });
 }
 
+/** 整柜模板：表头第 1~9 行（打印时每张纸顶上都印），明细第 10~34 行（25 行，货多了往下加），下一行合计，到 N 列（备注）为止 */
+const INTERNAL_TITLE_ROWS = 9;
+const INTERNAL_FIRST_ROW = 10;
+const INTERNAL_LAST_ROW = 34;
+const INTERNAL_LAST_COLUMN = 14;
+
 function patchInternalTemplate(
   sheetXml: string,
   strings: SharedStringsEditor,
@@ -1094,9 +1356,24 @@ function patchInternalTemplate(
   fonts: TemplateFonts,
   data: LastmileExportData,
   lines: TemplateLine[],
-  allLines: TemplateLine[],
 ): string {
-  let xml = clearRange(sheetXml, 10, 34, 1, 14, strings);
+  // 一个柜只出一张表：25 行放不下就在第 34 行前面加行，合计那一行跟着往下挪（2026-12-04，原来是复制第二张表、两张各自合计）
+  const extra = Math.max(0, lines.length - (INTERNAL_LAST_ROW - INTERNAL_FIRST_ROW + 1));
+  const lastRow = INTERNAL_LAST_ROW + extra;
+  const totalRow = INTERNAL_LAST_ROW + 1 + extra;
+  /**
+   * 明细每一行的格子样式统一成模板第 10 行的（2026-12-04）。模板是从一张旧表改来的，各行样式乱：
+   * 第 19~22 行运单号是红字、第 16~18 行品名带底色、第 19~33 行备注是小号红字 —— 谁的货落到这几行谁就变红
+   * （老板截图里 YW0001826-2、YW0001850-1 两个运单号是红的，跟货本身没关系）。方数列本来就整列红字，照旧。
+   * 电话格开自动换行：两个号码挤不下会冒出格子压到地址上。
+   */
+  const canonical = rowStyles(sheetXml, INTERNAL_FIRST_ROW);
+  for (const column of [...canonical.keys()]) if (columnNumber(column) > INTERNAL_LAST_COLUMN) canonical.delete(column);
+  const phoneStyle = canonical.get("J");
+  if (phoneStyle !== undefined) canonical.set("J", styles.withWrapText(phoneStyle));
+  let xml = insertRowsLike(sheetXml, INTERNAL_LAST_ROW, extra, INTERNAL_LAST_ROW - 1, INTERNAL_LAST_COLUMN);
+  for (let row = INTERNAL_FIRST_ROW; row <= lastRow; row += 1) xml = setRowStyles(xml, row, canonical);
+  xml = clearRange(xml, INTERNAL_FIRST_ROW, lastRow, 1, INTERNAL_LAST_COLUMN, strings);
   xml = setTextCell(xml, "B3", data.containerNo, strings);
   // 当前系统没有提单号和封条号字段，模板对应业务值保持空白。
   xml = setTextCell(xml, "B5", "", strings);
@@ -1105,24 +1382,28 @@ function patchInternalTemplate(
   xml = setTextCell(xml, "I3", data.carrierInfo, strings);
   // 当前数据模型没有封条号，原模板的封条号值保持空白。
   xml = setTextCell(xml, "I5", "", strings);
-  // “总票数 / 总件数”是整柜汇总；分页后的每一张工作表都显示同一个整柜总数。
-  xml = setNumberCell(xml, "L3", new Set(allLines.map((line) => line.trackingNo)).size);
-  xml = setNumberCell(xml, "L5", lineTotal(allLines, "packageCount"));
+  // “总票数 / 总件数”是整柜汇总。模板这两格是两位小数格式（总件数印成「2051.00」），改成整数（2026-12-04）
+  xml = setNumberCell(xml, "L3", new Set(lines.map((line) => line.trackingNo)).size);
+  xml = setNumberCell(xml, "L5", lineTotal(lines, "packageCount"));
+  for (const ref of ["L3", "L5"]) xml = setCellStyle(xml, ref, styles.withNumberFormat(cellStyleOf(xml, ref), 1));
   // 唛头/运单号/电话/地址/备注只写在这一票的第一行，下面几行留给合并（SHIPMENT_MERGE_COLUMNS，2026-10-07）
   const writes = shipmentCellWriter(lines, SHIPMENT_MERGE_COLUMNS);
   lines.forEach((line, index) => {
-    const row = 10 + index;
+    const row = INTERNAL_FIRST_ROW + index;
     if (writes("B", index)) xml = setTextCell(xml, `B${row}`, line.trackingNo, strings);
     // 同客户签收单：品名按实际换行行数撑开行高（2026-09-11）
     xml = setItemNameCell(xml, "C", row, line.itemName, strings, fonts);
     xml = setNumberCell(xml, `D${row}`, line.packageCount);
     xml = setOptionalNumberCell(xml, `E${row}`, line.volumeM3);
     xml = setOptionalNumberCell(xml, `F${row}`, line.weightKg);
-    // 数字走数字格，「60/50」这种多尺寸走文本格（塞进数字格会把文件写坏）
-    xml = setDimensionCell(xml, `G${row}`, line.lengthCm, strings);
-    xml = setDimensionCell(xml, `H${row}`, line.widthCm, strings);
-    xml = setDimensionCell(xml, `I${row}`, line.heightCm, strings);
-    if (writes("J", index)) xml = setTextCell(xml, `J${row}`, line.receiverPhone, strings);
+    // 数字走数字格，「60/50」这种多尺寸走文本格（塞进数字格会把文件写坏）。
+    // 多尺寸一种产品占一行（2026-12-04）：长、宽、高三格的第几行就是第几种产品，横着一对就知道是哪件货的；
+    // 原来「35/26/51/38.5/…」挤在窄格子里只看得到前几个。行高按行数撑开。
+    for (const [column, value] of [["G", line.lengthCm], ["H", line.widthCm], ["I", line.heightCm]] as const) {
+      xml = setStackedDimensionCell(xml, column, row, value, strings, styles, fonts);
+    }
+    // 电话一行一个（2026-12-04）：「063-2125258，063-0026795」挤不下时原来从号码中间断开，司机照着拨容易拨错
+    if (writes("J", index)) xml = setTextCell(xml, `J${row}`, String(line.receiverPhone ?? "").replace(/\s*[，,]\s*/g, "，\n"), strings);
     if (writes("L", index)) xml = setTextCell(xml, `L${row}`, line.receiverAddress, strings);
     /**
      * ⚠️ 备注格只放**真备注**（2026-08-29 改，老板反馈）。
@@ -1144,10 +1425,10 @@ function patchInternalTemplate(
    */
   xml = setTextCell(xml, "A9", "唛头", strings);
   lines.forEach((line, index) => {
-    if (writes("A", index)) xml = setTextCell(xml, `A${10 + index}`, line.clientId && line.clientId !== "未关联客户" ? line.clientId : "", strings);
+    if (writes("A", index)) xml = setTextCell(xml, `A${INTERNAL_FIRST_ROW + index}`, line.clientId && line.clientId !== "未关联客户" ? line.clientId : "", strings);
   });
-  xml = setFormulaCell(xml, "E35", "SUM(E10:E34)", lineTotal(lines, "volumeM3"));
-  xml = setFormulaCell(xml, "F35", "SUM(F10:F34)", lineTotal(lines, "weightKg"));
+  xml = setFormulaCell(xml, `E${totalRow}`, `SUM(E${INTERNAL_FIRST_ROW}:E${lastRow})`, lineTotal(lines, "volumeM3"));
+  xml = setFormulaCell(xml, `F${totalRow}`, `SUM(F${INTERNAL_FIRST_ROW}:F${lastRow})`, lineTotal(lines, "weightKg"));
   /**
    * ⚠️ 长/宽/高**不做合计** —— 而且必须**动手把模板里那三个 SUM 清掉**（2026-08-28 修）。
    *
@@ -1161,14 +1442,25 @@ function patchInternalTemplate(
    * 等于在客户签收单上印了三个假数。「宁可留空，也不能报错的数」。
    * 现在显式清空这三格（clearRange 会把公式和值一起去掉）。
    */
-  xml = clearRange(xml, 35, 35, 7, 9, strings); // G..I 第 35 行
-  const merged = mergeShipmentRows(xml, shipmentBlocks(lines, 10), SHIPMENT_MERGE_COLUMNS);
-  return clearMergedInteriorBorders(addMissingHeaderMerges(merged), styles);
+  xml = clearRange(xml, totalRow, totalRow, 7, 9, strings); // 合计行的 G..I
+  const merged = mergeShipmentRows(xml, shipmentBlocks(lines, INTERNAL_FIRST_ROW), SHIPMENT_MERGE_COLUMNS);
+  return applyThaiFont(clearMergedInteriorBorders(addMissingHeaderMerges(merged), styles), strings, styles);
 }
 
+/** 客户签收单中文页：表头第 1~5 行（打印时每张纸顶上都印），明细第 6~15 行（货多了往下加），A~H 列 */
+const CN_TITLE_ROWS = 5;
+const CN_FIRST_ROW = 6;
+const CN_LAST_ROW = 15;
+const CN_LAST_COLUMN = 8;
+/** 客户签收单泰文页：表头第 1~7 行，明细第 8~27 行，A~J 列 */
+const TH_TITLE_ROWS = 7;
+const TH_FIRST_ROW = 8;
+const TH_LAST_ROW = 27;
+const TH_LAST_COLUMN = 10;
+
 /**
- * 客户签收单的序号按「票」编（2026-10-07）：一票展开成几行时这几行合并成一个序号，下一票接着往下数，跨页连续。
- * 按页面上出现的先后编号（多地址时先按站点分组，顺序可能跟数据里不同）。
+ * 客户签收单的序号按「票」编（2026-10-07）：一票展开成几行时这几行合并成一个序号，下一票接着往下数。
+ * 按单子上出现的先后编号（多个收货地址时先按地址分组，顺序可能跟数据里不同；第二个地址那张接着往下数）。
  */
 function shipmentNumbers(pages: TemplateLine[][]): Map<number, number> {
   const numbers = new Map<number, number>();
@@ -1188,14 +1480,23 @@ function patchCustomerChineseTemplate(
   const customer = data.customers[0];
   if (!customer) throw new Error("客户派送单没有客户数据");
   const stop = lines[0];
-  let xml = clearRange(sheetXml, 6, 15, 1, 8, strings);
+  // 一个收货地址只出一张：10 行放不下就在第 15 行前面加行，合计、签字栏、免责声明整块往下挪（2026-12-04）
+  const extra = Math.max(0, lines.length - (CN_LAST_ROW - CN_FIRST_ROW + 1));
+  const lastRow = CN_LAST_ROW + extra;
+  const below = (templateRow: number) => templateRow + extra;
+  // 明细格子样式：第一行照模板第 6 行（唛头那一列合并块的顶），其余照第 7 行 —— 模板第 11~15 行的单号格带着日期格式，跟上面不一样
+  const firstStyles = rowStyles(sheetXml, CN_FIRST_ROW);
+  const bodyStyles = rowStyles(sheetXml, CN_FIRST_ROW + 1);
+  let xml = insertRowsLike(sheetXml, CN_LAST_ROW, extra, CN_LAST_ROW - 1, CN_LAST_COLUMN);
+  for (let row = CN_FIRST_ROW; row <= lastRow; row += 1) xml = setRowStyles(xml, row, row === CN_FIRST_ROW ? firstStyles : bodyStyles);
+  xml = clearRange(xml, CN_FIRST_ROW, lastRow, 1, CN_LAST_COLUMN, strings);
   xml = setTextCell(xml, "C3", customer.clientId, strings);
   xml = setTextCell(xml, "H3", stop?.receiverPhone || customer.contactPhone, strings);
   xml = setTextCell(xml, "C4", stop?.receiverAddress || customer.address, strings);
-  xml = setTextCell(xml, "A6", customer.clientId, strings);
+  xml = setTextCell(xml, `A${CN_FIRST_ROW}`, customer.clientId, strings);
   const writes = shipmentCellWriter(lines, CUSTOMER_CN_SHIPMENT_COLUMNS);
   lines.forEach((line, index) => {
-    const row = 6 + index;
+    const row = CN_FIRST_ROW + index;
     // 序号、单号、备注是这一票的：只写在这一票的第一行，下面几行留给合并（CUSTOMER_CN_SHIPMENT_COLUMNS）
     if (writes("B", index)) xml = setNumberCell(xml, `B${row}`, numbers.get(line.shipmentIndex) ?? 0);
     if (writes("C", index)) xml = setTextCell(xml, `C${row}`, line.trackingNo, strings);
@@ -1206,23 +1507,23 @@ function patchCustomerChineseTemplate(
     xml = setOptionalNumberCell(xml, `G${row}`, line.weightKg);
     if (writes("H", index)) xml = setTextCell(xml, `H${row}`, line.remark, strings);
   });
-  xml = setFormulaCell(xml, "E16", "SUM(E6:E15)", lineTotal(lines, "packageCount"));
+  const totalRow = below(CN_LAST_ROW + 1);
+  xml = setFormulaCell(xml, `E${totalRow}`, `SUM(E${CN_FIRST_ROW}:E${lastRow})`, lineTotal(lines, "packageCount"));
   /* 体积、重量合计（2026-08-31 排查报告第 49 条，改法收窄过一次）：
      整页一个值都没填时留空、不印 0——明细格空着、合计栏写 0 自相矛盾还误导客户。
      但有值时必须保留 SUM 活公式（test-lastmile-export 第 12 项盯着这个）：
      客户在 Excel 里改一行数字，合计要跟着变；写死的数就不会变了。 */
-  const cnVolTotal = optionalLineTotal(lines, "volumeM3");
-  const cnWeightTotal = optionalLineTotal(lines, "weightKg");
-  xml = cnVolTotal === null
-    ? setOptionalNumberCell(xml, "F16", null)
-    : setFormulaCell(xml, "F16", "SUM(F6:F15)", cnVolTotal);
-  xml = cnWeightTotal === null
-    ? setOptionalNumberCell(xml, "G16", null)
-    : setFormulaCell(xml, "G16", "SUM(G6:G15)", cnWeightTotal);
-  xml = setTextCell(xml, "H16", "", strings);
-  xml = setTextCell(xml, "G18", data.deliveryDate, strings);
-  xml = setTextCell(xml, "G19", [data.driverName, data.phoneNumber].filter(Boolean).join(" / "), strings);
-  return clearMergedInteriorBorders(mergeShipmentRows(xml, shipmentBlocks(lines, 6), CUSTOMER_CN_SHIPMENT_COLUMNS), styles);
+  xml = setOptionalTotalCell(xml, `F${totalRow}`, `SUM(F${CN_FIRST_ROW}:F${lastRow})`, optionalLineTotal(lines, "volumeM3"));
+  xml = setOptionalTotalCell(xml, `G${totalRow}`, `SUM(G${CN_FIRST_ROW}:G${lastRow})`, optionalLineTotal(lines, "weightKg"));
+  xml = setTextCell(xml, `H${totalRow}`, "", strings);
+  xml = setTextCell(xml, `G${below(18)}`, data.deliveryDate, strings);
+  xml = setTextCell(xml, `G${below(19)}`, [data.driverName, data.phoneNumber].filter(Boolean).join(" / "), strings);
+  return applyThaiFont(clearMergedInteriorBorders(mergeShipmentRows(xml, shipmentBlocks(lines, CN_FIRST_ROW), CUSTOMER_CN_SHIPMENT_COLUMNS), styles), strings, styles);
+}
+
+/** 合计格：这一列一个值都没有时留空（不印 0），有值时写 SUM 活公式（客户在 Excel 里改一行，合计跟着变） */
+function setOptionalTotalCell(sheetXml: string, ref: string, formula: string, total: number | null): string {
+  return total === null ? setOptionalNumberCell(sheetXml, ref, null) : setFormulaCell(sheetXml, ref, formula, total);
 }
 
 function patchCustomerThaiTemplate(
@@ -1237,15 +1538,23 @@ function patchCustomerThaiTemplate(
   const customer = data.customers[0];
   if (!customer) throw new Error("客户派送单没有客户数据");
   const stop = lines[0];
-  // 泰文模板 A8:A27 预置了 1..20。必须连序号列一起清空，否则短页/续页的
-  // 空白明细行会残留假序号，看起来像还有未填内容的货物。
-  let xml = clearRange(sheetXml, 8, 27, 1, 10, strings);
+  // 跟中文页一样：20 行放不下就在第 27 行前面加行，合计、签收栏、免责声明往下挪（2026-12-04）
+  const extra = Math.max(0, lines.length - (TH_LAST_ROW - TH_FIRST_ROW + 1));
+  const lastRow = TH_LAST_ROW + extra;
+  const below = (templateRow: number) => templateRow + extra;
+  // 明细隔行浅蓝底色：加了行以后按「从第 8 行数起第几行」重新排一遍，单数行照模板第 8 行、双数行照第 9 行
+  const evenStyles = rowStyles(sheetXml, TH_FIRST_ROW);
+  const oddStyles = rowStyles(sheetXml, TH_FIRST_ROW + 1);
+  let xml = insertRowsLike(sheetXml, TH_LAST_ROW, extra, TH_LAST_ROW - 1, TH_LAST_COLUMN);
+  for (let row = TH_FIRST_ROW; row <= lastRow; row += 1) xml = setRowStyles(xml, row, (row - TH_FIRST_ROW) % 2 === 0 ? evenStyles : oddStyles);
+  // 泰文模板 A8:A27 预置了 1..20。必须连序号列一起清空，否则空白明细行会残留假序号，看起来像还有未填内容的货物。
+  xml = clearRange(xml, TH_FIRST_ROW, lastRow, 1, TH_LAST_COLUMN, strings);
   xml = setTextCell(xml, "C3", customer.clientId, strings);
   xml = setTextCell(xml, "I3", stop?.receiverPhone || customer.contactPhone, strings);
   xml = setTextCell(xml, "C4", stop?.receiverAddress || customer.address, strings);
   const writes = shipmentCellWriter(lines, CUSTOMER_TH_SHIPMENT_COLUMNS);
   lines.forEach((line, index) => {
-    const row = 8 + index;
+    const row = TH_FIRST_ROW + index;
     // 序号、客户、唛头、备注是这一票的：只写在这一票的第一行，下面几行留给合并（CUSTOMER_TH_SHIPMENT_COLUMNS）
     if (writes("A", index)) xml = setNumberCell(xml, `A${row}`, numbers.get(line.shipmentIndex) ?? 0);
     // 「ลูกค้า（客户）」这一列原来印客户名字 —— 这张签收单要交给收货人签字，名字只给内部看，改印唛头
@@ -1260,15 +1569,16 @@ function patchCustomerThaiTemplate(
     // H「สภาพบรรจุ（包装状况）」、J 留给收货人逐行写 / 打勾：上面 clearRange 已经清空，这里不写
     if (writes("I", index)) xml = setTextCell(xml, `I${row}`, line.remark, strings);
   });
-  xml = setFormulaCell(xml, "E28", "SUM(E8:E27)", lineTotal(lines, "packageCount"));
-  // 泰文模板的体积、重量合计原本就是数值单元格，保留原结构，仅改成页内明细合计。
-  xml = setOptionalNumberCell(xml, "F28", optionalLineTotal(lines, "volumeM3"));
-  xml = setOptionalNumberCell(xml, "G28", optionalLineTotal(lines, "weightKg"));
-  for (const ref of ["D28", "H28", "I28", "J28"]) xml = setTextCell(xml, ref, "", strings);
-  xml = setTextCell(xml, "B31", data.deliveryDate, strings);
-  xml = setTextCell(xml, "E31", stop?.receiverName || customer.contactName, strings);
-  xml = setTextCell(xml, "H31", stop?.receiverPhone || customer.contactPhone, strings);
-  return clearMergedInteriorBorders(mergeShipmentRows(xml, shipmentBlocks(lines, 8), CUSTOMER_TH_SHIPMENT_COLUMNS), styles);
+  const totalRow = below(TH_LAST_ROW + 1);
+  xml = setFormulaCell(xml, `E${totalRow}`, `SUM(E${TH_FIRST_ROW}:E${lastRow})`, lineTotal(lines, "packageCount"));
+  // 体积、重量合计也写 SUM 活公式，跟中文页一样（2026-12-04；原来写死成数值，改了明细合计不变）
+  xml = setOptionalTotalCell(xml, `F${totalRow}`, `SUM(F${TH_FIRST_ROW}:F${lastRow})`, optionalLineTotal(lines, "volumeM3"));
+  xml = setOptionalTotalCell(xml, `G${totalRow}`, `SUM(G${TH_FIRST_ROW}:G${lastRow})`, optionalLineTotal(lines, "weightKg"));
+  for (const column of ["D", "H", "I", "J"]) xml = setTextCell(xml, `${column}${totalRow}`, "", strings);
+  xml = setTextCell(xml, `B${below(31)}`, data.deliveryDate, strings);
+  xml = setTextCell(xml, `E${below(31)}`, stop?.receiverName || customer.contactName, strings);
+  xml = setTextCell(xml, `H${below(31)}`, stop?.receiverPhone || customer.contactPhone, strings);
+  return applyThaiFont(clearMergedInteriorBorders(mergeShipmentRows(xml, shipmentBlocks(lines, TH_FIRST_ROW), CUSTOMER_TH_SHIPMENT_COLUMNS), styles), strings, styles);
 }
 
 type WorksheetClone = {
@@ -1297,8 +1607,9 @@ function workbookSheetNames(workbookXml: string): string[] {
     .map(decodeXmlAttribute);
 }
 
-function pageWorksheetName(baseName: string, pageNumber: number, existingNames: Set<string>): string {
-  const suffix = `-${pageNumber}`;
+/** 同一客户第 n 个收货地址那张表的表名：「到货通知签收单(中文)-地址2」（Excel 表名最多 31 个字、不许重名） */
+function stopWorksheetName(baseName: string, stopNumber: number, existingNames: Set<string>): string {
+  const suffix = `-地址${stopNumber}`;
   const sanitizedBase = baseName.replace(/[\\/*?:[\]]/g, "_") || "Sheet";
   let candidate = `${sanitizedBase.slice(0, 31 - suffix.length)}${suffix}`;
   let duplicate = 2;
@@ -1408,11 +1719,54 @@ async function appendWorksheetClones(zip: JSZip, originalWorkbookXml: string, cl
 }
 
 /**
- * 只替换原始 XLSX 压缩包内的业务值；超出单页容量时克隆完整工作表。
- * 列宽、页边距、打印设置和声明文案使用原模板；仅长品名明细行增高。另外（2026-10-07 起，两种单子都做）：
- *   · 一票展开成几行时，这一票的格子竖着合并（mergeShipmentRows），一票不拆到两页；客户签收单的序号按票编；
- *   · 整柜清单表头补上漏合并的 C3:C4、C5:C6；
- *   · 每个合并区域里面的边框去掉、底色统一成左上角那格的，靠 styles.xml 末尾追加克隆样式（CellStyleEditor / clearMergedInteriorBorders，原有样式条目不动）。
+ * 定下工作表的先后顺序，并给每张表设「打印标题」（2026-12-04）。
+ * 顺序：同一客户好几个收货地址时，中文表全排在前、泰文表全排在后（老板：中文在前，泰文在后；原来中文泰文交替）。
+ * 打印标题：一张表货多、一张纸印不下时，每张纸顶上都重复印表头（标题、唛头、地址、列名），签字栏只在最后。
+ * 模板的 workbook.xml 里原来没有 definedNames；打印标题按 Excel 的写法 `_xlnm.Print_Titles`，localSheetId 是表在 <sheets> 里的位置。
+ */
+async function finishWorkbookSheets(zip: JSZip, order: string[], titleRowsByName: Map<string, number>): Promise<void> {
+  const workbookPath = "xl/workbook.xml";
+  let workbookXml = await zip.file(workbookPath)?.async("string");
+  if (!workbookXml) throw new Error("模板格式不符：缺少 workbook.xml");
+  const sheetTag = `${xmlPrefix(workbookXml, "sheet")}sheet`;
+  const sheetsTag = `${xmlPrefix(workbookXml, "sheets")}sheets`;
+  const sheetsBlock = new RegExp(`(<${escapeRegExp(sheetsTag)}\\b[^>]*>)([\\s\\S]*?)(<\\/${escapeRegExp(sheetsTag)}>)`).exec(workbookXml);
+  if (!sheetsBlock) throw new Error("模板格式不符：workbook.xml 缺少 sheets");
+  const elements = [...sheetsBlock[2].matchAll(new RegExp(`<${escapeRegExp(sheetTag)}\\b[^>]*?\\/>`, "g"))].map((m) => ({
+    xml: m[0],
+    name: decodeXmlAttribute(/\bname="([^"]*)"/.exec(m[0])?.[1] ?? ""),
+  }));
+  const rank = (name: string) => {
+    const index = order.indexOf(name);
+    return index < 0 ? order.length : index;
+  };
+  const sorted = elements.map((element, index) => ({ ...element, index })).sort((a, b) => rank(a.name) - rank(b.name) || a.index - b.index);
+  workbookXml = workbookXml.replace(sheetsBlock[0], `${sheetsBlock[1]}${sorted.map((element) => element.xml).join("")}${sheetsBlock[3]}`);
+  const definedTag = `${xmlPrefix(workbookXml, "sheets")}definedName`;
+  const definedNamesTag = `${xmlPrefix(workbookXml, "sheets")}definedNames`;
+  const titles = sorted.flatMap((element, index) => {
+    const rows = titleRowsByName.get(element.name);
+    if (!rows) return [];
+    const target = `'${element.name.replace(/'/g, "''")}'!$1:$${rows}`;
+    return [`<${definedTag} name="_xlnm.Print_Titles" localSheetId="${index}">${escapeXml(target)}</${definedTag}>`];
+  });
+  if (titles.length > 0) {
+    if (new RegExp(`<${escapeRegExp(definedNamesTag)}\\b`).test(workbookXml)) {
+      workbookXml = insertBeforeClosingTag(workbookXml, "definedNames", titles.join(""));
+    } else {
+      workbookXml = workbookXml.replace(`</${sheetsTag}>`, `</${sheetsTag}><${definedNamesTag}>${titles.join("")}</${definedNamesTag}>`);
+    }
+  }
+  zip.file(workbookPath, workbookXml);
+}
+
+/**
+ * 只替换原始 XLSX 压缩包内的业务值。列宽、页边距和声明文案使用原模板；长品名明细行增高。另外：
+ *   · 一票展开成几行时，这一票的格子竖着合并（mergeShipmentRows）；客户签收单的序号按票编（2026-10-07）；
+ *   · 整柜清单表头补上漏合并的 C3:C4、C5:C6（2026-10-07）；
+ *   · 每个合并区域里面的边框去掉、底色统一成左上角那格的，靠 styles.xml 末尾追加克隆样式（CellStyleEditor / clearMergedInteriorBorders，原有样式条目不动）；
+ *   · 2026-12-04 起一个柜只出一张整柜清单、一个收货地址只出一张中文 + 一张泰文签收单：模板的明细行装不下就往下加行（insertRowsLike），
+ *     不再复制第二张表；每张表设打印标题；有泰文的格子用 Tahoma（applyThaiFont）。
  */
 export async function buildLastmileTemplateWorkbook(data: LastmileExportData, templateBytes: ArrayBuffer | Uint8Array): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(templateBytes);
@@ -1434,19 +1788,19 @@ export async function buildLastmileTemplateWorkbook(data: LastmileExportData, te
   const existingSheetNames = new Set(sheetNames);
   const lines = expandTemplateLines(data);
   const clones: WorksheetClone[] = [];
+  const order: string[] = [];
+  const titleRowsByName = new Map<string, number>();
   // 合并区域里面去边框、统一底色要靠追加的克隆样式（见 CellStyleEditor）；两种单子共用一个，同一种样式只克隆一次
   const styles = new CellStyleEditor(stylesXml ?? "");
   if (data.scope === "container") {
     const path = "xl/worksheets/sheet1.xml";
     const xml = await zip.file(path)?.async("string");
     if (!xml) throw new Error("整柜模板缺少主工作表");
-    const pages = paginateKeepingShipments(lines, 25);
-    zip.file(path, patchInternalTemplate(xml, strings, styles, fonts, data, pages[0], lines));
-    for (let pageIndex = 1; pageIndex < pages.length; pageIndex += 1) {
-      clones.push({
-        name: pageWorksheetName(sheetNames[0] || "整柜派送清单", pageIndex + 1, existingSheetNames),
-        xml: patchInternalTemplate(xml, strings, styles, fonts, data, pages[pageIndex], lines),
-      });
+    // 一个柜只出一张表（2026-12-04）：货多了往下加行，不再复制第二张
+    zip.file(path, patchInternalTemplate(xml, strings, styles, fonts, data, lines));
+    if (sheetNames[0]) {
+      order.push(sheetNames[0]);
+      titleRowsByName.set(sheetNames[0], INTERNAL_TITLE_ROWS);
     }
   } else {
     const chinesePath = "xl/worksheets/sheet1.xml";
@@ -1458,26 +1812,34 @@ export async function buildLastmileTemplateWorkbook(data: LastmileExportData, te
     const returnInstruction = strings.blankOriginal(isReturnInstructionText);
     const chineseXml = removeSharedStringCells(rawChineseXml, returnInstruction);
     const thaiXml = removeSharedStringCells(rawThaiXml, returnInstruction);
-    const pages = paginateCustomerLines(lines, 10);
-    const numbers = shipmentNumbers(pages);
-    zip.file(chinesePath, patchCustomerChineseTemplate(chineseXml, strings, styles, fonts, data, pages[0], numbers));
-    zip.file(thaiPath, patchCustomerThaiTemplate(thaiXml, strings, styles, fonts, data, pages[0], numbers));
-    for (let pageIndex = 1; pageIndex < pages.length; pageIndex += 1) {
+    // 一个收货地址一张中文 + 一张泰文（2026-12-04 起不按行数分页，货多了往下加行）。
+    // 好几个地址时：第一个地址用模板原来那两张，后面的地址各复制一张中文、一张泰文，排的时候中文全在前、泰文全在后
+    const stops = groupCustomerLinesByStop(lines);
+    const numbers = shipmentNumbers(stops);
+    const chineseName = sheetNames[0] || "客户签收单-中文";
+    const thaiName = sheetNames[1] || "客户签收单-泰文";
+    zip.file(chinesePath, patchCustomerChineseTemplate(chineseXml, strings, styles, fonts, data, stops[0], numbers));
+    zip.file(thaiPath, patchCustomerThaiTemplate(thaiXml, strings, styles, fonts, data, stops[0], numbers));
+    const chineseNames = [chineseName];
+    const thaiNames = [thaiName];
+    for (let stopIndex = 1; stopIndex < stops.length; stopIndex += 1) {
+      const chineseCopy = stopWorksheetName(chineseName, stopIndex + 1, existingSheetNames);
+      const thaiCopy = stopWorksheetName(thaiName, stopIndex + 1, existingSheetNames);
       clones.push(
-        {
-          name: pageWorksheetName(sheetNames[0] || "客户签收单-中文", pageIndex + 1, existingSheetNames),
-          xml: patchCustomerChineseTemplate(chineseXml, strings, styles, fonts, data, pages[pageIndex], numbers),
-        },
-        {
-          name: pageWorksheetName(sheetNames[1] || "客户签收单-泰文", pageIndex + 1, existingSheetNames),
-          xml: patchCustomerThaiTemplate(thaiXml, strings, styles, fonts, data, pages[pageIndex], numbers),
-        },
+        { name: chineseCopy, xml: patchCustomerChineseTemplate(chineseXml, strings, styles, fonts, data, stops[stopIndex], numbers) },
+        { name: thaiCopy, xml: patchCustomerThaiTemplate(thaiXml, strings, styles, fonts, data, stops[stopIndex], numbers) },
       );
+      chineseNames.push(chineseCopy);
+      thaiNames.push(thaiCopy);
     }
+    order.push(...chineseNames, ...thaiNames);
+    for (const name of chineseNames) titleRowsByName.set(name, CN_TITLE_ROWS);
+    for (const name of thaiNames) titleRowsByName.set(name, TH_TITLE_ROWS);
   }
   const finishedStyles = styles.finish();
   if (stylesXml && finishedStyles !== stylesXml) zip.file("xl/styles.xml", finishedStyles);
   await appendWorksheetClones(zip, originalWorkbookXml, clones);
+  await finishWorkbookSheets(zip, order, titleRowsByName);
   zip.file(sharedPath, strings.finish());
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 6 } });
 }
