@@ -1,5 +1,11 @@
 # 项目交接日志
 
+## 2026-12-05（北京 06:03）上线 1aa254f：四端运单导出的创建 / 更新时间写北京时间
+- 老板「北京时间那批也上线吧」。分支 claude/export-beijing-time 原来基于 55ac9f0，rebase 到 GitHub main 7e136ec8（三个提交跟这阵子的改动没有重叠文件，没冲突）；test:shipment-export 12 项、代理运单页真跑 9 项、本机 build 组 93/93；`git fetch` 核 main 还是 7e136ec8 → 快进推 `7e136ec8..1aa254f`。服务器只读看：HEAD 6d9f8df、只有 package-lock 被改和 4 个 .env.bak、没有别的上线在跑；没有迁移。
+- 服务器后台跑 `bash deploy.sh`：DEPLOY_EXIT=0，「部署完成，一切正常」，新版本 1aa254f；日志已删。
+- 核对：服务器 HEAD = GitHub = 1aa254f；api / web 容器 UTC 22:03 新建、healthy、重启 0；线上前端包里四端导出的「创建 / 更新时间」都是 formatBeijingTimeShort（7 处）、旧的原样时间串 0 处；后端 0 报错，前端只有切换那一秒（22:03:52）一次转发被拒；外网 200、登录页控制台 0 报错。
+- 没验的：登录后导一份运单看时间（不经手密码）。请老板在任一端导一份运单，看「创建时间 / 更新时间」是不是北京时间（比原来快 8 小时）。
+
 ## 2026-12-05（北京 04:49）上线 6d9f8df：尾端派送导出一家客户 / 一个柜只出一张
 - 老板看过真数据核对后说「可以，上线吧」。上线前 `git fetch`：GitHub main 还是 475ee20b；工作树快进推 `475ee20b..6d9f8df`（11 个提交）。服务器只读看：HEAD 55ac9f0（苹果外壳 475ee20b 合进了 main 但没部署过，这次顺带进服务器代码目录 —— 只在 `mobile-doubleh/`，两个 Dockerfile 都不拷它，不影响网站）、只有 package-lock 被改和 4 个 .env.bak、磁盘剩 36G、可用内存 2.7G；没有迁移。
 - 服务器后台跑 `bash deploy.sh`（nohup setsid）：DEPLOY_EXIT=0，「部署完成，一切正常」，新版本 6d9f8df；日志已删。
