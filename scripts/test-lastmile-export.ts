@@ -924,7 +924,7 @@ async function main(): Promise<void> {
      * 底色整块统一成模板里左上角那格的（跟 Excel 显示一致）；合并区域以外的格子样式不动。
      * 2026-12-04 起：明细装不下往下加行，下面的行整体下挪 —— 比的时候按「模板里对应的那一格」比：明细区照样板行
      * （整柜第 10 行；中文页第一行照第 6 行、其余照第 7 行；泰文页隔行照第 8、9 行），明细区下面的按加了几行往回挪。
-     * 有意改的只许三样：有泰文的格子字体换 Tahoma；整柜明细电话格自动换行；整柜总票数、总件数整数格式。
+     * 有意改的只许这几样：有泰文的格子字体换 Tahoma；整柜明细电话格、备注格、多尺寸长宽高格自动换行；整柜总票数、总件数整数格式。
      */
     const xfList = (xml: string) => [...(/<(?:\w+:)?cellXfs\b[^>]*>([\s\S]*?)<\/(?:\w+:)?cellXfs>/.exec(xml)?.[1] ?? "").matchAll(/<(?:\w+:)?xf\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:\w+:)?xf>)/g)].map((m) => m[0]);
     const withoutBorderAndFill = (xf: string) => xf.replace(/\s+borderId="\d+"/, "").replace(/\s+applyBorder="[^"]*"/, "").replace(/\s+fillId="\d+"/, "").replace(/\s+applyFill="[^"]*"/, "");
@@ -1008,8 +1008,8 @@ async function main(): Promise<void> {
             assert.equal(fontNameOf(fonts, xfs[s]), "Tahoma", `${label} ${file} ${ref} 有泰文却不是 Tahoma（微软雅黑里没有泰文字，老板的看表软件会把字拆散）`);
             allow.font = true;
           }
-          if (kind === "internal" && c === "J" && Number(r) >= layout.first && Number(r) <= layout.last + extra) {
-            assert.match(xfs[s], /\bwrapText="1"/, `${label} ${file} ${ref} 电话格没开自动换行`);
+          if (kind === "internal" && (c === "J" || c === "N") && Number(r) >= layout.first && Number(r) <= layout.last + extra) {
+            assert.match(xfs[s], /\bwrapText="1"/, `${label} ${file} ${ref} ${c === "J" ? "电话" : "备注"}格没开自动换行`);
             allow.wrap = true;
           }
           // 多尺寸的长宽高一种产品占一行，格子要开自动换行
@@ -1352,6 +1352,16 @@ async function main(): Promise<void> {
     assert.equal(cellValue(sheet, shared, "J10"), "063-2125258，\n063-0026795", "两个电话没有一行一个（从号码中间断开，司机照着拨容易拨错）");
     for (const ref of ["L3", "L5"]) assert.equal((await styleInfo(zip, sheet, ref)).numFmt, 1, `${ref} 不是整数格式（总件数会印成「2051.00」）`);
     assert.equal(cellValue(sheet, shared, "L5"), String((30 * 31) / 2), "总件数不对");
+    // 备注格也开换行，长备注、好几个电话都按行数把行高撑开（dsh 12-04 第 1 轮建议：原来统一样式后备注不换行，4 个电话最后一个被裁掉）
+    const busy = buildDataWithLines(2) as any;
+    busy.customers[0].shipments[0].remark = "易碎品，轻拿轻放，周一不收货，送货前先打电话联系仓库，卸货要叉车，下午五点以后不收货";
+    busy.customers[0].shipments[1].receiverPhone = "081-1111111，082-2222222，083-3333333，084-4444444";
+    const b = await renderZip(busy as LastmileExportData, TEMPLATE);
+    const bs = await b.sheetOf("sheet1");
+    assert.equal((await styleInfo(b.zip, bs, "N10")).wrap, true, "备注格没开自动换行");
+    assert.ok((rowHeight(bs, 10) ?? 0) > 60, `长备注那行没撑高（${rowHeight(bs, 10)}）`);
+    assert.equal(cellValue(bs, b.shared, "J11").split("\n").length, 4, "四个电话没有一行一个");
+    assert.ok((rowHeight(bs, 11) ?? 0) >= 4 * 14 * 1.35, `四个电话那行没撑高（${rowHeight(bs, 11)}）`);
   });
 
   await checkAsync("37) 有泰文的格子用 Tahoma（模板自带的泰文字和导出写进去的泰文都管），纯中文的格子还是微软雅黑；样式表原有的字体一个不动", async () => {
@@ -1386,6 +1396,23 @@ async function main(): Promise<void> {
     assert.ok(after.length > before.length, "没有追加 Tahoma 字体");
     assert.equal(Number(/<(?:\w+:)?fonts\b[^>]*\bcount="(\d+)"/.exec(afterXml)?.[1]), after.length, "fonts 的 count 跟实际条数对不上");
     for (const font of after.slice(before.length)) assert.ok(!/charset/.test(font), `追加的字体还带着字符集（原来是 GB2312）：${font}`);
+    // 换成 Tahoma 只换字体名：字号、粗细、颜色跟模板那一格原来的字体一样（dsh 12-04 第 1 轮建议：原来只核了名字）
+    const templateZip = await JSZip.loadAsync(fs.readFileSync(CUSTOMER_TEMPLATE));
+    const templateStyles = await templateZip.file("xl/styles.xml")!.async("string");
+    const templateTh = await templateZip.file("xl/worksheets/sheet2.xml")!.async("string");
+    const fontDetail = (stylesXml: string, sheet: string, ref: string) => {
+      const xfs = [...(/<(?:\w+:)?cellXfs\b[^>]*>([\s\S]*?)<\/(?:\w+:)?cellXfs>/.exec(stylesXml)?.[1] ?? "").matchAll(/<(?:\w+:)?xf\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:\w+:)?xf>)/g)].map((m) => m[0]);
+      const style = Number(/\bs="(\d+)"/.exec(cellXmlAnyNs(sheet, ref))?.[1] ?? 0);
+      const font = fontsOf(stylesXml)[Number(/\bfontId="(\d+)"/.exec(xfs[style] ?? "")?.[1] ?? 0)] ?? "";
+      return {
+        size: /<(?:\w+:)?sz\b[^>]*\bval="([^"]+)"/.exec(font)?.[1],
+        bold: /<(?:\w+:)?b\s*\/>|<(?:\w+:)?b\b[^>]*val="(?:1|true)"/.test(font),
+        color: /<(?:\w+:)?color\b[^>]*\b(?:rgb|theme|indexed)="([^"]+)"/.exec(font)?.[1],
+      };
+    };
+    for (const ref of ["A1", "A7", "C4"]) {
+      assert.deepEqual(fontDetail(afterXml, th, ref), fontDetail(templateStyles, templateTh, ref), `泰文页 ${ref} 换成 Tahoma 时字号 / 粗细 / 颜色变了`);
+    }
   });
 
   await checkAsync("38) 整柜清单一票不展开时，长宽高按产品对齐：第 k 个长/宽/高是同一种产品的，三列个数一样", async () => {
@@ -1410,6 +1437,8 @@ async function main(): Promise<void> {
     assert.deepEqual(alignedProductDims([{ lengthCm: 60, widthCm: 40, heightCm: null }, { lengthCm: null, widthCm: null, heightCm: null }, { lengthCm: 50, widthCm: 35, heightCm: 25 }]), { lengthCm: "60/50", widthCm: "40/35", heightCm: "-/25" });
     assert.deepEqual(alignedProductDims([{ lengthCm: null, widthCm: null, heightCm: null }]), {});
     assert.deepEqual(alignedProductDims([]), {});
+    // 空字符串是「没填」，不是 0（dsh 12-04 第 1 轮建议）
+    assert.deepEqual(alignedProductDims([{ lengthCm: "", widthCm: " ", heightCm: null }, { lengthCm: "60", widthCm: "40", heightCm: "30" }] as any), { lengthCm: 60, widthCm: 40, heightCm: 30 });
     // 导到整柜清单上：一种产品占一行，长宽高三格都是 10 行、开自动换行，行高撑到放得下 10 行
     const data = buildData({ lengthCm: dims.lengthCm ?? null, widthCm: dims.widthCm ?? null, heightCm: dims.heightCm ?? null });
     const { sheetOf, shared, zip } = await renderZip(data, TEMPLATE);
@@ -1423,6 +1452,11 @@ async function main(): Promise<void> {
     assert.equal(cellValue(sheet, shared, "I10").split("\n")[3], "38.5", "第 4 种产品的高不对");
     const height = rowHeight(sheet, 10);
     assert.ok(height != null && height >= 10 * 13 * 1.35, `行高 ${height} 放不下 10 行`);
+    // 产品再多，行高也不超过 Excel 的上限 409.5（写超了打开会出错）
+    const many = alignedProductDims(Array.from({ length: 40 }, (_, i) => ({ lengthCm: 10 + i, widthCm: 20, heightCm: 30 })));
+    const tall = await renderZip(buildData({ lengthCm: many.lengthCm ?? null, widthCm: many.widthCm ?? null, heightCm: many.heightCm ?? null }), TEMPLATE);
+    const tallHeight = rowHeight(await tall.sheetOf("sheet1"), 10);
+    assert.ok(tallHeight != null && tallHeight <= 409.5 && tallHeight > 300, `40 种尺寸时行高 ${tallHeight}，应撑高但不超过 409.5`);
     // 整柜清单接口真的用的是它（超管运单列表照旧用 summarizeOrderProductDims，不归这里管）
     const route = fs.readFileSync(path.join(__dirname, "..", "apps", "api", "src", "modules", "loading-manifests", "routes.ts"), "utf8");
     assert.match(route, /const sizes = alignedProductDims\(products\);/, "整柜清单接口没用按产品对齐的长宽高");
@@ -1445,6 +1479,29 @@ async function main(): Promise<void> {
     assert.ok(cellXmlAnyNs(cn, "H19").includes("SUM(E6:E17)+E3+$E$18"), `公式没跟着挪：${cellXmlAnyNs(cn, "H19")}`);
   });
 
+  await checkAsync("40) 同一个地址、两票填的电话或收货人不一样：还是只有中文、泰文各一张，两个电话、两个收货人都印上", async () => {
+    // dsh 12-04 第 1 轮必须改：原来连电话、收货人一起当分组依据，同一个地址照样拆成「…-地址2」两套表
+    const data = buildDataWithLines(3, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+    const same = "曼谷某路 2 号";
+    Object.assign(data.customers[0].shipments[0], { receiverAddress: same, receiverPhone: "0811111111", receiverName: "李四" });
+    Object.assign(data.customers[0].shipments[1], { receiverAddress: `  ${same} `, receiverPhone: "0822222222", receiverName: "王五" });
+    // 第三票的电话、收货人跟第一票一样：只印一次
+    Object.assign(data.customers[0].shipments[2], { receiverAddress: same, receiverPhone: "0811111111", receiverName: "李四" });
+    const r = await renderZip(data as LastmileExportData, CUSTOMER_TEMPLATE);
+    assert.deepEqual(r.sheetNames, ["到货通知签收单(中文)", "到货通知签收单(泰语)"], "同一个地址被拆成了好几张");
+    const [cn, th] = [await r.sheetOf("sheet1"), await r.sheetOf("sheet2")];
+    assert.deepEqual(["C6", "C7", "C8"].map((ref) => cellValue(cn, r.shared, ref)), ["SZ000000001", "SZ000000002", "SZ000000003"], "三票没在同一张上");
+    assert.equal(cellValue(cn, r.shared, "H3"), "0811111111，\n0822222222", "中文页电话没把两个号码都印上（一行一个）");
+    // 模板里这几格本来就自动换行，换样式（统一明细、换字体）时不许把它弄丢
+    for (const [page, xml, ref] of [["中文页", cn, "H3"], ["泰文页", th, "I3"], ["泰文页", th, "H31"]] as Array<[string, string, string]>) {
+      assert.equal((await styleInfo(r.zip, xml, ref)).wrap, true, `${page} ${ref} 电话格不换行了，两个号码看不全`);
+    }
+    assert.equal(cellValue(th, r.shared, "I3"), "0811111111，\n0822222222", "泰文页电话没把两个号码都印上");
+    assert.equal(cellValue(th, r.shared, "H31"), "0811111111，\n0822222222", "泰文页签收栏电话没把两个号码都印上");
+    assert.equal(cellValue(th, r.shared, "E31"), "李四，王五", "泰文页签收人没把两个收货人都印上");
+    assert.equal(cellValue(cn, r.shared, "C4"), same, "地址不对");
+  });
+
   await checkAsync("17) 撑开行高不许把 row 标签写坏：customHeight 在、序号件数合计照旧", async () => {
     const { sheetOf, shared } = await renderZip(buildMixedNameData("customer"), CUSTOMER_TEMPLATE);
     const cn = await sheetOf("sheet1");
@@ -1464,10 +1521,10 @@ async function main(): Promise<void> {
 main()
   .then(() => {
     if (failures.length > 0) {
-      console.error(`\n${failures.length}/39 项不通过：${failures.join("；")}`);
+      console.error(`\n${failures.length}/40 项不通过：${failures.join("；")}`);
       process.exit(1);
     }
-    console.log("整柜拆柜派送清单导出：39 项全部通过");
+    console.log("整柜拆柜派送清单导出：40 项全部通过");
   })
   .catch((error) => {
     console.error(error);

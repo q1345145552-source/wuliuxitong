@@ -25,6 +25,8 @@ type ProductSize = {
 
 function sizeOf(value: ProductSize["lengthCm"]): number | null {
   if (value == null) return null;
+  // 空字符串是「没填」，不是 0（Number("") 等于 0；dsh 12-04 第 1 轮建议）
+  if (typeof value === "string" && value.trim() === "") return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }

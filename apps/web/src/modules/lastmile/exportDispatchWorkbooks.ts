@@ -623,6 +623,8 @@ function wrappedLineCount(text: string, columnWidthChars: number): number {
 const WRAP_LINE_SPACING = 1.35;
 /** 超过 20 行保留完整单元格文本但限制行高；极长内容仍需在 Excel 内展开查看。 */
 const WRAP_MAX_LINES = 20;
+/** Excel 行高上限（磅） */
+const EXCEL_MAX_ROW_HEIGHT = 409.5;
 
 /**
  * 这一行要多高才放得下这段文字。放得下就返回 null —— 不动模板原来的行高，
@@ -631,7 +633,8 @@ const WRAP_MAX_LINES = 20;
 function wrapRowHeight(text: string, columnWidthChars: number, baseHeight: number, fontSize: number): number | null {
   if (!text) return null;
   const needed = Math.min(wrappedLineCount(text, columnWidthChars), WRAP_MAX_LINES);
-  const height = Math.ceil(needed * fontSize * WRAP_LINE_SPACING + 4);
+  // Excel 一行最高 409.5 磅，写超了打开会出错（dsh 12-04 第 1 轮建议）
+  const height = Math.min(Math.ceil(needed * fontSize * WRAP_LINE_SPACING + 4), EXCEL_MAX_ROW_HEIGHT);
   return height > baseHeight ? height : null;
 }
 
@@ -897,21 +900,36 @@ function groupByShipment(lines: TemplateLine[]): TemplateLine[][] {
 }
 
 /**
- * 客户签收单按收货地址（站点）分组：一个地址一张中文、一张泰文（2026-12-04 起不再按行数分页）。
- * 同一客户这次要送几个地址时，收货人不一样、各签各的；客户模板的表头也只有一个地址栏。
- * 每组保留第一次出现的顺序，组内保留原运单顺序；同一票的收货人/地址相同，一定在同一组里。
+ * 客户签收单按收货地址分组：一个地址一张中文、一张泰文（2026-12-04 起不再按行数分页）。
+ * 只按地址分（空白按一个算）：同一个地址两票填的电话 / 收货人不一样，也是同一张单子，电话、收货人都写在这一张上
+ * （dsh 12-04 第 1 轮必须改：原来连电话、收货人一起当分组的依据，同一个地址照样拆成「…-地址2」）。
+ * 客户模板的表头只有一个地址栏，所以不同地址必须分开。每组保留第一次出现的顺序，组内保留原运单顺序。
  */
 function groupCustomerLinesByStop(lines: TemplateLine[]): TemplateLine[][] {
   if (lines.length === 0) return [[]];
   const stops = new Map<string, TemplateLine[]>();
   for (const line of lines) {
-    const key = JSON.stringify([line.receiverName, line.receiverPhone, line.receiverAddress]);
+    const key = String(line.receiverAddress ?? "").replace(/\s+/g, " ").trim();
     const stopLines = stops.get(key);
     if (stopLines) stopLines.push(line);
     else stops.set(key, [line]);
   }
   return [...stops.values()];
 }
+
+/**
+ * 一个收货地址那张单子上印的收货人、电话、地址：这几票里出现过的都写上（去重、按出现先后），电话一行一个。
+ * 都没有就留空，由调用的地方退到客户联系人。
+ */
+function stopContact(lines: TemplateLine[]): { name: string; phone: string; address: string } {
+  const distinct = (values: Array<string | null | undefined>) => [...new Set(values.map((v) => String(v ?? "").trim()).filter(Boolean))];
+  return {
+    name: distinct(lines.map((line) => line.receiverName)).join("，"),
+    phone: distinct(lines.map((line) => line.receiverPhone)).join("，\n"),
+    address: distinct(lines.map((line) => line.receiverAddress))[0] ?? "",
+  };
+}
+
 
 /* ==========================================================================
    往表里加行（2026-12-04，老板：「东一个西一个」）
@@ -1369,9 +1387,21 @@ function patchInternalTemplate(
    */
   const canonical = rowStyles(sheetXml, INTERNAL_FIRST_ROW);
   for (const column of [...canonical.keys()]) if (columnNumber(column) > INTERNAL_LAST_COLUMN) canonical.delete(column);
-  const phoneStyle = canonical.get("J");
-  if (phoneStyle !== undefined) canonical.set("J", styles.withWrapText(phoneStyle));
+  // 字号、列宽要在换样式之前量（换完是追加的新样式，量不到模板里的字号）
+  const phoneSize = fonts.cellSizes[canonical.get("J") ?? 0] ?? fonts.normalSize;
+  const remarkSize = fonts.cellSizes[canonical.get("N") ?? 0] ?? fonts.normalSize;
+  // 电话格、备注格开自动换行（2026-12-04；备注那一条是 dsh 第 1 轮建议：模板第 22~34 行备注本来会换行，统一照第 10 行后不换了）
+  for (const column of ["J", "N"]) {
+    const style = canonical.get(column);
+    if (style !== undefined) canonical.set(column, styles.withWrapText(style));
+  }
   let xml = insertRowsLike(sheetXml, INTERNAL_LAST_ROW, extra, INTERNAL_LAST_ROW - 1, INTERNAL_LAST_COLUMN);
+  /** 换行的文字放得下：按列宽估行数，不够高就撑开（电话 J:K、地址 L:M 是两列合并，宽度两列加起来） */
+  const fitRow = (sheet: string, row: number, text: string, columns: string[], fontSize: number): string => {
+    const width = columns.reduce((sum, column) => sum + columnWidthOf(sheet, column), 0) * Math.min(1, fonts.normalSize / fontSize);
+    const height = wrapRowHeight(text, width, rowHeightOf(sheet, row), fontSize);
+    return height == null ? sheet : setRowHeight(sheet, row, height);
+  };
   for (let row = INTERNAL_FIRST_ROW; row <= lastRow; row += 1) xml = setRowStyles(xml, row, canonical);
   xml = clearRange(xml, INTERNAL_FIRST_ROW, lastRow, 1, INTERNAL_LAST_COLUMN, strings);
   xml = setTextCell(xml, "B3", data.containerNo, strings);
@@ -1403,7 +1433,10 @@ function patchInternalTemplate(
       xml = setStackedDimensionCell(xml, column, row, value, strings, styles, fonts);
     }
     // 电话一行一个（2026-12-04）：「063-2125258，063-0026795」挤不下时原来从号码中间断开，司机照着拨容易拨错
-    if (writes("J", index)) xml = setTextCell(xml, `J${row}`, String(line.receiverPhone ?? "").replace(/\s*[，,]\s*/g, "，\n"), strings);
+    if (writes("J", index)) {
+      const phones = String(line.receiverPhone ?? "").replace(/\s*[，,]\s*/g, "，\n");
+      xml = fitRow(setTextCell(xml, `J${row}`, phones, strings), row, phones, ["J", "K"], phoneSize);
+    }
     if (writes("L", index)) xml = setTextCell(xml, `L${row}`, line.receiverAddress, strings);
     /**
      * ⚠️ 备注格只放**真备注**（2026-08-29 改，老板反馈）。
@@ -1413,7 +1446,7 @@ function patchInternalTemplate(
      * 「周一不收货」这类交代要么被挤在唛头后面、要么整格读起来像系统信息。
      * 唛头已经挪到 A 列（原「序列号」那一格），这里就不该再重复一遍。
      */
-    if (writes("N", index)) xml = setTextCell(xml, `N${row}`, line.remark, strings);
+    if (writes("N", index)) xml = fitRow(setTextCell(xml, `N${row}`, line.remark, strings), row, line.remark || "", ["N"], remarkSize);
   });
   /**
    * A 列放**唛头**，不再放序列号（2026-08-29 改，老板反馈）。
@@ -1479,7 +1512,7 @@ function patchCustomerChineseTemplate(
 ): string {
   const customer = data.customers[0];
   if (!customer) throw new Error("客户派送单没有客户数据");
-  const stop = lines[0];
+  const contact = stopContact(lines);
   // 一个收货地址只出一张：10 行放不下就在第 15 行前面加行，合计、签字栏、免责声明整块往下挪（2026-12-04）
   const extra = Math.max(0, lines.length - (CN_LAST_ROW - CN_FIRST_ROW + 1));
   const lastRow = CN_LAST_ROW + extra;
@@ -1491,8 +1524,9 @@ function patchCustomerChineseTemplate(
   for (let row = CN_FIRST_ROW; row <= lastRow; row += 1) xml = setRowStyles(xml, row, row === CN_FIRST_ROW ? firstStyles : bodyStyles);
   xml = clearRange(xml, CN_FIRST_ROW, lastRow, 1, CN_LAST_COLUMN, strings);
   xml = setTextCell(xml, "C3", customer.clientId, strings);
-  xml = setTextCell(xml, "H3", stop?.receiverPhone || customer.contactPhone, strings);
-  xml = setTextCell(xml, "C4", stop?.receiverAddress || customer.address, strings);
+  // 电话一行一个；模板这一格本来就自动换行（中文 H3、泰文 I3 / 签收栏电话都是）
+  xml = setTextCell(xml, "H3", contact.phone || customer.contactPhone, strings);
+  xml = setTextCell(xml, "C4", contact.address || customer.address, strings);
   xml = setTextCell(xml, `A${CN_FIRST_ROW}`, customer.clientId, strings);
   const writes = shipmentCellWriter(lines, CUSTOMER_CN_SHIPMENT_COLUMNS);
   lines.forEach((line, index) => {
@@ -1537,7 +1571,7 @@ function patchCustomerThaiTemplate(
 ): string {
   const customer = data.customers[0];
   if (!customer) throw new Error("客户派送单没有客户数据");
-  const stop = lines[0];
+  const contact = stopContact(lines);
   // 跟中文页一样：20 行放不下就在第 27 行前面加行，合计、签收栏、免责声明往下挪（2026-12-04）
   const extra = Math.max(0, lines.length - (TH_LAST_ROW - TH_FIRST_ROW + 1));
   const lastRow = TH_LAST_ROW + extra;
@@ -1550,8 +1584,8 @@ function patchCustomerThaiTemplate(
   // 泰文模板 A8:A27 预置了 1..20。必须连序号列一起清空，否则空白明细行会残留假序号，看起来像还有未填内容的货物。
   xml = clearRange(xml, TH_FIRST_ROW, lastRow, 1, TH_LAST_COLUMN, strings);
   xml = setTextCell(xml, "C3", customer.clientId, strings);
-  xml = setTextCell(xml, "I3", stop?.receiverPhone || customer.contactPhone, strings);
-  xml = setTextCell(xml, "C4", stop?.receiverAddress || customer.address, strings);
+  xml = setTextCell(xml, "I3", contact.phone || customer.contactPhone, strings);
+  xml = setTextCell(xml, "C4", contact.address || customer.address, strings);
   const writes = shipmentCellWriter(lines, CUSTOMER_TH_SHIPMENT_COLUMNS);
   lines.forEach((line, index) => {
     const row = TH_FIRST_ROW + index;
@@ -1576,8 +1610,8 @@ function patchCustomerThaiTemplate(
   xml = setOptionalTotalCell(xml, `G${totalRow}`, `SUM(G${TH_FIRST_ROW}:G${lastRow})`, optionalLineTotal(lines, "weightKg"));
   for (const column of ["D", "H", "I", "J"]) xml = setTextCell(xml, `${column}${totalRow}`, "", strings);
   xml = setTextCell(xml, `B${below(31)}`, data.deliveryDate, strings);
-  xml = setTextCell(xml, `E${below(31)}`, stop?.receiverName || customer.contactName, strings);
-  xml = setTextCell(xml, `H${below(31)}`, stop?.receiverPhone || customer.contactPhone, strings);
+  xml = setTextCell(xml, `E${below(31)}`, contact.name || customer.contactName, strings);
+  xml = setTextCell(xml, `H${below(31)}`, contact.phone || customer.contactPhone, strings);
   return applyThaiFont(clearMergedInteriorBorders(mergeShipmentRows(xml, shipmentBlocks(lines, TH_FIRST_ROW), CUSTOMER_TH_SHIPMENT_COLUMNS), styles), strings, styles);
 }
 

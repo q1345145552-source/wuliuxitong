@@ -105,12 +105,13 @@ async function main() {
   await check("5 template font/column changes drive height, including added rows", async () => {
     const zipped = await JSZip.loadAsync(await template("container"));
     const styles = await zipped.file("xl/styles.xml")!.async("string");
-    zipped.file("xl/styles.xml", styles.replace(/<sz val="13"\s*\/>/g, '<sz val="18"/>'));
+    // 改成 15 磅（原来 18 磅）：2026-12-04 起行高封顶 409.5（Excel 上限），18 磅时两种都顶到上限，比不出列宽的作用
+    zipped.file("xl/styles.xml", styles.replace(/<sz val="13"\s*\/>/g, '<sz val="15"/>'));
     const bytes = await zipped.generateAsync({ type: "uint8array" });
     const base = await build("container", longName), larger = await build("container", longName, 26, bytes);
     const baseHeight = rowHeight(base.book.Sheets[base.book.SheetNames[0]], 10);
     const largeHeight = rowHeight(larger.book.Sheets[larger.book.SheetNames[0]], 10);
-    assert.ok(largeHeight > baseHeight, `模板改成18pt后行高没变 ${baseHeight}/${largeHeight}`);
+    assert.ok(largeHeight > baseHeight, `模板改成15pt后行高没变 ${baseHeight}/${largeHeight}`);
     // 26 票时一张表放下（2026-12-04 起往下加行，不再复制续页）：加出来的第 35 行也要按实际字体估高
     assert.equal(larger.book.SheetNames.length, 1, "26 票的整柜清单应该只有一张表");
     assert.equal(rowHeight(larger.book.Sheets[larger.book.SheetNames[0]], 35), largeHeight, "加出来的行没按实际字体估高");
