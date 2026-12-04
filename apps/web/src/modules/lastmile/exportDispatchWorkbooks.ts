@@ -733,11 +733,13 @@ function setItemNameCell(
 function fitWrappedRow(sheetXml: string, ref: string, text: string, fontSize: number, fonts: TemplateFonts): string {
   const at = parseRange(ref);
   if (!at) return sheetXml;
-  const merged = mergeRefsOf(sheetXml).map(parseRange).find((range) => range != null && range.c1 === at.c1 && range.r1 === at.r1);
+  // 包住这一格的合并区域（不只认左上角：模板以后改成两行合并时，宽按合并的几列、高撑在合并块的第一行 —— dsh 12-04 第 3 轮建议）
+  const merged = mergeRefsOf(sheetXml).map(parseRange).find((range): range is CellRange => range != null && rangeContains(range, at));
+  const box = merged ?? at;
   let width = 0;
-  for (let column = at.c1; column <= (merged?.c2 ?? at.c1); column += 1) width += columnWidthOf(sheetXml, columnName(column));
-  const height = wrapRowHeight(text, width * Math.min(1, fonts.normalSize / fontSize), rowHeightOf(sheetXml, at.r1), fontSize);
-  return height == null ? sheetXml : setRowHeight(sheetXml, at.r1, height);
+  for (let column = box.c1; column <= box.c2; column += 1) width += columnWidthOf(sheetXml, columnName(column));
+  const height = wrapRowHeight(text, width * Math.min(1, fonts.normalSize / fontSize), rowHeightOf(sheetXml, box.r1), fontSize);
+  return height == null ? sheetXml : setRowHeight(sheetXml, box.r1, height);
 }
 
 function columnName(index: number): string {
@@ -879,7 +881,8 @@ export function expandTemplateLines(data: LastmileExportData): TemplateLine[] {
             : Number(product.weightKg) * Number(product.packageCount || 0));
         const receiverName = shipment.receiverName || customer.contactName;
         const phone = shipment.receiverPhone || customer.contactPhone;
-        const address = shipment.receiverAddress || customer.address;
+        // 地址只粘进来看不见的字符（零宽空格之类）等于没填，退到客户的；不然会单独分出一张、印一个看不见的地址（dsh 12-04 第 3 轮建议）
+        const address = hasVisibleText(shipment.receiverAddress) ? shipment.receiverAddress : customer.address;
         lines.push({
           shipmentIndex,
           clientId: customer.clientId,
@@ -931,31 +934,99 @@ function groupCustomerLinesByStop(lines: TemplateLine[]): TemplateLine[][] {
   return [...stops.values()];
 }
 
+/** 看不见的字符：零宽空格、零宽连接 / 不连接、字间不断行、字节序标记（粘贴地址、号码时常被带进来） */
+const INVISIBLE_CHARS = /[\u200B-\u200D\u2060\uFEFF]/g;
+
+/** 去掉看不见的字符和空白以后还有没有字（地址只粘进来一个零宽空格，等于没填） */
+function hasVisibleText(text: string | null | undefined): boolean {
+  return String(text ?? "").replace(INVISIBLE_CHARS, "").trim() !== "";
+}
+
 /**
- * 判断两票是不是同一个地址用（只拿来比，印出来的还是第一票的原文）：全角半角统一（NFKC）、空白全去掉、英文字母不分大小写。
+ * 判断两票是不是同一个地址用（只拿来比，印出来的还是第一票的原文）：
+ * 全角半角统一（NFKC）、去掉看不见的字符、泰文「ํ + 声调」和「声调 + ํ」两种录法统一（น้ำ / นํ้า）、英文字母不分大小写；
+ * 空白去掉，但两个数字中间的空白留一个 ——「12 3」和「123」是两个门牌，不能并成一张（dsh 12-04 第 3 轮必须改）。
  * dsh 12-04 第 2 轮必须改：原来只把连续空白折成一个，「曼谷某路2号」和「曼谷  某路2号」、全角括号数字照样拆成「…-地址2」。
  * 线上 3596 张订单的泰国收货地址现在一张都没填（导出时都退到客户默认地址），这是防以后开始填了。
  */
 function addressKey(address: string | null | undefined): string {
-  return String(address ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+  return String(address ?? "")
+    .normalize("NFKC")
+    .replace(INVISIBLE_CHARS, "")
+    .replace(/\u0E4D([\u0E48-\u0E4B])/g, "$1\u0E4D")
+    .replace(/\s+/g, (space: string, offset: number, whole: string) =>
+      /\d/.test(whole[offset - 1] ?? "") && /\d/.test(whole[offset + space.length] ?? "") ? " " : "")
+    .toLowerCase();
+}
+
+/** 号码至少几位数字才算「一个完整号码」：泰国手机 10 位、座机 9 位，带国家码更长；分机一般 1~4 位 */
+const PHONE_MIN_DIGITS = 6;
+const digitsOf = (text: string) => text.normalize("NFKC").replace(/\D/g, "");
+
+/**
+ * 一格电话拆成一行一个号码（2026-12-04）。只在括号外面的分隔符（中英文逗号、顿号、分号、中英文斜杠、换行）和「备用」前面切，
+ * 而且**两边都像完整号码（至少 6 位数字）才分行**，不然原样粘回去 —— 分机「081-234-5678/9」、括号里的「(คุณสมชาย/คุณสมหญิง)」、
+ * 只写了个名字的，都留在一行，不把号码拆碎（dsh 12-04 第 3 轮必须改：原来见「/」就拆，分机号被拆成「081-234-5678」和「9」两行）。
+ * 空格不拆：泰国号码常写成「081 234 5678」「+66 81 234 5678」。
+ */
+function splitPhoneCell(text: string): string[] {
+  // 先按括号外的分隔符切成「段、分隔符、段、分隔符……」
+  const pieces: string[] = [];
+  const separators: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === "(" || char === "（") depth += 1;
+    else if ((char === ")" || char === "）") && depth > 0) depth -= 1;
+    if (depth === 0 && /[，,、;；/／\r\n]/.test(char)) {
+      pieces.push(current);
+      separators.push(char);
+      current = "";
+      continue;
+    }
+    if (depth === 0 && text.startsWith("备用", i) && current.trim()) {
+      pieces.push(current);
+      separators.push("");
+      current = "";
+    }
+    current += char;
+  }
+  pieces.push(current);
+  // 再合：前面攒的和这一段都至少 6 位数字才另起一行，不然用原来的分隔符粘回去
+  const blank = (part: string) => !hasVisibleText(part);
+  const lines: string[] = [];
+  let buffer = pieces[0];
+  for (let k = 1; k < pieces.length; k += 1) {
+    const piece = pieces[k];
+    // 空段（两个分隔符连着、开头结尾多一个分隔符）扔掉，不把孤零零的逗号留在号码上
+    if (blank(piece)) continue;
+    if (blank(buffer)) {
+      buffer = piece;
+    } else if (digitsOf(buffer).length >= PHONE_MIN_DIGITS && digitsOf(piece).length >= PHONE_MIN_DIGITS) {
+      lines.push(buffer);
+      buffer = piece;
+    } else {
+      buffer += separators[k - 1] + piece;
+    }
+  }
+  lines.push(buffer);
+  return lines.map((line) => line.replace(INVISIBLE_CHARS, "").trim()).filter(Boolean);
 }
 
 /**
- * 电话一行一个号码（2026-12-04）：一格里写了好几个号码的拆开 —— 中英文逗号、顿号、分号、斜杠隔开的都拆，「备用:」另起一行；
- * 几票的电话合在一起时，同一个号码只印一次（按数字比：「081-1111111」和「0811111111」算一个，印第一次出现的写法）。
- * 线上 125 个客户电话里 15 个一格不止一个号码（多数用「，」，也有「备用:」「/」「,」），
+ * 电话一行一个号码（2026-12-04）：每一格先用 splitPhoneCell 拆开；几票的电话合在一起时，同一个号码只印一次
+ * （按数字比：「081-1111111」和「0811111111」算一个，印第一次出现的写法）。
+ * 线上 125 个客户电话里 15 个一格不止一个号码：「，」10 个、「备用:」3 个、「,」1 个、「/」1 个（两边都是带国家码的完整号码）；
  * 原来整串挤在一格，格子窄就从号码中间断开，司机照着拨容易拨错。
- * 空格不拆：泰国号码常写成「081 234 5678」。
  */
 function phoneLines(values: Array<string | null | undefined>): string {
   const seen = new Set<string>();
   const phones: string[] = [];
   for (const value of values) {
-    for (const part of String(value ?? "").split(/[，,、;；/]|(?=备用)/)) {
-      const phone = part.trim();
-      if (!phone) continue;
+    for (const phone of splitPhoneCell(String(value ?? ""))) {
       // 没有数字的（比如写了个人名）按原文比
-      const key = phone.normalize("NFKC").replace(/\D/g, "") || phone;
+      const key = digitsOf(phone) || phone;
       if (seen.has(key)) continue;
       seen.add(key);
       phones.push(phone);
