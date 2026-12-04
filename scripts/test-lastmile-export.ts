@@ -28,7 +28,10 @@ import {
 import { alignedProductDims } from "../apps/api/src/modules/orders/aligned-product-dims";
 
 const failures: string[] = [];
+/** 跑了几项（结尾按这个数报，别写死：加了项忘了改数字，报出来的就对不上） */
+let ran = 0;
 function check(name: string, body: () => void): void {
+  ran += 1;
   try {
     body();
     console.log(`  ✅ ${name}`);
@@ -90,6 +93,7 @@ function buildData(dims: {
 
 /** 异步版的 check：真模板那几项要解压 zip */
 async function checkAsync(name: string, body: () => Promise<void>): Promise<void> {
+  ran += 1;
   try {
     await body();
     console.log(`  ✅ ${name}`);
@@ -1196,6 +1200,12 @@ async function main(): Promise<void> {
     assert.deepEqual([cellValue(mcnY, m.shared, "C6"), cellValue(mcnY, m.shared, "B6"), cellValue(mcnY, m.shared, "C7"), cellValue(mcnY, m.shared, "B7")], ["S2", "3", "S4", "4"], "地址 Y 那张的序号没接着按单子顺序编");
     assert.equal(cellValue(mcnY, m.shared, "C4"), "清迈某路 3 号", "地址 Y 那张印的不是地址 Y");
     assert.equal(cellValue(mthY, m.shared, "A9"), "4", "地址 Y 泰文那张序号不对");
+    // 每张只合计自己那个地址的货（dsh 12-04 第 2 轮建议：原来只验了序号和地址，把整个客户的货塞进每张，序号照样对）
+    const mthX = await m.sheetOf("sheet2");
+    assert.equal(cellValue(mcnX, m.shared, "E16"), String(1 + 54), "地址 X 中文那张的件数合计不是自己的");
+    assert.equal(cellValue(mcnY, m.shared, "E16"), String(2 + 4), "地址 Y 中文那张的件数合计不是自己的");
+    assert.equal(cellValue(mthX, m.shared, "E28"), String(1 + 54), "地址 X 泰文那张的件数合计不是自己的");
+    assert.equal(cellValue(mthY, m.shared, "E28"), String(2 + 4), "地址 Y 泰文那张的件数合计不是自己的");
     const mWorkbook = await m.zip.file("xl/workbook.xml")!.async("string");
     const titled = [...mWorkbook.matchAll(/localSheetId="(\d+)">&apos;([^&]+)&apos;!\$1:\$(\d+)</g)].map((x) => `${x[1]}:${x[2]}:${x[3]}`);
     assert.deepEqual(titled, ["0:到货通知签收单(中文):5", "1:到货通知签收单(中文)-地址2:5", "2:到货通知签收单(泰语):7", "3:到货通知签收单(泰语)-地址2:7"], "打印标题跟表的位置对不上");
@@ -1349,7 +1359,7 @@ async function main(): Promise<void> {
     for (const row of [10, 19, 20, 21, 22, 39]) assert.notEqual((await styleInfo(zip, sheet, `B${row}`)).color, "FFFF0000", `第 ${row} 行运单号是红字`);
     assert.equal((await styleInfo(zip, sheet, "C17")).fill, 0, "第 17 行品名还带着底色");
     for (const row of [10, 35, 39]) assert.equal((await styleInfo(zip, sheet, `J${row}`)).wrap, true, `第 ${row} 行电话格没开自动换行`);
-    assert.equal(cellValue(sheet, shared, "J10"), "063-2125258，\n063-0026795", "两个电话没有一行一个（从号码中间断开，司机照着拨容易拨错）");
+    assert.equal(cellValue(sheet, shared, "J10"), "063-2125258\n063-0026795", "两个电话没有一行一个号码（从号码中间断开，司机照着拨容易拨错）");
     for (const ref of ["L3", "L5"]) assert.equal((await styleInfo(zip, sheet, ref)).numFmt, 1, `${ref} 不是整数格式（总件数会印成「2051.00」）`);
     assert.equal(cellValue(sheet, shared, "L5"), String((30 * 31) / 2), "总件数不对");
     // 备注格也开换行，长备注、好几个电话都按行数把行高撑开（dsh 12-04 第 1 轮建议：原来统一样式后备注不换行，4 个电话最后一个被裁掉）
@@ -1491,15 +1501,114 @@ async function main(): Promise<void> {
     assert.deepEqual(r.sheetNames, ["到货通知签收单(中文)", "到货通知签收单(泰语)"], "同一个地址被拆成了好几张");
     const [cn, th] = [await r.sheetOf("sheet1"), await r.sheetOf("sheet2")];
     assert.deepEqual(["C6", "C7", "C8"].map((ref) => cellValue(cn, r.shared, ref)), ["SZ000000001", "SZ000000002", "SZ000000003"], "三票没在同一张上");
-    assert.equal(cellValue(cn, r.shared, "H3"), "0811111111，\n0822222222", "中文页电话没把两个号码都印上（一行一个）");
+    assert.equal(cellValue(cn, r.shared, "H3"), "0811111111\n0822222222", "中文页电话没把两个号码都印上（一行一个）");
     // 模板里这几格本来就自动换行，换样式（统一明细、换字体）时不许把它弄丢
     for (const [page, xml, ref] of [["中文页", cn, "H3"], ["泰文页", th, "I3"], ["泰文页", th, "H31"]] as Array<[string, string, string]>) {
       assert.equal((await styleInfo(r.zip, xml, ref)).wrap, true, `${page} ${ref} 电话格不换行了，两个号码看不全`);
     }
-    assert.equal(cellValue(th, r.shared, "I3"), "0811111111，\n0822222222", "泰文页电话没把两个号码都印上");
-    assert.equal(cellValue(th, r.shared, "H31"), "0811111111，\n0822222222", "泰文页签收栏电话没把两个号码都印上");
+    assert.equal(cellValue(th, r.shared, "I3"), "0811111111\n0822222222", "泰文页电话没把两个号码都印上");
+    assert.equal(cellValue(th, r.shared, "H31"), "0811111111\n0822222222", "泰文页签收栏电话没把两个号码都印上");
     assert.equal(cellValue(th, r.shared, "E31"), "李四，王五", "泰文页签收人没把两个收货人都印上");
     assert.equal(cellValue(cn, r.shared, "C4"), same, "地址不对");
+
+    // dsh 12-04 第 2 轮必须改：地址只差中间多一个空格、全角空格、全角括号数字、英文大小写，也是同一个地址（印第一票的原文）
+    for (const [what, a, b] of [
+      ["中间多空格", "曼谷某路2号", "曼谷  某路 2号"],
+      ["全角空格", "曼谷 某路2号", "曼谷　某路2号"],
+      ["全角括号数字", "曼谷（Ａ）路２号", "曼谷(A)路2号"],
+      ["英文大小写", "Bangkok Rd 2", "BANGKOK RD 2"],
+    ] as Array<[string, string, string]>) {
+      const variant = buildDataWithLines(2, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+      variant.customers[0].shipments[0].receiverAddress = a;
+      variant.customers[0].shipments[1].receiverAddress = b;
+      const v = await renderZip(variant as LastmileExportData, CUSTOMER_TEMPLATE);
+      assert.deepEqual(v.sheetNames, ["到货通知签收单(中文)", "到货通知签收单(泰语)"], `地址${what}被当成两个地址拆开了`);
+      assert.equal(cellValue(await v.sheetOf("sheet1"), v.shared, "C4"), a, `地址${what}：印的不是第一票的原文`);
+    }
+    // 真不一样的地址还是要分开（别把比较放得太宽）
+    const apart = buildDataWithLines(2, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+    apart.customers[0].shipments[0].receiverAddress = "曼谷某路2号";
+    apart.customers[0].shipments[1].receiverAddress = "曼谷某路12号";
+    assert.equal((await renderZip(apart as LastmileExportData, CUSTOMER_TEMPLATE)).sheetNames.length, 4, "两个不同的地址被并成一张了");
+  });
+
+  await checkAsync("41) 签收单电话一行一个号码：一格里写了几个号码的拆开，几票合在一起同一个号码只印一次；号码多了行高撑开", async () => {
+    // 12-04 本机走查：同一个地址两票电话不一样，表头印成「063-2125258，063-0026795，⏎063-1234567」——
+    // 第一行挤了两个号码（第一票那一格本来就写了两个），中文页第 3 行只有 33 磅
+    const data = buildDataWithLines(3, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+    Object.assign(data.customers[0].shipments[0], { receiverPhone: "063-2125258，063-0026795" });
+    Object.assign(data.customers[0].shipments[1], { receiverPhone: "063-1234567" });
+    // 第三票的号码，第一票那一格里已经有了（只是没写横线）：按数字比，只印一次，印第一次出现的写法（dsh 12-04 第 2 轮建议）
+    Object.assign(data.customers[0].shipments[2], { receiverPhone: " 0630026795 " });
+    const r = await renderZip(data as LastmileExportData, CUSTOMER_TEMPLATE);
+    assert.deepEqual(r.sheetNames, ["到货通知签收单(中文)", "到货通知签收单(泰语)"], "同一个地址被拆成了好几张");
+    const [cn, th] = [await r.sheetOf("sheet1"), await r.sheetOf("sheet2")];
+    const templateZip = await JSZip.loadAsync(fs.readFileSync(CUSTOMER_TEMPLATE));
+    const [tcn, tth] = [await templateZip.file("xl/worksheets/sheet1.xml")!.async("string"), await templateZip.file("xl/worksheets/sheet2.xml")!.async("string")];
+    const three = "063-2125258\n063-0026795\n063-1234567";
+    assert.equal(cellValue(cn, r.shared, "H3"), three, "中文页表头电话没拆成一行一个号码");
+    assert.equal(cellValue(th, r.shared, "I3"), three, "泰文页表头电话没拆成一行一个号码");
+    assert.equal(cellValue(th, r.shared, "H31"), three, "泰文页签收栏电话没拆成一行一个号码");
+    // 中文页第 3 行模板只放得下两行 10 号字：三个号码要撑高（三行，不多撑 —— 号码后面不带逗号，一个号码一行放得下）；
+    // 泰文页这两处模板本来就够高，不许动
+    assert.ok((rowHeight(cn, 3) ?? 0) > (rowHeight(tcn, 3) ?? 0) && (rowHeight(cn, 3) ?? 0) >= 3 * 10 * 1.35, `中文页第 3 行没撑高（模板 ${rowHeight(tcn, 3)}，导出 ${rowHeight(cn, 3)}）`);
+    assert.ok((rowHeight(cn, 3) ?? 0) < 4 * 10 * 1.35 + 4, `中文页第 3 行撑过头了，三个号码按四行以上算（${rowHeight(cn, 3)}）`);
+    assert.equal(rowHeight(th, 3), rowHeight(tth, 3), "泰文页第 3 行本来放得下，行高被改了");
+    assert.equal(rowHeight(th, 31), rowHeight(tth, 31), "泰文页签收栏本来放得下，行高被改了");
+
+    // 线上客户电话的几种写法（125 个里 15 个一格不止一个号码）：「，」「,」「/」「备用:」；运单没填电话时用客户电话
+    const many = buildDataWithLines(2, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+    many.customers[0].contactPhone = "0811111111 备用:0822222222/0833333333,0844444444，0855555555、0866666666";
+    for (const shipment of many.customers[0].shipments) shipment.receiverPhone = "";
+    const m = await renderZip(many as LastmileExportData, CUSTOMER_TEMPLATE);
+    const [mcn, mth] = [await m.sheetOf("sheet1"), await m.sheetOf("sheet2")];
+    const six = ["0811111111", "备用:0822222222", "0833333333", "0844444444", "0855555555", "0866666666"];
+    for (const [page, xml, ref] of [["中文页", mcn, "H3"], ["泰文页", mth, "I3"], ["泰文页签收栏", mth, "H31"]] as Array<[string, string, string]>) {
+      assert.deepEqual(cellValue(xml, m.shared, ref).split("\n"), six, `${page} ${ref} 电话没拆成一行一个号码`);
+    }
+    // 六行：三处都要撑高（泰文页表头 9 号字、签收栏 10 号字，模板行高放不下六行）。
+    // 泰文页两处是合并格（I3:J3、H31:J31）：按合并的几列宽算，「备用:0822222222」一行放得下，不许按一列宽算成七行
+    assert.ok((rowHeight(mcn, 3) ?? 0) >= 6 * 10 * 1.35, `中文页第 3 行没撑够六行（${rowHeight(mcn, 3)}）`);
+    assert.ok((rowHeight(mth, 3) ?? 0) >= 6 * 9 * 1.35 && (rowHeight(mth, 3) ?? 0) > (rowHeight(tth, 3) ?? 0), `泰文页第 3 行没撑够六行（${rowHeight(mth, 3)}）`);
+    assert.ok((rowHeight(mth, 3) ?? 0) < 7 * 9 * 1.35 + 4, `泰文页第 3 行撑过头了，没按 I:J 两列宽算（${rowHeight(mth, 3)}）`);
+    assert.ok((rowHeight(mth, 31) ?? 0) >= 6 * 10 * 1.35 && (rowHeight(mth, 31) ?? 0) > (rowHeight(tth, 31) ?? 0), `泰文页签收栏没撑够六行（${rowHeight(mth, 31)}）`);
+    assert.ok((rowHeight(mth, 31) ?? 0) < 7 * 10 * 1.35 + 4, `泰文页签收栏撑过头了，没按 H:J 三列宽算（${rowHeight(mth, 31)}）`);
+    // 签收人（收货人）好几个、名字长：签收栏那一行也按名字撑高（E31:F31 合并格）
+    const names = buildDataWithLines(4, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+    ["สมชาย ใจดีมาก", "สมหญิง รักษ์ไทย", "ประเสริฐ ศรีสุข", "วิไลวรรณ ทองดี"].forEach((name, i) => { names.customers[0].shipments[i].receiverName = name; });
+    const n = await renderZip(names as LastmileExportData, CUSTOMER_TEMPLATE);
+    const nth = await n.sheetOf("sheet2");
+    assert.equal(cellValue(nth, n.shared, "E31"), "สมชาย ใจดีมาก，สมหญิง รักษ์ไทย，ประเสริฐ ศรีสุข，วิไลวรรณ ทองดี", "四个签收人没都印上");
+    assert.ok((rowHeight(nth, 31) ?? 0) > (rowHeight(tth, 31) ?? 0), `四个长名字，签收栏没撑高（${rowHeight(nth, 31)}）`);
+    // 撑高的行 customHeight 要在，不然 Excel 不看 ht
+    for (const [page, xml, row] of [["中文页", mcn, 3], ["泰文页", mth, 3], ["泰文页", mth, 31]] as Array<[string, string, number]>) {
+      assert.match(new RegExp(`<(?:\\w+:)?row\\b[^>]*\\br="${row}"[^>]*>`).exec(xml)?.[0] ?? "", /customHeight="1"/, `${page}第 ${row} 行撑高了却没带 customHeight`);
+    }
+
+    // 加了行以后签收栏挪到下面：撑的是挪下去的那一行，不是模板第 31 行
+    const big = buildDataWithLines(25, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+    big.customers[0].contactPhone = many.customers[0].contactPhone;
+    for (const shipment of big.customers[0].shipments) shipment.receiverPhone = "";
+    const b = await renderZip(big as LastmileExportData, CUSTOMER_TEMPLATE);
+    const bth = await b.sheetOf("sheet2");
+    assert.deepEqual(cellValue(bth, b.shared, "H36").split("\n"), six, "加了 5 行后签收栏电话不在第 36 行");
+    assert.ok((rowHeight(bth, 36) ?? 0) >= 6 * 10 * 1.35, `挪下去的签收栏没撑高（${rowHeight(bth, 36)}）`);
+  });
+
+  await checkAsync("42) 整柜清单电话也一行一个号码：「备用:」「/」「,」都拆，号码多了按 J:K 两列宽撑行高", async () => {
+    const data = buildDataWithLines(30) as any;
+    data.customers[0].shipments[0].receiverPhone = "0811111111 备用:0822222222/0833333333,0844444444";
+    // 30 票比模板多 5 行，加在模板第 34 行前面（第 34~38 行是加出来的）：第 25 票落在加出来的第 34 行，电话格的 J:K 合并也要有
+    data.customers[0].shipments[24].receiverPhone = "063-2125258，063-0026795，063-1234567";
+    const { sheetOf, shared } = await renderZip(data as LastmileExportData, TEMPLATE);
+    const sheet = await sheetOf("sheet1");
+    assert.deepEqual(cellValue(sheet, shared, "J10").split("\n"), ["0811111111", "备用:0822222222", "0833333333", "0844444444"], "整柜清单电话没拆成一行一个号码");
+    assert.ok((rowHeight(sheet, 10) ?? 0) >= 4 * 14 * 1.35, `四个号码那行没撑高（${rowHeight(sheet, 10)}）`);
+    // 电话格是 J:K 两列合并：按两列宽算是四行，只按 J 一列算会变成八行（dsh 12-04 第 2 轮建议：原来只有下限，改成只按 J 算照样全绿）
+    assert.ok((rowHeight(sheet, 10) ?? 0) < 5 * 14 * 1.35 + 4, `四个号码那行撑过头了，没按 J:K 两列宽算（${rowHeight(sheet, 10)}）`);
+    assert.equal(cellValue(sheet, shared, "J34"), "063-2125258\n063-0026795\n063-1234567", "加出来的那一行电话没拆");
+    assert.ok(mergeRefs(sheet).includes("J34:K34"), "加出来的那一行电话格没有 J:K 合并");
+    assert.ok((rowHeight(sheet, 34) ?? 0) >= 3 * 14 * 1.35, `加出来的那一行三个号码没撑高（${rowHeight(sheet, 34)}）`);
   });
 
   await checkAsync("17) 撑开行高不许把 row 标签写坏：customHeight 在、序号件数合计照旧", async () => {
@@ -1521,10 +1630,10 @@ async function main(): Promise<void> {
 main()
   .then(() => {
     if (failures.length > 0) {
-      console.error(`\n${failures.length}/40 项不通过：${failures.join("；")}`);
+      console.error(`\n${failures.length}/${ran} 项不通过：${failures.join("；")}`);
       process.exit(1);
     }
-    console.log("整柜拆柜派送清单导出：40 项全部通过");
+    console.log(`整柜拆柜派送清单导出：${ran} 项全部通过`);
   })
   .catch((error) => {
     console.error(error);

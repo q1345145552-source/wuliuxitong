@@ -165,6 +165,19 @@ async function main() {
       }
     }
   });
+  await check("11 大字号 + 很长的品名：行高封顶在 Excel 上限 409.5，不许写超（超了 Excel 打开报错）", async () => {
+    // dsh 12-04 第 2 轮建议：13 磅时最多 20 行 = 355 磅，碰不到封顶，删掉封顶照样全绿。改成 18 磅：20 行要 490 磅
+    for (const scope of ["customer", "container"] as const) {
+      const zipped = await JSZip.loadAsync(await template(scope));
+      const styles = await zipped.file("xl/styles.xml")!.async("string");
+      const bigger = styles.replace(/<(x:)?sz val="(?:9|10|11|12|13)"\s*\/>/g, '<$1sz val="18"/>');
+      assert.notEqual(bigger, styles, `${scope} 模板的字号写法变了，这项没造出大字号模板`);
+      zipped.file("xl/styles.xml", bigger);
+      const { book } = await build(scope, "品".repeat(1000), 1, await zipped.generateAsync({ type: "uint8array" }));
+      const row = scope === "container" ? 10 : 6;
+      assert.equal(rowHeight(book.Sheets[book.SheetNames[0]], row), 409.5, `${scope} 行高没封顶在 409.5：${rowHeight(book.Sheets[book.SheetNames[0]], row)}`);
+    }
+  });
   console.log(`dispatch-wrap: ${checks - failures.length}/${checks} passed; FAILURES ${failures.length}`);
   if (failures.length) process.exitCode = 1;
 
