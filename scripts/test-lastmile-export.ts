@@ -1665,6 +1665,13 @@ async function main(): Promise<void> {
       ["(0811111111，0822222222", ["(0811111111", "0822222222"]],
       ["๐๘๑๑๑๑๑๑๑๑，๐๘๒๒๒๒๒๒๒๒", ["๐๘๑๑๑๑๑๑๑๑", "๐๘๒๒๒๒๒๒๒๒"]],
       ["0811111111\u00AD，0822222222", ["0811111111", "0822222222"]],
+      // 第 5 轮：中英文括号混着配也算一对；括号套括号；多出来的右括号不让后面的逗号失效
+      ["(0811111111，0822222222）", ["(0811111111，0822222222）"]],
+      ["(0811111111，(0822222222))", ["(0811111111，(0822222222))"]],
+      ["0811111111)，0822222222", ["0811111111)", "0822222222"]],
+      // 号码中间夹的看不见的字符删掉，号码不变；两个号码中间只隔一个看不见的字符时当成一个（注释里写明了，线上没有这种写法）
+      ["081111\u00AD1111", ["0811111111"]],
+      ["0811111111\u200B0822222222", ["08111111110822222222"]],
     ];
     const data = buildDataWithLines(cases.length) as any;
     cases.forEach(([phone], i) => { data.customers[0].shipments[i].receiverPhone = phone; });
@@ -1714,6 +1721,20 @@ async function main(): Promise<void> {
       async () => buildLastmileTemplateWorkbook(data as LastmileExportData, badTemplate),
       (error: Error) => error.message.includes("H3") && error.message.includes("G3:H3") && error.message.includes("左上角"),
       "号码格在合并块右半边时没报错（字会被盖住）",
+    );
+    // ③ 竖着合并、写在下半格（第 5 轮：原来只造了横着的，改成只查列不查行照样全绿）：整柜模板把 N9:N10 合并，第 10 行的备注写进 N10
+    const zippedInternal = await JSZip.loadAsync(fs.readFileSync(TEMPLATE));
+    const internalXml = await zippedInternal.file("xl/worksheets/sheet1.xml")!.async("string");
+    const internalMerged = internalXml.replace(/<mergeCells count="(\d+)">/, (_m, n: string) => `<mergeCells count="${Number(n) + 1}"><mergeCell ref="N9:N10"/>`);
+    assert.notEqual(internalMerged, internalXml, "整柜模板合并区域的写法变了，这项没造出数据");
+    zippedInternal.file("xl/worksheets/sheet1.xml", internalMerged);
+    const verticalTemplate = await zippedInternal.generateAsync({ type: "uint8array" });
+    const manifest = buildDataWithLines(1) as any;
+    manifest.customers[0].shipments[0].remark = "易碎，轻放";
+    await assert.rejects(
+      async () => buildLastmileTemplateWorkbook(manifest as LastmileExportData, verticalTemplate),
+      (error: Error) => error.message.includes("N10") && error.message.includes("N9:N10") && error.message.includes("左上角"),
+      "备注格在竖着合并的下半格时没报错（字会被盖住）",
     );
   });
 
