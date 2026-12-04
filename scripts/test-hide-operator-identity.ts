@@ -632,20 +632,20 @@ async function main(): Promise<void> {
     assert.equal(rowTag(th, 64), rowTag(thTemplate, 64), "泰文页第 64 行的行高被动了");
     const merges = (xml: string) => /<(?:\w+:)?mergeCells\b[\s\S]*?<\/(?:\w+:)?mergeCells>/.exec(xml)?.[0];
     assert.equal(merges(th), merges(thTemplate), "泰文页合并区域被动了");
-    // 中文页：表头的合并原样；明细区以下的合并整块下移 2 行（加行本身怎么挪由 test-lastmile-export 第 33、35、39 项细查）
+    // 中文页合并区域整份对一遍（dsh 12-04 第 4 轮建议：原来只抽查了表头和下面那一截）：在模板第 15 行前加 2 行 ——
+    // 整块在第 15 行及以下的下移 2 行，跨过第 15 行的（唛头那一列 A6:A15）撑长 2 行，上面的原样，不许多也不许少
+    // （12 票每票一行，没有同一票几行要合并的；加行本身怎么挪由 test-lastmile-export 第 33、35、39 项细查）
     const mergeRefList = (xml: string) => [...xml.matchAll(/<(?:\w+:)?mergeCell\b[^>]*\bref="([^"]+)"/g)].map((m) => m[1]);
-    const cnRefs = new Set(mergeRefList(cn));
-    let movedChecked = 0;
-    for (const ref of mergeRefList(cnTemplate)) {
-      const rows = (ref.match(/\d+/g) ?? []).map(Number);
-      if (Math.max(...rows) < 6) assert.ok(cnRefs.has(ref), `中文页表头的合并 ${ref} 被动了`);
-      if (Math.min(...rows) > 15) {
-        const moved = ref.replace(/\d+/g, (n) => String(Number(n) + SHIFT));
-        assert.ok(cnRefs.has(moved), `中文页模板的合并 ${ref} 没有整块下移成 ${moved}`);
-        movedChecked += 1;
-      }
-    }
-    assert.ok(movedChecked > 0, "模板明细区下面一个合并都没有，这项等于没测");
+    const expectedCn = mergeRefList(cnTemplate).map((ref) => {
+      const [from, to = from] = ref.split(":");
+      const [, c1, r1] = /^([A-Z]+)(\d+)$/.exec(from)!;
+      const [, c2, r2] = /^([A-Z]+)(\d+)$/.exec(to)!;
+      let top = Number(r1), bottom = Number(r2);
+      if (top >= 15) { top += SHIFT; bottom += SHIFT; } else if (bottom >= 15) bottom += SHIFT;
+      return from === to ? `${c1}${top}` : `${c1}${top}:${c2}${bottom}`;
+    });
+    assert.ok(expectedCn.some((ref) => ref === "A6:A17"), "模板里唛头那一列的合并（A6:A15）变了，这项的推算要跟着改");
+    assert.deepEqual([...mergeRefList(cn)].sort(), [...expectedCn].sort(), "中文页合并区域跟「模板 + 第 15 行前加 2 行」对不上");
     // 2026-10-07 起导出要去掉合并区域里面的边框（老板：签收单也「合并去线」），样式表只许在末尾追加，原有条目一个字不改
     assertStylesOnlyAppended(await out.file("xl/styles.xml")!.async("string"), await templateZip.file("xl/styles.xml")!.async("string"), "客户签收单");
   });

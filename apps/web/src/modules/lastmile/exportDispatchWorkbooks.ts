@@ -733,8 +733,12 @@ function setItemNameCell(
 function fitWrappedRow(sheetXml: string, ref: string, text: string, fontSize: number, fonts: TemplateFonts): string {
   const at = parseRange(ref);
   if (!at) return sheetXml;
-  // 包住这一格的合并区域（不只认左上角：模板以后改成两行合并时，宽按合并的几列、高撑在合并块的第一行 —— dsh 12-04 第 3 轮建议）
+  // 包住这一格的合并区域：宽按合并的几列算（dsh 12-04 第 3 轮建议）。
+  // 这一格必须是合并块的左上角 —— 不是的话写进去的字会被 Excel 盖住、看不见，宁可导不出也不出一张缺字的单子（第 4 轮建议）
   const merged = mergeRefsOf(sheetXml).map(parseRange).find((range): range is CellRange => range != null && rangeContains(range, at));
+  if (merged && (merged.c1 !== at.c1 || merged.r1 !== at.r1)) {
+    throw new Error(`模板格式不符：${ref} 在合并区域 ${columnName(merged.c1)}${merged.r1}:${columnName(merged.c2)}${merged.r2} 里，但不是左上角那一格，写进去的字会被盖住`);
+  }
   const box = merged ?? at;
   let width = 0;
   for (let column = box.c1; column <= box.c2; column += 1) width += columnWidthOf(sheetXml, columnName(column));
@@ -934,8 +938,21 @@ function groupCustomerLinesByStop(lines: TemplateLine[]): TemplateLine[][] {
   return [...stops.values()];
 }
 
-/** 看不见的字符：零宽空格、零宽连接 / 不连接、字间不断行、字节序标记（粘贴地址、号码时常被带进来） */
-const INVISIBLE_CHARS = /[\u200B-\u200D\u2060\uFEFF]/g;
+/**
+ * 看不见的字符：Unicode「格式字符」整类 —— 零宽空格、零宽连接 / 不连接、软连字符、左右方向标记、字节序标记……
+ * （从 Word / PDF / 网页粘贴地址、号码时常被带进来；只拿来比较和判断「空不空」，印出来的还是原文 —— dsh 12-04 第 4 轮建议）
+ */
+const INVISIBLE_CHARS = /\p{Cf}/gu;
+
+/** 泰文数字 ๐-๙、阿拉伯-印度数字 ٠-٩ / ۰-۹ 换成 0-9：同一个号码、门牌换个输入法录，不能当成两个（dsh 12-04 第 4 轮建议） */
+function asciiDigits(text: string): string {
+  return text.replace(/[\u0E50-\u0E59\u0660-\u0669\u06F0-\u06F9]/g, (digit) => {
+    const code = digit.charCodeAt(0);
+    // 从大往小比：泰文 0x0E50 > 波斯 0x06F0 > 阿拉伯-印度 0x0660（第一版先比 0x06F0，泰文 ๑ 被换成了「1889」，第 40 项抓到的）
+    const zero = code >= 0x0E50 ? 0x0E50 : code >= 0x06F0 ? 0x06F0 : 0x0660;
+    return String(code - zero);
+  });
+}
 
 /** 去掉看不见的字符和空白以后还有没有字（地址只粘进来一个零宽空格，等于没填） */
 function hasVisibleText(text: string | null | undefined): boolean {
@@ -950,8 +967,7 @@ function hasVisibleText(text: string | null | undefined): boolean {
  * 线上 3596 张订单的泰国收货地址现在一张都没填（导出时都退到客户默认地址），这是防以后开始填了。
  */
 function addressKey(address: string | null | undefined): string {
-  return String(address ?? "")
-    .normalize("NFKC")
+  return asciiDigits(String(address ?? "").normalize("NFKC"))
     .replace(INVISIBLE_CHARS, "")
     .replace(/\u0E4D([\u0E48-\u0E4B])/g, "$1\u0E4D")
     .replace(/\s+/g, (space: string, offset: number, whole: string) =>
@@ -961,7 +977,7 @@ function addressKey(address: string | null | undefined): string {
 
 /** 号码至少几位数字才算「一个完整号码」：泰国手机 10 位、座机 9 位，带国家码更长；分机一般 1~4 位 */
 const PHONE_MIN_DIGITS = 6;
-const digitsOf = (text: string) => text.normalize("NFKC").replace(/\D/g, "");
+const digitsOf = (text: string) => asciiDigits(text.normalize("NFKC")).replace(/\D/g, "");
 
 /**
  * 一格电话拆成一行一个号码（2026-12-04）。只在括号外面的分隔符（中英文逗号、顿号、分号、中英文斜杠、换行）和「备用」前面切，
@@ -970,6 +986,18 @@ const digitsOf = (text: string) => text.normalize("NFKC").replace(/\D/g, "");
  * 空格不拆：泰国号码常写成「081 234 5678」「+66 81 234 5678」。
  */
 function splitPhoneCell(text: string): string[] {
+  // 括号只认配了对的（中英文括号混着配也算）：没配对的左括号不算，不然它后面的分隔符全失效、两个号码粘成一行（dsh 12-04 第 4 轮建议）
+  const isOpen = (char: string) => char === "(" || char === "（";
+  const isClose = (char: string) => char === ")" || char === "）";
+  const paired = new Set<number>();
+  const opens: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (isOpen(text[i])) opens.push(i);
+    else if (isClose(text[i]) && opens.length > 0) {
+      paired.add(opens.pop() as number);
+      paired.add(i);
+    }
+  }
   // 先按括号外的分隔符切成「段、分隔符、段、分隔符……」
   const pieces: string[] = [];
   const separators: string[] = [];
@@ -977,8 +1005,7 @@ function splitPhoneCell(text: string): string[] {
   let current = "";
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
-    if (char === "(" || char === "（") depth += 1;
-    else if ((char === ")" || char === "）") && depth > 0) depth -= 1;
+    if (paired.has(i)) depth += isOpen(char) ? 1 : -1;
     if (depth === 0 && /[，,、;；/／\r\n]/.test(char)) {
       pieces.push(current);
       separators.push(char);
@@ -1178,7 +1205,7 @@ function cellStyleOf(sheetXml: string, ref: string): number {
 }
 
 /** 有泰文的格子换成 Tahoma（原因见 CellStyleEditor.withFont）。模板自带的字和导出写进去的字都管；没有泰文的格子一个不动 */
-const THAI_TEXT = /[฀-๿]/;
+const THAI_TEXT = /[\u0E00-\u0E7F]/;
 const THAI_FONT = "Tahoma";
 
 function applyThaiFont(sheetXml: string, strings: SharedStringsEditor, styles: CellStyleEditor): string {

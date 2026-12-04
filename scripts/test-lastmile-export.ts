@@ -1385,7 +1385,7 @@ async function main(): Promise<void> {
     const c = await renderZip(customer as LastmileExportData, CUSTOMER_TEMPLATE);
     const [cn, th] = [await c.sheetOf("sheet1"), await c.sheetOf("sheet2")];
     for (const [page, xml, ref] of [["中文页", cn, "C4"], ["中文页", cn, "E19"], ["中文页", cn, "A21"], ["中文页", cn, "A2"], ["泰文页", th, "A1"], ["泰文页", th, "A7"], ["泰文页", th, "C4"]] as Array<[string, string, string]>) {
-      assert.ok(/[฀-๿]/.test(cellValue(xml, c.shared, ref)), `${page} ${ref} 里没有泰文，这项数据造错了`);
+      assert.ok(/[\u0E00-\u0E7F]/.test(cellValue(xml, c.shared, ref)), `${page} ${ref} 里没有泰文，这项数据造错了`);
       assert.equal((await styleInfo(c.zip, xml, ref)).font, "Tahoma", `${page} ${ref} 有泰文却不是 Tahoma`);
     }
     for (const [page, xml, ref] of [["中文页", cn, "A1"], ["中文页", cn, "D6"], ["中文页", cn, "C6"]] as Array<[string, string, string]>) {
@@ -1514,7 +1514,7 @@ async function main(): Promise<void> {
     // dsh 12-04 第 2 轮必须改：地址只差中间多一个空格、全角空格、全角括号数字、英文大小写，也是同一个地址（印第一票的原文）
     for (const [what, a, b] of [
       ["中间多空格", "曼谷某路2号", "曼谷  某路 2号"],
-      ["全角空格", "曼谷 某路2号", "曼谷　某路2号"],
+      ["全角空格", "曼谷 某路2号", "曼谷\u3000某路2号"],
       ["全角括号数字", "曼谷（Ａ）路２号", "曼谷(A)路2号"],
       ["英文大小写", "Bangkok Rd 2", "BANGKOK RD 2"],
     ] as Array<[string, string, string]>) {
@@ -1527,8 +1527,12 @@ async function main(): Promise<void> {
     }
     // dsh 12-04 第 3 轮：看不见的零宽空格、泰文「ํ + 声调」两种录法（น้ำ / นํ้า）也是同一个地址
     for (const [what, a, b] of [
-      ["中间夹了零宽空格", "曼谷路2号", "曼谷路​2号"],
+      ["中间夹了零宽空格", "曼谷路2号", "曼谷路\u200B2号"],
       ["泰文 น้ำ / นํ้า 两种录法", "บ้าน น้ำใส 2", "บ้าน นํ้าใส 2"],
+      // 第 4 轮：软连字符、右到左标记这类看不见的格式字符；门牌用泰文数字录和用 0-9 录
+      ["中间夹了软连字符", "曼谷路2号", "曼谷\u00AD路2号"],
+      ["末尾带了方向标记", "曼谷路2号", "曼谷路2号\u200F"],
+      ["门牌用泰文数字", "曼谷 123 号", "曼谷 ๑๒๓ 号"],
     ] as Array<[string, string, string]>) {
       const variant = buildDataWithLines(2, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
       variant.customers[0].shipments[0].receiverAddress = a;
@@ -1538,13 +1542,13 @@ async function main(): Promise<void> {
     // 地址只粘进来一个零宽空格 = 没填：退到客户地址，跟填了客户地址的那票是同一张（不单独分一张、印一个看不见的地址）
     const invisible = buildDataWithLines(2, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
     invisible.customers[0].address = "曼谷某路 2 号";
-    invisible.customers[0].shipments[0].receiverAddress = "​";
+    invisible.customers[0].shipments[0].receiverAddress = "\u200B\u00AD";
     invisible.customers[0].shipments[1].receiverAddress = "曼谷某路 2 号";
     const iv = await renderZip(invisible as LastmileExportData, CUSTOMER_TEMPLATE);
     assert.equal(iv.sheetNames.length, 2, "只有零宽空格的地址单独分出了一张");
     assert.equal(cellValue(await iv.sheetOf("sheet1"), iv.shared, "C4"), "曼谷某路 2 号", "只有零宽空格的地址没退到客户地址");
     // 真不一样的地址还是要分开（别把比较放得太宽）：门牌号不同；数字中间的空格也算数（「12 3」和「123」是两个门牌，dsh 12-04 第 3 轮必须改）
-    for (const [a, b] of [["曼谷某路2号", "曼谷某路12号"], ["曼谷 12 3", "曼谷 123"]]) {
+    for (const [a, b] of [["曼谷某路2号", "曼谷某路12号"], ["曼谷 12 3", "曼谷 123"], ["曼谷 ๑๒ ๓", "曼谷 ๑๒๓"]]) {
       const apart = buildDataWithLines(2, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
       apart.customers[0].shipments[0].receiverAddress = a;
       apart.customers[0].shipments[1].receiverAddress = b;
@@ -1614,6 +1618,9 @@ async function main(): Promise<void> {
     const bth = await b.sheetOf("sheet2");
     assert.deepEqual(cellValue(bth, b.shared, "H36").split("\n"), six, "加了 5 行后签收栏电话不在第 36 行");
     assert.ok((rowHeight(bth, 36) ?? 0) >= 6 * 10 * 1.35, `挪下去的签收栏没撑高（${rowHeight(bth, 36)}）`);
+    // 签收栏的合并（签收人 E:F、电话 H:J）也要跟着挪到第 36 行；没挪的话电话只按 H 一列宽算，会撑成七行（dsh 12-04 第 4 轮建议）
+    for (const ref of ["E36:F36", "H36:J36"]) assert.ok(mergeRefs(bth).includes(ref), `签收栏的合并 ${ref} 没跟着挪下去`);
+    assert.ok((rowHeight(bth, 36) ?? 0) < 7 * 10 * 1.35 + 4, `挪下去的签收栏撑过头了，没按 H:J 三列宽算（${rowHeight(bth, 36)}）`);
   });
 
   await checkAsync("42) 整柜清单电话也一行一个号码：「备用:」「/」「,」都拆，号码多了按 J:K 两列宽撑行高", async () => {
@@ -1651,6 +1658,13 @@ async function main(): Promise<void> {
       ["0811111111\r\n0822222222", ["0811111111", "0822222222"]],
       ["，0811111111，，0822222222，", ["0811111111", "0822222222"]],
       ["0811111111备用:0822222222", ["0811111111", "备用:0822222222"]],
+      // 第 4 轮：全角括号也算括号；没配对的左括号不算（不然后面的逗号全失效，两个号码粘成一行）；泰文数字 ๐-๙ 也是数字；
+      // 软连字符这类看不见的字符去掉
+      ["081-234-5678（ร้าน 02-123-4567, 02-123-4568）", ["081-234-5678（ร้าน 02-123-4567, 02-123-4568）"]],
+      ["0811111111（备用:0822222222）", ["0811111111（备用:0822222222）"]],
+      ["(0811111111，0822222222", ["(0811111111", "0822222222"]],
+      ["๐๘๑๑๑๑๑๑๑๑，๐๘๒๒๒๒๒๒๒๒", ["๐๘๑๑๑๑๑๑๑๑", "๐๘๒๒๒๒๒๒๒๒"]],
+      ["0811111111\u00AD，0822222222", ["0811111111", "0822222222"]],
     ];
     const data = buildDataWithLines(cases.length) as any;
     cases.forEach(([phone], i) => { data.customers[0].shipments[i].receiverPhone = phone; });
@@ -1665,25 +1679,42 @@ async function main(): Promise<void> {
     receipt.customers[0].shipments[1].receiverPhone = "0811111111";
     const r = await renderZip(receipt as LastmileExportData, CUSTOMER_TEMPLATE);
     assert.equal(cellValue(await r.sheetOf("sheet1"), r.shared, "H3"), "0811111111\n0822222222", "换行写的号码没拆开去重，同一个号码印了两遍");
+    // 同一个号码一票用泰文数字录、一票用 0-9 录：按数字比是同一个，只印第一次的写法（第 4 轮；换算错了这里就会印两遍）
+    const thaiDigits = buildDataWithLines(2, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
+    thaiDigits.customers[0].shipments[0].receiverPhone = "0811111111";
+    thaiDigits.customers[0].shipments[1].receiverPhone = "๐๘๑๑๑๑๑๑๑๑";
+    const t = await renderZip(thaiDigits as LastmileExportData, CUSTOMER_TEMPLATE);
+    assert.equal(cellValue(await t.sheetOf("sheet1"), t.shared, "H3"), "0811111111", "泰文数字写的同一个号码没认出来，印了两遍");
   });
 
-  await checkAsync("44) 撑行高认「包住这一格的合并区域」：格子不是合并块左上角时，宽度照样按合并的几列算", async () => {
-    // dsh 12-04 第 3 轮建议：原来只认左上角，模板以后把表头改成合并时会静默按一列宽算、撑过头。造一份把 G3:H3 合并的模板
-    const zipped = await JSZip.loadAsync(fs.readFileSync(CUSTOMER_TEMPLATE));
-    const xml = await zipped.file("xl/worksheets/sheet1.xml")!.async("string");
-    // 模板的 <x:mergeCells> 现在不带 count；带的话也一起加 1
-    const merged = xml.replace(/<x:mergeCells(?:\s+count="(\d+)")?>/, (_m, n: string | undefined) =>
-      `<x:mergeCells${n === undefined ? "" : ` count="${Number(n) + 1}"`}><x:mergeCell ref="G3:H3"/>`);
-    assert.notEqual(merged, xml, "模板合并区域的写法变了，这项没造出数据");
-    zipped.file("xl/worksheets/sheet1.xml", merged);
-    const template = await zipped.generateAsync({ type: "uint8array" });
+  await checkAsync("44) 撑行高认「包住这一格的合并区域」：宽度按合并的几列算；这一格不是合并块左上角就报错（写进去的字会被盖住）", async () => {
+    // dsh 12-04 第 3 轮建议：原来只认左上角，模板以后改成合并时会静默按一列宽算。第 4 轮建议：不是左上角时字会被 Excel 盖住，要报错
+    const withMerge = async (ref: string) => {
+      const zipped = await JSZip.loadAsync(fs.readFileSync(CUSTOMER_TEMPLATE));
+      const xml = await zipped.file("xl/worksheets/sheet1.xml")!.async("string");
+      // 模板的 <x:mergeCells> 现在不带 count；带的话也一起加 1
+      const merged = xml.replace(/<x:mergeCells(?:\s+count="(\d+)")?>/, (_m, n: string | undefined) =>
+        `<x:mergeCells${n === undefined ? "" : ` count="${Number(n) + 1}"`}><x:mergeCell ref="${ref}"/>`);
+      assert.notEqual(merged, xml, "模板合并区域的写法变了，这项没造出数据");
+      zipped.file("xl/worksheets/sheet1.xml", merged);
+      return zipped.generateAsync({ type: "uint8array" });
+    };
     const data = buildDataWithLines(1, { scope: "customer", deliveryDate: "2026-12-04" }) as any;
     data.customers[0].shipments[0].receiverPhone = "0811111111，备用:0822222222，0833333333";
-    const out = await JSZip.loadAsync(await buildLastmileTemplateWorkbook(data as LastmileExportData, template));
+    // ① H3:I3 合并（H3 是左上角）：按 H、I 两列宽，三个号码各一行 = 三行；只按 H 一列宽，「备用:0822222222」放不下会估成四行
+    const out = await JSZip.loadAsync(await buildLastmileTemplateWorkbook(data as LastmileExportData, await withMerge("H3:I3")));
     const cn = await out.file("xl/worksheets/sheet1.xml")!.async("string");
-    // 按 G:H 两列宽，三个号码各一行 = 三行；只按 H 一列宽，「备用:0822222222」放不下会估成四行
+    const shared = (await out.file("xl/sharedStrings.xml")?.async("string")) ?? "";
     const height = rowHeight(cn, 3) ?? 0;
-    assert.ok(height >= 3 * 10 * 1.35 && height < 4 * 10 * 1.35 + 4, `H3 在 G3:H3 合并块里，行高没按两列宽算（${height}）`);
+    assert.ok(height >= 3 * 10 * 1.35 && height < 4 * 10 * 1.35 + 4, `H3 是 H3:I3 合并块的左上角，行高没按两列宽算（${height}）`);
+    assert.equal(cellValue(cn, shared, "H3"), "0811111111\n备用:0822222222\n0833333333", "号码没写在合并块左上角");
+    // ② G3:H3 合并（H3 在右半边）：号码写进 H3 会被盖住看不见 —— 必须报错，说清是哪一格
+    const badTemplate = await withMerge("G3:H3");
+    await assert.rejects(
+      async () => buildLastmileTemplateWorkbook(data as LastmileExportData, badTemplate),
+      (error: Error) => error.message.includes("H3") && error.message.includes("G3:H3") && error.message.includes("左上角"),
+      "号码格在合并块右半边时没报错（字会被盖住）",
+    );
   });
 
   await checkAsync("17) 撑开行高不许把 row 标签写坏：customHeight 在、序号件数合计照旧", async () => {
