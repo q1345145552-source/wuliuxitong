@@ -389,8 +389,11 @@ async function main(): Promise<void> {
     assert.equal(shipment.productLinesKeepTotals, true);
     // 合并行那几个字段照旧给（品名全拼、60/50 并排），件数 / 方数 / 重量是本柜实际装入的
     assert.equal(shipment.itemName, EXPECTED, `清单品名不对：${shipment.itemName}`);
+    // 长宽高按产品对齐（2026-12-04，aligned-product-dims.ts）：两种尺寸 60×40×30、50×40×30，每列第 k 个是同一种的，
+    // 所以宽是「40/40」不是「40」（原来三列各自去重，个数对不上）。整票展开时每行用产品自己的尺寸，这几个汇总值不印出来
     assert.equal(shipment.lengthCm, "60/50");
-    assert.equal(shipment.widthCm, 40);
+    assert.equal(shipment.widthCm, "40/40");
+    assert.equal(shipment.heightCm, "30/30");
     assert.equal(shipment.packageCount, 6);
     assert.equal(shipment.volumeM3, 0.432);
     assert.equal(shipment.weightKg, 12);

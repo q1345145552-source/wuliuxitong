@@ -334,14 +334,14 @@ function allSharedCellTexts(sheetXml: string, texts: string[]): string[] {
 }
 
 /**
- * 样式表只许在 borders / cellXfs 末尾追加条目，别的一个字不许动（2026-10-07 起：合并区域里面去边框、统一底色
- * 靠追加克隆样式，见 exportDispatchWorkbooks.ts 的 CellStyleEditor）。
+ * 样式表只许在 fonts / borders / cellXfs 末尾追加条目，别的一个字不许动（2026-10-07 起：合并区域里面去边框、统一底色
+ * 靠追加克隆样式，见 exportDispatchWorkbooks.ts 的 CellStyleEditor；2026-12-04 起有泰文的格子换 Tahoma，追加字体）。
  * 单元格是按「第几个样式」引用的，原有条目改一个字，模板里引用它的格子全跟着变。
  */
 function assertStylesOnlyAppended(after: string, before: string, label: string): void {
-  const blocks: Array<[string, string]> = [["borders", "border"], ["cellXfs", "xf"]];
+  const blocks: Array<[string, string]> = [["fonts", "font"], ["borders", "border"], ["cellXfs", "xf"]];
   const strip = (xml: string) => blocks.reduce((x, [b]) => x.replace(new RegExp(`<(?:\\w+:)?${b}\\b[\\s\\S]*?<\\/(?:\\w+:)?${b}>`), `<${b}/>`), xml);
-  assert.equal(strip(after), strip(before), `${label}：样式表 borders / cellXfs 以外的部分被动了`);
+  assert.equal(strip(after), strip(before), `${label}：样式表 fonts / borders / cellXfs 以外的部分被动了`);
   for (const [b, item] of blocks) {
     const list = (xml: string) => [...(new RegExp(`<(?:\\w+:)?${b}\\b[^>]*>([\\s\\S]*?)<\\/(?:\\w+:)?${b}>`).exec(xml)?.[1] ?? "")
       .matchAll(new RegExp(`<(?:\\w+:)?${item}\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/(?:\\w+:)?${item}>)`, "g"))].map((m) => m[0]);
@@ -589,7 +589,7 @@ async function main(): Promise<void> {
 
   console.log("R3 · 客户派送签收单去掉「请签收后拍照/扫描回传…微信/Line」");
 
-  await check("16) 真模板生成（12 票 → 中文/泰文各 2 页）：共享字符串和每一页都没有那句；「⚠️ 签字即代表…」、合计公式、行高、合并区域照旧", async () => {
+  await check("16) 真模板生成（12 票 → 中文、泰文各 1 张，中文页往下加 2 行）：共享字符串和每一张都没有那句；「⚠️ 签字即代表…」、合计公式、行高、合并区域照旧（中文页加的行以下整块下移）", async () => {
     const templateBytes = fs.readFileSync(RECEIPT_TEMPLATE);
     const templateZip = await JSZip.loadAsync(templateBytes);
     const templateTexts = sharedTexts(await templateZip.file("xl/sharedStrings.xml")!.async("string"));
@@ -605,7 +605,8 @@ async function main(): Promise<void> {
     assert.equal(texts[40], templateTexts[40], "第 40 条（签字即代表…）编号错位了");
 
     const sheetFiles = Object.keys(out.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort();
-    assert.equal(sheetFiles.length, 4, `12 票应该是中文 2 页 + 泰文 2 页，实际 ${sheetFiles.join(", ")}`);
+    // 2026-12-04 起一个收货地址只出中文、泰文各一张，货多了往下加行（原来 12 票拆成中文 2 页 + 泰文 2 页，老板：「东一个西一个」）
+    assert.equal(sheetFiles.length, 2, `12 票应该是中文、泰文各 1 张，实际 ${sheetFiles.join(", ")}`);
     for (const file of sheetFiles) {
       const xml = await out.file(file)!.async("string");
       assert.ok(!RETURN_SENTENCE_BITS.some((b) => xml.includes(b)), `${file} 里直接写着那句`);
@@ -617,18 +618,34 @@ async function main(): Promise<void> {
     const th = await out.file("xl/worksheets/sheet2.xml")!.async("string");
     const cnTemplate = await templateZip.file("xl/worksheets/sheet1.xml")!.async("string");
     const thTemplate = await templateZip.file("xl/worksheets/sheet2.xml")!.async("string");
-    assert.ok(cellText(cn, texts, "A53")?.startsWith("⚠️ 签字即代表已阅读并同意以上全部条款"), `中文页 A53 被误删：${cellText(cn, texts, "A53")}`);
+    // 中文页明细 10 行放 12 票：在模板第 15 行前加 2 行，下面（合计、签字栏、免责声明）整块往下挪 2 行；泰文页 20 行放得下，不动
+    const SHIFT = 2;
+    assert.ok(cellText(cn, texts, `A${53 + SHIFT}`)?.startsWith("⚠️ 签字即代表已阅读并同意以上全部条款"), `中文页 A${53 + SHIFT}（模板 A53）被误删：${cellText(cn, texts, `A${53 + SHIFT}`)}`);
     assert.ok(cellText(th, texts, "A62")?.startsWith("⚠️ การลงนามหมายถึงยอมรับ"), `泰文页 A62 被误删：${cellText(th, texts, "A62")}`);
-    assert.equal(cellText(cn, texts, "A55"), null, "中文页 A55 那一格应该整格去掉（留着会有一条空黄底）");
+    assert.equal(cellText(cn, texts, `A${55 + SHIFT}`), null, "中文页那一格（模板 A55）应该整格去掉（留着会有一条空黄底）");
     assert.equal(cellText(th, texts, "A64"), null, "泰文页 A64 那一格应该整格去掉");
-    assert.match(cn, /<(?:\w+:)?f>SUM\(E6:E15\)<\/(?:\w+:)?f>/, "中文页件数合计公式没了");
+    assert.match(cn, /<(?:\w+:)?f>SUM\(E6:E17\)<\/(?:\w+:)?f>/, "中文页件数合计公式没盖住加出来的两行");
     assert.match(th, /<(?:\w+:)?f>SUM\(E8:E27\)<\/(?:\w+:)?f>/, "泰文页件数合计公式没了");
     const rowTag = (xml: string, r: number) => new RegExp(`<(?:\\w+:)?row\\b[^>]*\\br="${r}"[^>]*>`).exec(xml)?.[0];
-    assert.equal(rowTag(cn, 55), rowTag(cnTemplate, 55), "中文页第 55 行的行高被动了");
+    const withoutRowNumber = (tag: string | undefined) => tag?.replace(/\s+r="\d+"/, "");
+    assert.equal(withoutRowNumber(rowTag(cn, 55 + SHIFT)), withoutRowNumber(rowTag(cnTemplate, 55)), "中文页那一行（模板第 55 行）的行高被动了");
     assert.equal(rowTag(th, 64), rowTag(thTemplate, 64), "泰文页第 64 行的行高被动了");
     const merges = (xml: string) => /<(?:\w+:)?mergeCells\b[\s\S]*?<\/(?:\w+:)?mergeCells>/.exec(xml)?.[0];
-    assert.equal(merges(cn), merges(cnTemplate), "中文页合并区域被动了");
     assert.equal(merges(th), merges(thTemplate), "泰文页合并区域被动了");
+    // 中文页：表头的合并原样；明细区以下的合并整块下移 2 行（加行本身怎么挪由 test-lastmile-export 第 33、35、39 项细查）
+    const mergeRefList = (xml: string) => [...xml.matchAll(/<(?:\w+:)?mergeCell\b[^>]*\bref="([^"]+)"/g)].map((m) => m[1]);
+    const cnRefs = new Set(mergeRefList(cn));
+    let movedChecked = 0;
+    for (const ref of mergeRefList(cnTemplate)) {
+      const rows = (ref.match(/\d+/g) ?? []).map(Number);
+      if (Math.max(...rows) < 6) assert.ok(cnRefs.has(ref), `中文页表头的合并 ${ref} 被动了`);
+      if (Math.min(...rows) > 15) {
+        const moved = ref.replace(/\d+/g, (n) => String(Number(n) + SHIFT));
+        assert.ok(cnRefs.has(moved), `中文页模板的合并 ${ref} 没有整块下移成 ${moved}`);
+        movedChecked += 1;
+      }
+    }
+    assert.ok(movedChecked > 0, "模板明细区下面一个合并都没有，这项等于没测");
     // 2026-10-07 起导出要去掉合并区域里面的边框（老板：签收单也「合并去线」），样式表只许在末尾追加，原有条目一个字不改
     assertStylesOnlyAppended(await out.file("xl/styles.xml")!.async("string"), await templateZip.file("xl/styles.xml")!.async("string"), "客户签收单");
   });

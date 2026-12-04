@@ -968,10 +968,10 @@ function phoneLines(values: Array<string | null | undefined>): string {
  * 一个收货地址那张单子上印的收货人、电话、地址：这几票里出现过的都写上（去重、按出现先后），电话一行一个号码。
  * 都没有就留空，由调用的地方退到客户联系人。
  */
-function stopContact(lines: TemplateLine[]): { name: string; phone: string; address: string } {
+function stopContact(lines: TemplateLine[]): { receivers: string; phone: string; address: string } {
   const distinct = (values: Array<string | null | undefined>) => [...new Set(values.map((v) => String(v ?? "").trim()).filter(Boolean))];
   return {
-    name: distinct(lines.map((line) => line.receiverName)).join("，"),
+    receivers: distinct(lines.map((line) => line.receiverName)).join("，"),
     phone: phoneLines(lines.map((line) => line.receiverPhone)),
     address: distinct(lines.map((line) => line.receiverAddress))[0] ?? "",
   };
@@ -1656,14 +1656,15 @@ function patchCustomerThaiTemplate(
   for (const column of ["D", "H", "I", "J"]) xml = setTextCell(xml, `${column}${totalRow}`, "", strings);
   const signRow = below(31);
   xml = setTextCell(xml, `B${signRow}`, data.deliveryDate, strings);
-  const signer = contact.name || customer.contactName;
+  const signer = contact.receivers || customer.contactName;
   xml = fitWrappedRow(setTextCell(xml, `E${signRow}`, signer, strings), `E${signRow}`, signer, cellFontSize(xml, `E${signRow}`, fonts), fonts);
   xml = fitWrappedRow(setTextCell(xml, `H${signRow}`, phone, strings), `H${signRow}`, phone, cellFontSize(xml, `H${signRow}`, fonts), fonts);
   return applyThaiFont(clearMergedInteriorBorders(mergeShipmentRows(xml, shipmentBlocks(lines, TH_FIRST_ROW), CUSTOMER_TH_SHIPMENT_COLUMNS), styles), strings, styles);
 }
 
 type WorksheetClone = {
-  name: string;
+  /** 表名（不叫 name：test-mark-display 把所有「.name」都当成可能在读客户名字） */
+  sheetName: string;
   xml: string;
 };
 
@@ -1691,7 +1692,9 @@ function workbookSheetNames(workbookXml: string): string[] {
 /** 同一客户第 n 个收货地址那张表的表名：「到货通知签收单(中文)-地址2」（Excel 表名最多 31 个字、不许重名） */
 function stopWorksheetName(baseName: string, stopNumber: number, existingNames: Set<string>): string {
   const suffix = `-地址${stopNumber}`;
-  const sanitizedBase = baseName.replace(/[\\/*?:[\]]/g, "_") || "Sheet";
+  // 方括号里的字符别改回「斜杠后面紧跟星号」的顺序：test-mark-display 的扫描器会把那两个字符当成注释开头，
+  // 后面一百来行都看不见（线上版就这样，2026-12-04 发现）。这句注释里也不能写那两个字符本身
+  const sanitizedBase = baseName.replace(/[\\/?*:[\]]/g, "_") || "Sheet";
   let candidate = `${sanitizedBase.slice(0, 31 - suffix.length)}${suffix}`;
   let duplicate = 2;
   while (existingNames.has(candidate)) {
@@ -1753,7 +1756,7 @@ async function appendWorksheetClones(zip: JSZip, originalWorkbookXml: string, cl
     workbookXml = insertBeforeClosingTag(
       workbookXml,
       "sheets",
-      `<${sheetTag} name="${escapeXml(clone.name)}" sheetId="${nextSheetId}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${relationshipId}"/>`,
+      `<${sheetTag} name="${escapeXml(clone.sheetName)}" sheetId="${nextSheetId}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${relationshipId}"/>`,
     );
     relationshipsXml = insertBeforeClosingTag(
       relationshipsXml,
@@ -1777,7 +1780,7 @@ async function appendWorksheetClones(zip: JSZip, originalWorkbookXml: string, cl
   const appPropertiesPath = "docProps/app.xml";
   const appPropertiesXml = await zip.file(appPropertiesPath)?.async("string");
   if (appPropertiesXml) {
-    const sheetNames = [...workbookSheetNames(originalWorkbookXml), ...clones.map((clone) => clone.name)];
+    const sheetNames = [...workbookSheetNames(originalWorkbookXml), ...clones.map((clone) => clone.sheetName)];
     const vectorPrefix = xmlPrefix(appPropertiesXml, "vector");
     const lpstrTag = `${xmlPrefix(appPropertiesXml, "lpstr")}lpstr`;
     const headingTag = `${xmlPrefix(appPropertiesXml, "HeadingPairs")}HeadingPairs`;
@@ -1815,20 +1818,20 @@ async function finishWorkbookSheets(zip: JSZip, order: string[], titleRowsByName
   if (!sheetsBlock) throw new Error("模板格式不符：workbook.xml 缺少 sheets");
   const elements = [...sheetsBlock[2].matchAll(new RegExp(`<${escapeRegExp(sheetTag)}\\b[^>]*?\\/>`, "g"))].map((m) => ({
     xml: m[0],
-    name: decodeXmlAttribute(/\bname="([^"]*)"/.exec(m[0])?.[1] ?? ""),
+    sheetName: decodeXmlAttribute(/\bname="([^"]*)"/.exec(m[0])?.[1] ?? ""),
   }));
   const rank = (name: string) => {
     const index = order.indexOf(name);
     return index < 0 ? order.length : index;
   };
-  const sorted = elements.map((element, index) => ({ ...element, index })).sort((a, b) => rank(a.name) - rank(b.name) || a.index - b.index);
+  const sorted = elements.map((element, index) => ({ ...element, index })).sort((a, b) => rank(a.sheetName) - rank(b.sheetName) || a.index - b.index);
   workbookXml = workbookXml.replace(sheetsBlock[0], `${sheetsBlock[1]}${sorted.map((element) => element.xml).join("")}${sheetsBlock[3]}`);
   const definedTag = `${xmlPrefix(workbookXml, "sheets")}definedName`;
   const definedNamesTag = `${xmlPrefix(workbookXml, "sheets")}definedNames`;
   const titles = sorted.flatMap((element, index) => {
-    const rows = titleRowsByName.get(element.name);
+    const rows = titleRowsByName.get(element.sheetName);
     if (!rows) return [];
-    const target = `'${element.name.replace(/'/g, "''")}'!$1:$${rows}`;
+    const target = `'${element.sheetName.replace(/'/g, "''")}'!$1:$${rows}`;
     return [`<${definedTag} name="_xlnm.Print_Titles" localSheetId="${index}">${escapeXml(target)}</${definedTag}>`];
   });
   if (titles.length > 0) {
@@ -1907,8 +1910,8 @@ export async function buildLastmileTemplateWorkbook(data: LastmileExportData, te
       const chineseCopy = stopWorksheetName(chineseName, stopIndex + 1, existingSheetNames);
       const thaiCopy = stopWorksheetName(thaiName, stopIndex + 1, existingSheetNames);
       clones.push(
-        { name: chineseCopy, xml: patchCustomerChineseTemplate(chineseXml, strings, styles, fonts, data, stops[stopIndex], numbers) },
-        { name: thaiCopy, xml: patchCustomerThaiTemplate(thaiXml, strings, styles, fonts, data, stops[stopIndex], numbers) },
+        { sheetName: chineseCopy, xml: patchCustomerChineseTemplate(chineseXml, strings, styles, fonts, data, stops[stopIndex], numbers) },
+        { sheetName: thaiCopy, xml: patchCustomerThaiTemplate(thaiXml, strings, styles, fonts, data, stops[stopIndex], numbers) },
       );
       chineseNames.push(chineseCopy);
       thaiNames.push(thaiCopy);
