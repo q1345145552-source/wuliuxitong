@@ -420,6 +420,14 @@ jobs:
         run: npm run test:mobile-orders
       - name: Test Double H tracking detail
         run: npm run test:mobile-tracking
+
+      - name: Test mobile notifications API
+        run: npm run test:mobile-notifications
+      - name: Test mobile notification unread
+        run: npm run test:mobile-notification-unread
+
+      - name: Test mobile notifications page
+        run: npm run test:mobile-notifications-page
       # 整份拉完的列表（2026-12-01 老板「电脑端也是…很卡顿」+ 全系统审查 A3 / F2）：剩下几页同时拉、按 id 翻页、去重对总数、超上限明说
       - name: Test list loading
         run: npm run test:list-loading

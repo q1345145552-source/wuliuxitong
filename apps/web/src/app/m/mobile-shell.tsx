@@ -8,6 +8,8 @@ import { mobileServices } from "./services";
 import { useCustomerAccess } from "./use-customer-access";
 import styles from "./page.module.css";
 import { readCustomerSession } from "./customer-session";
+import { NotificationProvider, useNotifications } from "./notification-provider";
+import { notificationBadge } from "./notification-store";
 import { useChatUnread } from "./use-chat-unread";
 
 const tabs = [
@@ -23,6 +25,11 @@ export function LanguageSwitch() {
     <button type="button" lang="th" aria-pressed={language === "th"} onClick={() => changeLanguage("th")}>ไทย</button>
     <button type="button" lang="en" aria-pressed={language === "en"} onClick={() => changeLanguage("en")}>English</button>
   </div>;
+}
+
+function NotificationBadge() {
+  const { count } = useNotifications();
+  return count > 0 ? <span className={styles.unread}>{notificationBadge(count)}</span> : null;
 }
 
 export function MobileShell({ children }: { children: ReactNode }) {
@@ -95,7 +102,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
     else router.replace(href);
   }
 
-  return <div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
+  return <NotificationProvider allowed={access.state === "allowed" && !isPrivacy && !isLogin}><div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
     <div className={styles.top}>
       {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && <div className={styles.demo}>{t("demo")}</div>}
       <header className={styles.header}>
@@ -116,7 +123,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
       {tabs.map(({ href, key, Icon }) => <a key={href} href={href} aria-current={pathname === href ? "page" : undefined} onClick={(event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault(); selectTab(href);
-      }}><span className={styles.tabIcon}><Icon aria-hidden="true" />{key === "messages" && unread > 0 && <span className={styles.unread}>{unread}</span>}</span><span>{t(key)}</span></a>)}
+      }}><span className={styles.tabIcon}><Icon aria-hidden="true" />{key === "messages" && unread > 0 && <span className={styles.unread}>{unread}</span>}{key === "notifications" && <NotificationBadge />}</span><span>{t(key)}</span></a>)}
     </nav>}
-  </div>;
+  </div></NotificationProvider>;
 }

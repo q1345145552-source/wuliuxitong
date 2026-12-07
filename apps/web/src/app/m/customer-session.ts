@@ -1,8 +1,11 @@
 import { clearAuthSession, clearClientOrderCaches, getOptionalSession, setAuthSession, type AuthSession } from "../../auth/auth-session";
 
+import { clearNotificationSeen } from "./notification-read";
+
 export const MOBILE_CUSTOMER_CHANGED = "double-h:customer-changed";
 
 export function clearCustomerSession(): void {
+  clearNotificationSeen(readCustomerSession());
   clearAuthSession();
   clearClientOrderCaches();
   window.dispatchEvent(new Event(MOBILE_CUSTOMER_CHANGED));
@@ -14,6 +17,8 @@ function customerIdentity(session: AuthSession): AuthSession {
 }
 
 export function saveCustomerSession(session: AuthSession): void {
+  const previous = readCustomerSession();
+  if (previous && (previous.userId !== session.userId || previous.companyId !== session.companyId)) clearNotificationSeen(previous);
   setAuthSession(customerIdentity(session));
   window.dispatchEvent(new Event(MOBILE_CUSTOMER_CHANGED));
 }
