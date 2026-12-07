@@ -1,0 +1,8 @@
+.list { list-style:none; padding:0; margin:0; display:grid; gap:12px; min-width:0; }
+.notification { display:grid; gap:8px; min-width:0; padding:16px; border:1px solid #e2e8ed; border-radius:14px; background:#fff; line-height:1.6; overflow-wrap:anywhere; }
+.notification strong { color:#24394e; }
+.notification span { color:#936338; }
+.notification time { color:#607786; font-size:12px; }
+.notification:focus-visible { outline:2px solid #936338; outline-offset:3px; }
+
+.unreadDot { display:inline-block; width:7px; height:7px; margin-inline-end:8px; border-radius:50%; background:#b54331; vertical-align:middle; }

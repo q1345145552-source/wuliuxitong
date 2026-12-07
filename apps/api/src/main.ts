@@ -4,6 +4,7 @@ import { registerAdminRoutes } from "./modules/admin/routes";
 import { registerClientAiRoutes } from "./modules/ai";
 import { registerAdminOpsRoutes } from "./modules/admin-ops/routes";
 import { registerAuthRoutes } from "./modules/auth/routes";
+import { registerClientNotificationRoutes } from "./modules/client-notifications/routes";
 import { registerClientAddressRoutes } from "./modules/client-addresses/routes";
 import { registerClientComplianceRoutes } from "./modules/client-compliance/routes";
 import { registerWalletAdjustRoutes } from "./modules/wallet/admin-adjust-routes";
@@ -62,6 +63,7 @@ registerAuthRoutes(app);
 registerOrderRoutes(app);
 registerShipmentRoutes(app);
 registerClientAddressRoutes(app);
+registerClientNotificationRoutes(app);
 registerClientComplianceRoutes(app);
 // 客户余额：管理员加 / 减 / 冲掉，员工和管理员按客户看流水（2026-11-27，财务系统2 ADR 0191 第 2 轮）
 registerWalletAdjustRoutes(app);
