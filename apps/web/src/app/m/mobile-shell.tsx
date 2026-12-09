@@ -106,7 +106,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
     <div className={styles.top}>
       {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && <div className={styles.demo}>{t("demo")}</div>}
       <header className={styles.header}>
-        <h1><span className={styles.brandDot} aria-hidden="true" />Double H 物流</h1>
+        <h1><span className={styles.brandDot} aria-hidden="true" />Double H Cargo</h1>
         <LanguageSwitch />
       </header>
       {!isTab && !isLogin && <div className={styles.subHeader}>

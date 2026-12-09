@@ -131,6 +131,7 @@
     "test:client-balance-page-behavior": "tsx scripts/test-client-balance-page-behavior.ts",
     "test:agent-shipments-page-behavior": "tsx scripts/test-agent-shipments-page-behavior.ts",
     "test:mobile-orders": "tsx scripts/test-mobile-orders.ts",
+    "test:mobile-home-services": "tsx scripts/test-mobile-home-services.ts",
     "test:mobile-notification-unread": "tsx scripts/test-mobile-notification-unread.ts",
     "test:mobile-notifications-page": "tsx scripts/test-mobile-notifications-page.ts",
     "test:mobile-notifications": "tsx scripts/test-mobile-notifications.ts",

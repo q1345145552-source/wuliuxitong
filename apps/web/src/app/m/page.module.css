@@ -67,6 +67,10 @@
 .serviceGrid a:focus-visible { outline: 3px solid #9dc9e5; outline-offset: 3px; border-radius: 8px; }
 .serviceIcon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; box-shadow: 0 4px 9px #17283822; }
 .serviceIcon svg { width: 25px; height: 26px; }
+/* Services that are not open yet: grey, not tappable. */
+.serviceGrid a.serviceClosed { --mobile-link-color: #a3b0bd; cursor: default; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+.serviceClosed .serviceIcon { background: #56677a; color: #a9b5c1; box-shadow: none; }
+.serviceClosed small { display: block; margin-top: -6px; font-size: 10px; line-height: 1.5; color: #a3b0bd; }
 .gold { background: linear-gradient(145deg, #f8e5c9, #c99961); color: #4f4c48; }
 .blue { background: linear-gradient(145deg, #e0e9f0, #8babca); color: #244c70; }
 .green { background: linear-gradient(145deg, #dceddf, #83b394); color: #36634c; }

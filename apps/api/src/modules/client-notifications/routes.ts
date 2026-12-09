@@ -2,6 +2,7 @@ import type { MinimalHttpApp } from "../../server";
 import { prisma } from "../../db/prisma";
 import { ok, requireRole } from "../core/http-utils";
 import { EXCLUDE_FCL_ORDER } from "../core/fcl-scope";
+import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
 
 const NOTIFICATION_STATUSES = [
   "inWarehouseCN", "departed", "inVietnam", "customsCleared", "inWarehouseTH", "outForDelivery", "delivered",
@@ -54,7 +55,21 @@ export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
         id: true,
         toStatus: true,
         changedAt: true,
-        shipment: { select: { trackingNo: true, parentTrackingNo: true } },
+        // 品名（第39轮）跟着同一次查询带出来，不逐条再查；只取名字和排序，
+        // 不取备注、柜号、收件人等任何内部字段。
+        shipment: {
+          select: {
+            trackingNo: true,
+            parentTrackingNo: true,
+            itemName: true,
+            order: {
+              select: {
+                itemName: true,
+                products: { select: { itemName: true, sortOrder: true }, orderBy: { sortOrder: "asc" } },
+              },
+            },
+          },
+        },
       },
     });
     ok(res, {
@@ -64,6 +79,10 @@ export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
         parentTrackingNo: log.shipment.parentTrackingNo,
         status: log.toStatus,
         changedAt: log.changedAt,
+        // 与 /client/shipments/track 同口径：订单全部产品名（子单用所属订单的），
+        // 没有产品行的老单退回订单 / 运单自己的品名；都没有就是 null。
+        itemName: productNamesLabel(log.shipment.order?.products,
+          log.shipment.order?.itemName || log.shipment.itemName) || null,
       })),
       serverTime: serverTime.toISOString(),
     });

@@ -88,7 +88,7 @@ function MobileLogin() {
 
   return <main className={styles.login}>
     <div className={styles.mark} aria-hidden="true"><Package /></div>
-    <h2>Double H 物流</h2>
+    <h2>Double H Cargo</h2>
     <p className={styles.intro}>{t("existingAccount")}</p>
     {params.get("reason") === "password-changed" && <p role="status">{t("passwordChanged")}</p>}
     {expired && <p className={styles.error} role="alert">{t("sessionExpired")}</p>}

@@ -34,7 +34,7 @@ async function main() {
   login();
   let requests = 0, offline = false, hold = false;
   const pending: Array<() => void> = [];
-  const row = (id: number): data.MobileNotification => ({ id: String(id), trackingNo: `DEMO${id}`, parentTrackingNo: null, status: id === 2 ? "inVietnam" : id === 3 ? "customsCleared" : "outForDelivery", changedAt: new Date(1700000000000 + id * 1000).toISOString() });
+  const row = (id: number): data.MobileNotification => ({ id: String(id), trackingNo: `DEMO${id}`, parentTrackingNo: null, status: id === 2 ? "inVietnam" : id === 3 ? "customsCleared" : "outForDelivery", itemName: id % 2 ? `item ${id}` : null, changedAt: new Date(1700000000000 + id * 1000).toISOString() });
   let items = [row(1)];
   globalThis.fetch = async (input, init) => {
     assert.equal(new URL(String(input)).pathname, "/client/notifications");
@@ -78,13 +78,14 @@ async function main() {
     const page: any = {};
     const jsx = (type: unknown, props: unknown) => ({ type, props });
     runInNewContext(pageSource, { exports: page, require(name: string) {
-      if (name === "react") return { useRef: () => cutoff, useEffect: (cb: () => void) => effects.push(cb) };
+      if (name === "react") return { useRef: () => cutoff, useEffect: (cb: () => void) => effects.push(cb), useSyncExternalStore: (_: unknown, get: () => string) => get() };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "../notification-provider") return { useNotifications: () => ({ ...store.getSnapshot(), markSeen: store.markSeen, retry: store.retry }) };
-      if (name === "../language-provider") return { useLanguage: () => ({ t: (key: string) => key }) };
+      if (name === "../language-provider") return { useLanguage: () => ({ t: (key: string) => key, language: "en" }) };
       if (name === "../notifications-data") return data;
       if (name === "../tracking-data") return { trackingStatus: (s: string) => s, trackingTime: (s: string) => s };
-      if (name.endsWith(".css")) return new Proxy({}, { get: (_, prop) => prop });
+      // Class names resolve to their own name, through the default import the page uses.
+      if (name.endsWith(".css")) { const css: object = new Proxy({}, { get: (_, prop) => prop === "__esModule" ? true : prop === "default" ? css : prop }); return css; }
       return {};
     } });
     function render() {
@@ -93,7 +94,14 @@ async function main() {
       const walk = (node: any) => { if (!node || typeof node !== "object") return; if (Array.isArray(node)) { node.forEach(walk); return; } if (node.type === "i") found.push(node); walk(node.props?.children); };
       walk(tree); effects.splice(0).forEach(cb => cb()); return found.length;
     }
-    return { render };
+    /** Every element of the rendered page, for layout assertions. */
+    function nodes() {
+      const all: any[] = [];
+      const walk = (node: any) => { if (!node || typeof node !== "object") return; if (Array.isArray(node)) { node.forEach(walk); return; } all.push(node); walk(node.props?.children); };
+      walk(page.default()); effects.splice(0);
+      return all;
+    }
+    return { render, nodes };
   }
   const page = openPage(); assert.equal(page.render(), 2); assert.equal(store.getSnapshot().count, 0);
   assert.equal(page.render(), 2, "Dots survive acknowledgement in the current visit");
@@ -127,10 +135,27 @@ async function main() {
   customer.clearCustomerSession(); blocked = true; login(); await settle(); items = [row(7), ...items]; await tick();
   assert.equal(store.getSnapshot().count, 0); assert.equal(openPage().render(), 0, "Storage denied behaves as first use");
   blocked = false; store.markSeen(store.getSnapshot().items!);
+  // 品名和日期分组：真跑页面，今天 / 昨天 / 更早各一组；有品名才有那一行；每条只显示几点几分。
+  // 按曼谷时间：曼谷今天零点（曼谷固定比 UTC 快 7 小时），和跑测试的机器时区无关。
+  const bangkokMidnight = Math.floor((Date.now() + 7 * 3600000) / 86400000) * 86400000 - 7 * 3600000;
+  const dated = (id: string, daysAgo: number, minute: number, itemName: string | null): data.MobileNotification =>
+    ({ id, trackingNo: `DEMO-${id}`, parentTrackingNo: null, status: "departed", itemName, changedAt: new Date(bangkokMidnight - daysAgo * 86400000 + minute * 60000).toISOString() });
+  items = [dated("a", 0, 1, "shoes / bags"), dated("b", 0, 0, null), dated("c", 0, -1, "x".repeat(200)), dated("d", 9, 720, null)];
+  await tick();
+  const rendered = openPage().nodes();
+  const text = (node: any): string => typeof node === "string" ? node : Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : "";
+  const titles = rendered.filter(node => node.type === "h3").map(text);
+  assert.deepEqual(titles.slice(0, 2), ["notificationsToday", "notificationsYesterday"]);
+  assert.equal(titles.length, 3); assert.match(titles[2], /^\d{1,2} [A-Z][a-z]{2} \d{4}$/);
+  assert.deepEqual(rendered.filter(node => node.type === "time").map(text), ["00:01", "00:00", "23:59", "12:00"]);
+  assert.deepEqual(rendered.filter(node => node.type === "strong").map(text), ["DEMO-a", "DEMO-b", "DEMO-c", "DEMO-d"]);
+  assert.deepEqual(rendered.filter(node => node.props?.className === "itemName").map(text), ["shoes / bags", "x".repeat(200)], "Rows without a product name have no name line");
+  assert.equal(rendered.filter(node => node.props?.className === "group").length, 3);
+  assert.equal(rendered.filter(node => node.type === "li").length, 4);
   items = Array.from({ length: 100 }, (_, i) => row(100 + i)); await tick();
   assert.equal(store.getSnapshot().count, 100); assert.equal(exports.notificationBadge(100), "99+"); assert.equal(exports.notificationBadge(99), "99");
   stop(); await settle(); assert.equal(ticks.size, 0); assert.equal(removed, 1);
   const stopped = requests; events.dispatchEvent(new Event(customer.MOBILE_CUSTOMER_CHANGED)); documentEvents.dispatchEvent(new Event("visibilitychange")); await tick(); assert.equal(requests, stopped);
-  console.log("PASS notification unread: first use, Vietnam/clearance 1→2 and excluded steps, visit dots/read/revisit, live list/read, single flight, 20 route changes, native/browser background/resume, outage/recovery, independent chat, logout/account race/relogin, denied storage, 100/99+, full cleanup");
+  console.log("PASS notification unread: item names and day groups rendered, first use, Vietnam/clearance 1→2 and excluded steps, visit dots/read/revisit, live list/read, single flight, 20 route changes, native/browser background/resume, outage/recovery, independent chat, logout/account race/relogin, denied storage, 100/99+, full cleanup");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
