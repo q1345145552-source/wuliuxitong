@@ -25,16 +25,30 @@ function matches(row: Row, where: Row): boolean {
   });
 }
 function project(row: Row, select: Row): Row {
-  return Object.fromEntries(Object.entries(select).map(([key, spec]) => [key,
-    spec === true ? row[key] : project(row[key], spec.select)]));
+  return Object.fromEntries(Object.entries(select).map(([key, spec]) => {
+    const value = row[key];
+    if (spec === true || value === null || value === undefined) return [key, value ?? null];
+    if (!Array.isArray(value)) return [key, project(value, spec.select)];
+    // 库按 orderBy 排好再给；这里故意倒着给，接口不能依赖返回顺序以外的东西。
+    return [key, [...value].reverse().map((item: Row) => project(item, spec.select))];
+  }));
 }
 const now = Date.now();
 const ships: Row[] = [];
 const logs: Row[] = [];
 function shipment(no: string, options: Row = {}): Row {
-  const order: Row = { companyId: "co", clientId: "one", approvalStatus: "approved", shipments: [] };
-  const row = { trackingNo: no, parentTrackingNo: null, companyId: "co", order, containerItems: [], statusLogs: [], ...options };
-  order.shipments = [row]; ships.push(row); return row;
+  // 内部内容全放上，证明品名之外的东西一项都带不出来。
+  const order: Row = { companyId: "co", clientId: "one", approvalStatus: "approved", shipments: [], itemName: "鞋",
+    remark: "secret 订单备注", receiverNameTh: "secret 收件人", receiverPhoneTh: "secret", receiverAddressTh: "secret", clientName: "secret",
+    products: [
+      { itemName: "包", sortOrder: 2, remark: "secret", domesticTrackingNo: "secret" },
+      { itemName: " 鞋 ", sortOrder: 1, remark: "secret", domesticTrackingNo: "secret" },
+      { itemName: "鞋", sortOrder: 3, remark: "secret", domesticTrackingNo: "secret" },
+    ] };
+  const row = { trackingNo: no, parentTrackingNo: null, companyId: "co", order, containerItems: [], statusLogs: [],
+    itemName: "鞋", remark: "secret 运单备注", containerNo: "MSKU1234567", batchNo: "secret", ...options };
+  if (row.order === order) order.shipments = [row];
+  ships.push(row); return row;
 }
 function log(id: string, ship: Row, status: string, age = 1000): void {
   const row = { id, shipment: ship, companyId: ship.companyId, toStatus: status, changedAt: new Date(now - age),
@@ -55,14 +69,22 @@ for (const status of ["inVietnam", "customsCleared"]) {
 log("old", normal, "departed", 31 * 86400000);
 log("future", normal, "departed", -86400000);
 const parent = shipment("P");
-const kids = [shipment("P-1", { parentTrackingNo: "P" }), shipment("P-2", { parentTrackingNo: "P" })];
+// 子单和父单是同一张订单：品名取订单的全部产品名，不取子单自己那一格。
+parent.order.itemName = "茶叶"; parent.order.products = [{ itemName: "茶叶", sortOrder: 0 }, { itemName: "茶具", sortOrder: 1 }];
+const kids = [shipment("P-1", { parentTrackingNo: "P", order: parent.order, itemName: "子单自己的品名" }), shipment("P-2", { parentTrackingNo: "P", order: parent.order, itemName: null })];
+parent.order.shipments.push(...kids);
 log("parent-duplicate", parent, "departed"); log("parent-early", parent, "inWarehouseCN");
 for (const [i, kid] of kids.entries()) log(`child${i}`, kid, "departed");
 for (const status of ["inVietnam", "customsCleared"]) {
   log(`parent-${status}`, parent, status);
   log(`child-${status}`, kids[0], status);
 }
-log("other-client", shipment("OTHER", { order: { ...normal.order, clientId: "two" } }), "departed");
+log("other-client", shipment("OTHER", { order: { ...normal.order, clientId: "two", itemName: "二号客户的货", products: [] } }), "departed");
+// 品名边界：没有产品行的老单用订单品名；订单品名也空用运单自己的；都没有就是 null。
+log("name-order", shipment("NAME-ORDER", { order: { ...normal.order, itemName: " 老单品名 ", products: [] } }), "departed");
+log("name-shipment", shipment("NAME-SHIPMENT", { itemName: "运单品名", order: { ...normal.order, itemName: "", products: [] } }), "departed");
+log("name-none", shipment("NAME-NONE", { itemName: null, order: { ...normal.order, itemName: "", products: [{ itemName: "  ", sortOrder: 0 }] } }), "departed");
+log("name-long", shipment("NAME-LONG", { order: { ...normal.order, products: [{ itemName: "长".repeat(200), sortOrder: 0 }] } }), "departed");
 log("other-company", shipment("OTHERCO", { companyId: "else", order: { ...normal.order, companyId: "else" } }), "departed");
 for (const status of ["pending", "rejected"]) log(status, shipment(status, { order: { ...normal.order, approvalStatus: status } }), "departed");
 for (const status of ["shipped", "received"]) log(status, shipment(status, { order: { ...normal.order, approvalStatus: status } }), "departed");
@@ -83,7 +105,9 @@ let reads = 0;
   } },
   statusLog: { async findMany(args: Row) {
     reads++;
-    assert.deepEqual(args.select, { id: true, toStatus: true, changedAt: true, shipment: { select: { trackingNo: true, parentTrackingNo: true } } });
+    // 明着写的 select：品名只带名字和排序，一次查询带出，不逐条再查。
+    assert.deepEqual(args.select, { id: true, toStatus: true, changedAt: true, shipment: { select: { trackingNo: true, parentTrackingNo: true, itemName: true,
+      order: { select: { itemName: true, products: { select: { itemName: true, sortOrder: true }, orderBy: { sortOrder: "asc" } } } } } } });
     assert.deepEqual(args.orderBy, [{ changedAt: "desc" }, { id: "desc" }]);
     assert.equal(args.take, 100);
     assert.equal(args.where.changedAt.lte.getTime() - args.where.changedAt.gte.getTime(), 30 * 86400000);
@@ -105,20 +129,36 @@ async function main() {
   for (const role of [null, "staff", "admin", "agent"]) {
     const before = reads; assert.equal((await call(role)).status, role ? 403 : 401); assert.equal(reads, before);
   }
+  const readsBefore = reads;
   const result = await call(); assert.equal(result.status, 200);
+  assert.equal(reads - readsBefore, 2, "品名不能造成每条通知查一次库");
   const data = result.payload.data;
   assert.deepEqual(Object.keys(data).sort(), ["items", "serverTime"]);
   assert.ok(Math.abs(Date.parse(data.serverTime) - Date.now()) < 5000);
   const ids = data.items.map((i: Row) => i.id);
-  assert.deepEqual(new Set(ids), new Set(["step0", "step1", "step2", "step3", "step4", "step5", "step6", "child-inVietnam", "child-customsCleared", "child0", "child1", "parent-early", "shipped", "received"]));
+  assert.deepEqual(new Set(ids), new Set(["step0", "step1", "step2", "step3", "step4", "step5", "step6", "child-inVietnam", "child-customsCleared", "child0", "child1", "parent-early", "shipped", "received", "name-order", "name-shipment", "name-none", "name-long"]));
   for (const item of data.items) {
-    assert.deepEqual(Object.keys(item).sort(), ["changedAt", "id", "parentTrackingNo", "status", "trackingNo"]);
+    assert.deepEqual(Object.keys(item).sort(), ["changedAt", "id", "itemName", "parentTrackingNo", "status", "trackingNo"]);
     assert.equal(item.parentTrackingNo, item.trackingNo.startsWith("P-") ? "P" : null);
+    assert.ok(item.itemName === null || (typeof item.itemName === "string" && item.itemName === item.itemName.trim() && item.itemName));
   }
-  assert.doesNotMatch(JSON.stringify(result.payload), /员工备注|内部备注|MSKU1234567|泰国边境|测试员工|remark|nextStop|operator|containerNo|batchNo|clientName|secret/);
+  const nameOf = (id: string) => data.items.find((i: Row) => i.id === id).itemName;
+  // 多款产品：全部名字按录入顺序、同名只出现一次（和轨迹接口同一个 productNamesLabel）。
+  for (let i = 0; i < 7; i++) assert.equal(nameOf(`step${i}`), "鞋 / 包");
+  // 子单显示所属订单的品名，父单同一张订单也一样。
+  for (const id of ["child0", "child1", "child-inVietnam", "child-customsCleared", "parent-early"]) assert.equal(nameOf(id), "茶叶 / 茶具");
+  assert.equal(nameOf("name-order"), "老单品名");
+  assert.equal(nameOf("name-shipment"), "运单品名");
+  assert.equal(nameOf("name-none"), null);
+  assert.equal(nameOf("name-long"), "长".repeat(200));
+  assert.doesNotMatch(JSON.stringify(result.payload), /员工备注|内部备注|MSKU1234567|泰国边境|测试员工|remark|nextStop|operator|containerNo|batchNo|clientName|receiver|收件人|订单备注|运单备注|子单自己的品名|二号客户的货|secret/);
   assert.deepEqual((await call()).payload.data.items, data.items);
   assert.deepEqual((await call("client", "empty")).payload.data.items, []);
-  assert.deepEqual(new Set((await call("client", "two")).payload.data.items.map((i: Row) => i.id)), new Set(["other-client", "other-client-inVietnam", "other-client-customsCleared"]));
+  const second = (await call("client", "two")).payload.data.items;
+  assert.deepEqual(new Set(second.map((i: Row) => i.id)), new Set(["other-client", "other-client-inVietnam", "other-client-customsCleared"]));
+  // 客户二只拿到自己那票的品名，拿不到客户一的。
+  assert.equal(second.find((i: Row) => i.id === "other-client").itemName, "二号客户的货");
+  assert.doesNotMatch(JSON.stringify(second), /茶叶|茶具|老单品名|运单品名|长长/);
   // 最新事件、非白名单不增加、超过 100 条和并列时间顺序。
   log("new", normal, "outForDelivery", 0);
   assert.equal((await call()).payload.data.items[0].id, "new");
@@ -135,6 +175,6 @@ async function main() {
   }
   assert.match(readFileSync("apps/api/src/main.ts", "utf8"), /registerClientNotificationRoutes\(app\)/);
   delete (globalThis as any).__prisma;
-  console.log("PASS notifications: auth, ownership/company, approval/FCL, seven steps (including Vietnam/clearance), excluded steps, 30 days, future exclusion, safe fields, split dedup before limit, stable order, 100 limit, empty, server time, new events");
+  console.log("PASS notifications: auth, ownership/company, approval/FCL, seven steps (including Vietnam/clearance), excluded steps, 30 days, future exclusion, safe fields, item names (all products, child uses order, fallbacks, empty, one query), split dedup before limit, stable order, 100 limit, empty, server time, new events");
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; });

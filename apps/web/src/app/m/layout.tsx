@@ -5,7 +5,7 @@ import { MobileShell } from "./mobile-shell";
 import { CustomerMemoryBoundary } from "./customer-memory-boundary";
 import { LanguageProvider } from "./language-provider";
 
-export const metadata: Metadata = { title: "Double H 物流" };
+export const metadata: Metadata = { title: "Double H Cargo" };
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover", themeColor: "#24394e" };
 

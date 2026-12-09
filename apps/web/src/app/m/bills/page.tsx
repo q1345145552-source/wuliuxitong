@@ -1,5 +1,5 @@
 import { ServicePlaceholder } from "../service-placeholder";
 
 export default function Page() {
-  return <ServicePlaceholder title="bills" />;
+  return <ServicePlaceholder title="bills" unavailable />;
 }

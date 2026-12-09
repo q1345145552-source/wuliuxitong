@@ -51,10 +51,15 @@ export default function MobileHome() {
       <div className={styles.freightArt}><FreightArt /></div>
     </section>
     <nav className={styles.serviceGrid} aria-label={t("services")}>
-      {mobileServices.map((service) => <Link key={service.path} href={`/m/${service.path}`}>
+      {mobileServices.map((service) => service.open ? <Link key={service.path} href={`/m/${service.path}`}>
         <span className={`${styles.serviceIcon} ${styles[service.tone]}`}><ServiceIcon name={service.icon} /></span>
         <span>{t(service.key)}</span>
-      </Link>)}
+      </Link> : <a key={service.path} className={styles.serviceClosed} role="link" aria-disabled="true">
+        {/* No href: not focusable, not clickable. Screen readers announce a dimmed link plus "Coming soon". */}
+        <span className={styles.serviceIcon}><ServiceIcon name={service.icon} /></span>
+        <span>{t(service.key)}</span>
+        <small>{t("comingSoon")}</small>
+      </a>)}
     </nav>
     <RecentOrders />
   </main>;

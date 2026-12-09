@@ -428,6 +428,9 @@ jobs:
 
       - name: Test mobile notifications page
         run: npm run test:mobile-notifications-page
+      # Double H 首页宫格（第38轮）：没开放的五个入口变灰、带「Coming soon」、点不了；开放哪个只改 services.ts 的标记
+      - name: Test Double H home services
+        run: npm run test:mobile-home-services
       # 整份拉完的列表（2026-12-01 老板「电脑端也是…很卡顿」+ 全系统审查 A3 / F2）：剩下几页同时拉、按 id 翻页、去重对总数、超上限明说
       - name: Test list loading
         run: npm run test:list-loading

@@ -1,8 +1,15 @@
-.list { list-style:none; padding:0; margin:0; display:grid; gap:12px; min-width:0; }
-.notification { display:grid; gap:8px; min-width:0; padding:16px; border:1px solid #e2e8ed; border-radius:14px; background:#fff; line-height:1.6; overflow-wrap:anywhere; }
-.notification strong { color:#24394e; }
-.notification span { color:#936338; }
-.notification time { color:#607786; font-size:12px; }
+/* A plain div: the site-wide "section" rule would paint a panel behind each day. */
+.group { min-width:0; }
+.group .groupTitle { margin:0 2px 4px; font-size:12px; font-weight:600; line-height:1.5; color:#607786; }
+.group + .group { margin-top:10px; }
+.list { list-style:none; padding:0; margin:0; display:grid; gap:6px; min-width:0; }
+/* Row 1: tracking number, then status and time on the right. Row 2 (only with a product name): the name. */
+.notification { display:grid; grid-template-columns:fit-content(60%) minmax(0,1fr); column-gap:10px; row-gap:2px; align-items:baseline; min-width:0; padding:7px 12px; border:1px solid #e2e8ed; border-radius:12px; background:#fff; line-height:1.4; overflow-wrap:anywhere; }
+.notification strong { min-width:0; font-size:14px; color:#24394e; }
+.meta { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:baseline; column-gap:8px; min-width:0; text-align:end; }
+.status { min-width:0; font-size:12px; font-weight:600; color:#936338; }
+.notification time { flex-shrink:0; color:#607786; font-size:12px; font-variant-numeric:tabular-nums; }
+.itemName { grid-column:1 / -1; min-width:0; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; white-space:normal; font-size:12px; color:#607786; }
 .notification:focus-visible { outline:2px solid #936338; outline-offset:3px; }
 
 .unreadDot { display:inline-block; width:7px; height:7px; margin-inline-end:8px; border-radius:50%; background:#b54331; vertical-align:middle; }
