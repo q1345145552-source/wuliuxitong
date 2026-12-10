@@ -71,7 +71,7 @@
 - 叫法：12-10 他定「不用，就到仓日期就行了」—— 客户网页这一列和灰字照旧叫「到仓日期 / 到仓」，不改。
 - 12-11 问了，他定：①「不会有这种情况 也不会出现这种错误不用去改 但如果很快很方便的话就顺手改一下」（管理员改单拦「2 月 31 日」）；②「改到仓日期」（客户导出跟着排）。做法见下一节。
 
-## 12-11 两处小改（分支 `claude/client-export-arrival-sort`，基于线上 19ca8c0 + 上线记录 2d75eddb）
+## 12-11 两处小改（分支 `claude/client-export-arrival-sort`，基于线上 19ca8c0 + 上线记录 2d75eddb；北京 03:07 已上线 18f5c5e）
 - 客户导出：`client/page.tsx` 的 `exportMyOrders` 重新拉全量（接口给录入先后），按弹窗条件筛完用页面同一个 `compareWaybillsByArrival` 排再写表。员工 / 管理员的导出本来就跟着各自排好的列表走（`staff/page.tsx` 的 `shipments`、`admin/page.tsx` 的 `orderList`），没动。
 - 管理员改单拦不存在的日子：先把所有写 `orders.ship_date` 的路查了一遍 —— 建单（orders/routes.ts 建单那段）、收货（`/staff/prealerts/receive`）、员工页旧编辑（`patch-shipment-bundle`，用 `isRealYmd`）、到货通知（`readDate`）早就只收真实日子，整柜那边从日期对象来；只有 `/admin/orders/update` 用 `new Date` 核（Node 里月份对、日子超出当月的「2026-02-31」「2026-04-31」会被顺延成下个月放过去；13 月、短写法 2026-9-1 原来就会拒 —— Codex 12-11 指正，我原先写错成都会顺延）。改成同一个 `isRealYmd`（从 orders/routes.ts export 出来），不合格回 400 中文提示，其余照旧（传空清空、去空格取前 10 位、不传不动）。编辑框是选日期的框、只发改过的项，页面上本来就填不出这种日子（老板说得对），这是给直接调接口兜底。
 - 线上只读：有到仓日期的订单 3734 张，全部是真实日子、正好 10 位，没有空串 —— 改严以后不会有哪张现有的单改别的字段时被拦。
@@ -82,3 +82,4 @@
 
 ## 状态
 - **12-11 北京 02:11 已上线 19ca8c0**（分支 `claude/client-waybill-sort` 4 个提交，快进进 main）。没有迁移、没动数据。
+- **上线（12-11 北京 03:07，老板「上线吧」）**：快进推 `2d75eddb..18f5c5ec`，服务器 `bash deploy.sh` 退出 0（没迁移）。核对：HEAD = GitHub = 18f5c5e；容器 UTC 19:06 新建 healthy、重启 0；后台改单是新判法（新提示语 1、`isRealYmd(raw)` 1、旧 `invalid shipDate` 0）；前台客户页包里导出先筛再按 `compareWaybillsByArrival` 排；上一次的改动都在；后台前台 0 报错；外网 200、不登录改单 401；正式站几个入口控制台 0 报错。日志 `.audit/2026-12-10/client-waybill-sort/deploy/deploy-server-2.log`。没验：登录后真导一份，请老板或客户导一份看先后。

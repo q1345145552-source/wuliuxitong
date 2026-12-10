@@ -1,6 +1,12 @@
 # 项目交接日志
 
-## 2026-12-11 客户导出按到仓日期排 + 管理员改单拦不存在的日子（分支 claude/client-export-arrival-sort，本机提交，没推、没上线）
+## 2026-12-11（北京 03:07）上线 18f5c5e：客户导出按到仓日期排 + 管理员改单拦不存在的日子
+- 老板「上线吧」。`git fetch`：GitHub main 还是 2d75eddb；快进推 `2d75eddb..18f5c5ec`。服务器只读看：HEAD 19ca8c0、只有 package-lock 被改和 5 个 .env.bak、没有别的上线在跑；没有迁移。
+- 服务器后台跑 `bash deploy.sh`：DEPLOY_EXIT=0，「部署完成，一切正常」，新版本 18f5c5e；日志拉回 .audit，服务器上的删了。
+- 核对：服务器 HEAD = GitHub = 18f5c5e；api / web 容器 UTC 19:06 新建、healthy、重启 0；后台 `admin/routes.ts` 里新提示语 1 处、`isRealYmd(raw)` 1 处、旧的 `invalid shipDate` 0 处；前台客户页包里导出那段是「`.filter(…matchesShipmentFilter…).sort(…compareWaybillsByArrival)`」；上一次的 `appliedSort`、「Arrived at China warehouse」都在；后台、前台 0 报错（这次切换那一秒也没有被拒）；外网各入口 200、不登录改单 401；正式站登录页、客户入口、Double H 入口控制台 0 报错。
+- 没验的：登录后真导一份（不经手密码）。请老板或客户在湘泰客户网页「运单查询」→「导出 Excel」导一份，看表里先后跟页面一样（到仓日期新的在上）。改单那条页面上本来就填不出不存在的日子，看不出变化。
+
+## 2026-12-11 客户导出按到仓日期排 + 管理员改单拦不存在的日子（分支 claude/client-export-arrival-sort；北京 03:07 已上线 18f5c5e，见上一条）
 - 上线完问老板两件事，他定：「改到仓日期」（客户导出跟页面一样排）；拦「2 月 31 日」「不会有这种情况…如果很快很方便的话就顺手改一下」。
 - 客户导出：`exportMyOrders` 筛完用页面同一个 `compareWaybillsByArrival` 排（员工 / 管理员导出本来就跟着排好的列表）。改单：查遍写到仓日期的路，只有 `/admin/orders/update` 还用 `new Date` 核，改用建单那几条路同一个 `isRealYmd`，不合格 400 中文提示。线上只读 3734 张有到仓日期的单全是真实日子，改严不会误拦。
 - 检查：B4、#13 新测试；故意改回去 4 种全红；build 组 106/106、连库组 43/43；本机真点导出，表里先后跟页面一模一样。细节 `docs/sessions/2026-12-10-client-waybill-sort.md` 最后一节。
