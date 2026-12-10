@@ -43,7 +43,8 @@ const api=async(path:string,init:RequestInit)=>{
  const size=Number(params.get("pageSize"));let rows=all.slice((page-1)*size,page*size);
  if(params.has("statusGroup"))rows=rows.filter(r=>r.statusGroup===params.get("statusGroup"));
  if(params.has("warehouseId"))rows=rows.filter(r=>r.warehouseId===params.get("warehouseId"));
- return {items:rows,total:all.length,page,pageSize:size,supportsFuzzySearch:capability};
+ // Like the real API (2026-12-10): a request with sort=arrival is answered with appliedSort, which the list requires.
+ return {items:rows,total:all.length,page,pageSize:size,supportsFuzzySearch:capability,...(params.get("sort")==="arrival"?{appliedSort:"arrival"}:{})};
 };
 const ordersData=load("apps/web/src/app/m/orders-data.ts",{"./mobile-api":{requestMobileApi:api,MobileApiError},"../../../../../packages/shared-types/shipment-status":{classifyStatusGroup}});
 const common={react,"react/jsx-runtime":{jsx,jsxs:jsx,Fragment:"Fragment"},"next/link":{__esModule:true,default:"Link"}};

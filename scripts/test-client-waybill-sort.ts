@@ -134,8 +134,8 @@ async function allPages(query: Row, pageSize: number): Promise<string[]> {
   }
   return out;
 }
-/** 员工 / 管理员「运单管理」那份比较函数排出来的先后（网页这次也用它） */
-const adminOrder = rows.filter((r) => r.clientId === "one")
+/** 员工页「运单管理」那份比较函数排出来的先后（客户网页这次也用它；管理员页同一套规则，只是没填到仓日期时退到建单日期） */
+const staffOrder = rows.filter((r) => r.clientId === "one")
   .map((r) => ({ trackingNo: r.shipments[0].trackingNo, shipDate: r.shipDate, createdAt: r.createdAt.toISOString() }))
   .sort(compareWaybillsByArrival).map((r) => r.trackingNo);
 
@@ -154,12 +154,13 @@ check("A1 不传 sort：照旧按录入先后（最早的在前）—— 湘泰�
   }
 });
 
-check("A2 sort=arrival：到仓日期新的在上 → 同一天后录入的在上 → 编号兜底；没填的排最后；跟管理员那份排出来一模一样", async () => {
+check("A2 sort=arrival：到仓日期新的在上 → 同一天后录入的在上 → 编号兜底；没填的排最后；跟员工页（客户网页）那份排出来一模一样；回包明说按到仓日期排了", async () => {
   seenOrderBy.length = 0;
   const d = await call({ sort: "arrival", pageSize: "50" });
   assert.deepEqual(seenOrderBy[0], [{ shipDate: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }]);
+  assert.equal(d.appliedSort, "arrival");
   const got = d.items.map((r: Row) => r.trackingNo);
-  assert.deepEqual(got, adminOrder);
+  assert.deepEqual(got, staffOrder);
   assert.deepEqual(got.slice(0, 4), ["SZ260702773", "GZ8027774", "SZ261200588", "YW0001900"]);
   assert.equal(got.at(-1), "NODATE1");
   assert.ok(!got.includes("OTHER1"), "别家客户的单不许出现");
@@ -168,7 +169,7 @@ check("A2 sort=arrival：到仓日期新的在上 → 同一天后录入的在�
 check("A3 sort=arrival 一页一页往下拿（手机端那样）：不重、不漏、先后跟一次拿全一样", async () => {
   for (const size of [1, 2, 3, 4]) {
     const paged = await allPages({ sort: "arrival" }, size);
-    assert.deepEqual(paged, adminOrder, `每页 ${size} 张`);
+    assert.deepEqual(paged, staffOrder, `每页 ${size} 张`);
     assert.equal(new Set(paged).size, paged.length);
   }
 });
@@ -177,6 +178,7 @@ check("A4 sort=arrival 跟按单号模糊搜（手机端搜索框）一起用：
   seenOrderBy.length = 0;
   const d = await call({ sort: "arrival", search: "GZ80", pageSize: "50" });
   assert.equal(d.supportsFuzzySearch, true);
+  assert.equal(d.appliedSort, "arrival");
   assert.deepEqual(seenOrderBy[0], [{ shipDate: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }]);
   assert.deepEqual(d.items.map((r: Row) => r.trackingNo), ["GZ8027774", "GZ8027701", "GZ8027700"]);
 });
@@ -218,6 +220,7 @@ check("B2 表格加「到仓日期」一列：表头、每行格子、列宽三�
   assert.equal(expanded.length, titles.length, "列宽个数 = 表头个数");
   assert.deepEqual(expanded.slice(4, 6), detail, "品名 / 尺寸两格的宽度跟明细块一致");
   assert.equal(expanded[3], "100", "新加的 100 宽就在「到仓日期」那一格");
+  assert.match(client, /<td colSpan=\{CLIENT_COL_WIDTHS\.length\} style=\{\{ padding: 0, border: "none" \}\}>/, "展开详情那一行横跨全部列");
   assert.equal(Number(/const CLIENT_FLEX_COL_INDEX = (\d+);/.exec(client)![1]), titles.indexOf("备注"), "弹性列还是「备注」");
   // 每行：状态格后面紧跟到仓日期格，再是品名 / 尺寸那块
   assert.match(client, /shipmentStatusWithPartialZh\(st, item\.partialAhead, CLIENT_STATUS_ZH_OVERRIDES\)\}<\/td>\s*\{\/\*[^*]*\*\/\}\s*<td style=\{gridTdStyle\}>\{item\.shipDate \|\| "—"\}<\/td>\s*\{\/\*[^*]*\*\/\}\s*<ProductDetailCell widths=\{CLIENT_DETAIL_COL_WIDTHS\}/);

@@ -13,8 +13,8 @@ export type MobileOrder = {
   packageUnit: string | null; transportMode: string; currentStatus: string | null;
   statusGroup: ClientStatusGroup; updatedAt: string; warehouseId: string; shipDate: string;
 };
-type ApiOrder = MobileOrder & { logisticsRecords?: { changedAt: string }[] };
-type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number; supportsFuzzySearch?: boolean };
+type ApiOrder = Omit<MobileOrder, "shipDate"> & { shipDate?: string | null; logisticsRecords?: { changedAt: string }[] };
+type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number; supportsFuzzySearch?: boolean; appliedSort?: string };
 
 // sort "arrival" (2026-12-10, customers said the list "times are a mess"): the API orders by China-warehouse arrival date,
 // newest first, then later-entered first — the same rule as the admin waybill list. The shipment list uses it.
@@ -30,6 +30,9 @@ export async function fetchMobileOrders(page: number, filter: OrderFilter, query
   const result = await requestMobileApi<OrderPage>(`/client/orders?${params}`, { signal });
   // During staggered rollout an old API must not show an unfiltered list as search results.
   if (number && result.supportsFuzzySearch !== true) throw new MobileApiError("response");
+  // Same for sorting: an old API ignores sort=arrival and returns entry order; merging its pages with arrival-ordered
+  // pages from the new API would drop shipments, so fail this page (the list offers Retry) until the API is updated.
+  if (sort === "arrival" && result.appliedSort !== "arrival") throw new MobileApiError("response");
   const items = new Map<string, MobileOrder>();
   for (const row of result.items) {
     if (!row.trackingNo) continue;

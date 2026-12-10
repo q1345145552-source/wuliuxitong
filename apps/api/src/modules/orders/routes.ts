@@ -1603,8 +1603,16 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
 
     // supportsShipmentIdQuery：告诉页面「我认按运单 id 找」（2026-10-14 dsh 第 10 轮）——客服卡片靠它分清老后端，比看条目里有没有某个字段稳
     // A new page talking to an old API must detect unsupported fuzzy search.
+    /* appliedSort：这一页确实按到仓日期排了（只在传 sort=arrival 时回，不传的回包一个字节不变；Codex 12-10 第 1 轮）。
+       Double H 靠它分清老后台：上线那几秒新页面要是碰上老后台，老后台不认 sort、给的是录入先后，
+       跟后面新后台给的到仓日期先后拼进同一份列表会少单 —— 页面没见到它就报加载失败、让客户重试（m/orders-data.ts）。 */
+    const sortFlag = sortByArrival ? { appliedSort: "arrival" as const } : {};
     if (search) {
-      ok(res, { items: itemsWithImages, page, pageSize, total, supportsShipmentIdQuery: true, supportsFuzzySearch: true });
+      ok(res, { items: itemsWithImages, page, pageSize, total, supportsShipmentIdQuery: true, supportsFuzzySearch: true, ...sortFlag });
+      return;
+    }
+    if (sortByArrival) {
+      ok(res, { items: itemsWithImages, page, pageSize, total, supportsShipmentIdQuery: true, ...sortFlag });
       return;
     }
     ok(res, { items: itemsWithImages, page, pageSize, total, supportsShipmentIdQuery: true });

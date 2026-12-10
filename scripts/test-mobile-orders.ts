@@ -23,6 +23,7 @@ async function main() {
       const url = new URL(String(input)); requests.push(url);
       const page = Number(url.searchParams.get("page"));
       return Response.json({ code: "OK", data: { total: 66, page, pageSize: 20, supportsFuzzySearch: true,
+        ...(url.searchParams.get("sort") === "arrival" ? { appliedSort: "arrival" } : {}),
         items: page === 1 ? [] : [{ id: "one", trackingNo: "DHQAC10005", itemName: "原文สินค้า", packageCount: 2,
           packageUnit: "箱", transportMode: "land", currentStatus: "inVietnam", statusGroup: "transit",
           updatedAt: "2026-01-01T00:00:00Z", shipDate: " 2026-01-01 ", logisticsRecords: [{ changedAt: "2026-01-02T20:00:00Z", remark: "内部备注 MSKU" }],
@@ -46,6 +47,12 @@ async function main() {
     assert.equal(requests[1].searchParams.has("sort"), false);
     await fetchMobileOrders(3, "all", "", new AbortController().signal, ORDER_PAGE_SIZE, "", "arrival");
     assert.equal(requests[2].searchParams.get("sort"), "arrival");
+    // Rollout guard: an API that does not confirm appliedSort=arrival (old backend) must not feed the arrival-ordered list.
+    const keep = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ code: "OK", data: { total: 1, page: 1, pageSize: 20, items: [] } });
+    await assert.rejects(fetchMobileOrders(1, "all", "", new AbortController().signal, ORDER_PAGE_SIZE, "", "arrival"));
+    assert.equal((await fetchMobileOrders(1, "all", "", new AbortController().signal)).total, 1, "entry-order callers need no flag");
+    globalThis.fetch = keep;
     assert.equal(second.items[0].itemName, "原文สินค้า");
     assert.doesNotMatch(JSON.stringify(second.items), /remark|MSKU|payment|receivable|内部|员工/);
     for (const code of Object.keys(SHIPMENT_STATUS_ZH)) {
@@ -97,8 +104,8 @@ async function main() {
     assert.match(page, /const key = JSON\.stringify\(\[filter, query\.trim\(\), warehouse\]\);/);
     assert.match(page, /fetchMobileOrders\(page, filter, query, controller\.signal, ORDER_PAGE_SIZE, warehouse, "arrival"\)/);
     // The card shows the arrival date the list is sorted by, not the last-updated time (2026-12-10).
-    assert.ok(page.includes('{t("orderArrivedCN")} <time dateTime={realArrivalDay(order.shipDate) || undefined}>{mobileArrivalDate(order.shipDate, language)}</time>'),
-      "card label, machine-readable date and shown date all come from order.shipDate");
+    assert.ok(page.includes('{t("orderArrivedCN")} {realArrivalDay(order.shipDate) ? <time dateTime={realArrivalDay(order.shipDate)}>{mobileArrivalDate(order.shipDate, language)}</time> : <span>{mobileArrivalDate(order.shipDate, language)}</span>}'),
+      "card label, machine-readable date (real days only) and shown date all come from order.shipDate");
     assert.doesNotMatch(page, /orderUpdated/);
     assert.match(page, /<select value=\{warehouse\} onChange=\{event => setList\(value => \(\{ \.\.\.value, warehouse: event\.target\.value, scroll: 0 \}\)\)\}><option value="">\{t\("all"\)\}<\/option>\{warehouses\.map\(/);
     assert.match(page, /warehouseKeys\[order\.warehouseId\] \? <> · \{t\(warehouseKeys\[order\.warehouseId\]\)\}<\/> : null/);
