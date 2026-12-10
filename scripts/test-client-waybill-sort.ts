@@ -47,7 +47,8 @@ add("NODATE1", null, "2026-12-09T01:00:00Z"); // 没填 → 最后
 add("GZ8027700", "2026-11-20", "2026-11-20T05:00:00Z");
 add("GZ8027701", "2026-11-20", "2026-11-21T05:00:00Z");
 add("OTHER1", "2026-12-31", "2026-12-10T01:00:00Z", { clientId: "two" }); // 别家客户的，不许出现
-// 另一位客户：到仓日期写得不规范（线上 12-10 一张都没有；管理员改单那一格原来就收得进「2 月 31 日」，见 A5）
+// 另一位客户：到仓日期写得不规范。线上 12-10 没有 2 月 31 日、99-99、前后空格、带时间、空串、短写法这几种；
+// 有年份手误（0226-06-14、0026-08-07，两边排法一样）。管理员改单那一格原来就收得进「2 月 31 日」，见 A5
 add("DIRTY1", "2026-12-06", "2026-12-01T01:00:00Z", { clientId: "dirty" });
 add("DIRTY2", "2026-02-31", "2026-12-02T01:00:00Z", { clientId: "dirty" });
 add("DIRTY3", "2026-99-99", "2026-12-03T01:00:00Z", { clientId: "dirty" });
@@ -55,6 +56,8 @@ add("DIRTY4", " 2026-12-05", "2026-12-04T01:00:00Z", { clientId: "dirty" });
 add("DIRTY5", "2026-12-05 00:00:00", "2026-12-05T01:00:00Z", { clientId: "dirty" });
 add("DIRTY6", "", "2026-12-06T01:00:00Z", { clientId: "dirty" });
 add("DIRTY7", null, "2026-12-07T01:00:00Z", { clientId: "dirty" });
+add("DIRTY8", "2026-8-7", "2026-12-08T01:00:00Z", { clientId: "dirty" });
+add("DIRTY9", "0026-08-07", "2026-12-09T01:00:00Z", { clientId: "dirty" });
 
 /** Prisma orderBy 的意思：字符串按码点比；desc + nulls last 时 null 放最后 */
 function prismaCompare(a: Row, b: Row, orderBy: Row[]): number {
@@ -145,7 +148,9 @@ check("A1 不传 sort：照旧按录入先后（最早的在前）—— 湘泰�
   seenOrderBy.length = 0;
   const d = await call({});
   assert.deepEqual(seenOrderBy[0], [{ createdAt: "asc" }, { id: "asc" }]);
-  assert.deepEqual(Object.keys(d).sort(), ["items", "page", "pageSize", "supportsShipmentIdQuery", "total"]);
+  assert.deepEqual(Object.keys(d), ["items", "page", "pageSize", "total", "supportsShipmentIdQuery"], "回包字段、先后都跟原来一样");
+  const s = await call({ search: "GZ80" });
+  assert.deepEqual(Object.keys(s), ["items", "page", "pageSize", "total", "supportsShipmentIdQuery", "supportsFuzzySearch"], "不传 sort 的搜索也一样");
   assert.equal(d.items[0].trackingNo, "YW0001100");
   for (const v of ["created", "ARRIVAL", "arrival2", " "]) {
     seenOrderBy.length = 0;
@@ -183,16 +188,18 @@ check("A4 sort=arrival 跟按单号模糊搜（手机端搜索框）一起用：
   assert.deepEqual(d.items.map((r: Row) => r.trackingNo), ["GZ8027774", "GZ8027701", "GZ8027700"]);
 });
 
-check("A5 已知差别（等老板定要不要在改单时拦住不存在的日子）：到仓日期写得不规范时，数据库按原样排、网页当没填排最后 —— 规范的照样一致", async () => {
+check("A5 已知差别（等老板定要不要在改单时拦住不存在的日子）：网页去空格、只看开头 10 位，不存在的日子 / 短写法 / 空串 / null 当没填排最后；数据库按整串排 —— 这几种写法两边先后不一样，规范的一样", async () => {
   const d = await call({ sort: "arrival", pageSize: "50" }, "dirty");
   const db = d.items.map((r: Row) => r.trackingNo);
-  assert.deepEqual(db, ["DIRTY3", "DIRTY1", "DIRTY5", "DIRTY2", "DIRTY4", "DIRTY6", "DIRTY7"], "数据库：按字符串从大到小，空串在 null 前");
+  assert.deepEqual(db, ["DIRTY3", "DIRTY8", "DIRTY1", "DIRTY5", "DIRTY2", "DIRTY9", "DIRTY4", "DIRTY6", "DIRTY7"], "数据库：按整串从大到小（这里按字符码比），空串在 null 前");
   const web = rows.filter((r) => r.clientId === "dirty")
     .map((r) => ({ trackingNo: r.shipments[0].trackingNo, shipDate: r.shipDate, createdAt: r.createdAt.toISOString() }))
     .sort(compareWaybillsByArrival).map((r) => r.trackingNo);
-  assert.deepEqual(web, ["DIRTY1", "DIRTY5", "DIRTY4", "DIRTY7", "DIRTY6", "DIRTY3", "DIRTY2"], "网页：只认真实日子（去空格、看开头 10 位），别的当没填按录入倒序排最后");
-  // 规范的那张（2026-12-06）两边都在「不规范的 2026-99-99」之外的最前面
-  assert.equal(db.filter((x: string) => x !== "DIRTY3")[0], web[0]);
+  assert.deepEqual(web, ["DIRTY1", "DIRTY5", "DIRTY4", "DIRTY9", "DIRTY8", "DIRTY7", "DIRTY6", "DIRTY3", "DIRTY2"], "网页：去空格、看开头 10 位的真实日子排（年份手误 0026 照填的排），别的当没填按录入倒序排最后");
+  // 规范的那张（2026-12-06）两边都排在其他规范日子前面；年份手误 0026-08-07 两边都在 2026 年的后面
+  const tidy = (list: string[]) => list.filter((x) => ["DIRTY1", "DIRTY9"].includes(x));
+  assert.deepEqual(tidy(db), ["DIRTY1", "DIRTY9"]);
+  assert.deepEqual(tidy(web), ["DIRTY1", "DIRTY9"]);
 });
 
 /* ─────────── 二、湘泰客户网页「我的运单」 ─────────── */

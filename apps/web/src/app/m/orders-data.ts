@@ -30,8 +30,9 @@ export async function fetchMobileOrders(page: number, filter: OrderFilter, query
   const result = await requestMobileApi<OrderPage>(`/client/orders?${params}`, { signal });
   // During staggered rollout an old API must not show an unfiltered list as search results.
   if (number && result.supportsFuzzySearch !== true) throw new MobileApiError("response");
-  // Same for sorting: an old API ignores sort=arrival and returns entry order; merging its pages with arrival-ordered
-  // pages from the new API would drop shipments, so fail this page (the list offers Retry) until the API is updated.
+  // Same for sorting: an API that does not answer appliedSort=arrival (an old one ignores sort and returns entry order)
+  // must not feed this list — merging its pages with arrival-ordered pages from the new API would drop shipments —
+  // so fail this page (the list keeps what it has and offers Retry) until the API is updated.
   if (sort === "arrival" && result.appliedSort !== "arrival") throw new MobileApiError("response");
   const items = new Map<string, MobileOrder>();
   for (const row of result.items) {
@@ -86,20 +87,24 @@ export function mobileUnitKey(unit: string | null, count?: number | null): Messa
   return count === 1 ? singular[plural] ?? plural : plural;
 }
 
-// The leading YYYY-MM-DD of an arrival date when it is a real calendar day (no rollover: 2026-02-31 is not;
-// years below 100 such as the typo 0026-08-07 are not either), else "".
-export function realArrivalDay(value: string): string {
+// The arrival date a card can show as a date: its leading YYYY-MM-DD when that is a real calendar day — the same
+// check as the web list's sort (modules/shipment/waybill-sort.ts arrivalDay: ISO parse, no rollover) — and the year is
+// 1900 or later; else "". Display only: sorting still uses the API / web rules (a typo such as 0026-08-07 sorts as typed).
+export function displayArrivalDay(value: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec((value ?? "").trim());
   if (!m) return "";
-  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const at = new Date(Date.UTC(year, month - 1, day));
-  return at.getUTCFullYear() === year && at.getUTCMonth() + 1 === month && at.getUTCDate() === day ? `${m[1]}-${m[2]}-${m[3]}` : "";
+  const text = `${m[1]}-${m[2]}-${m[3]}`;
+  const at = new Date(`${text}T00:00:00.000Z`);
+  const real = !Number.isNaN(at.getTime()) && at.getUTCFullYear() === Number(m[1])
+    && at.getUTCMonth() + 1 === Number(m[2]) && at.getUTCDate() === Number(m[3]);
+  return real && Number(m[1]) >= 1900 ? text : "";
 }
 
-// China-warehouse arrival date: a plain YYYY-MM-DD with no time, so no time-zone shift. A value that is not a real
-// day (2026-02-31, a typo like 0026-08-07) is shown as typed, never rolled over to another day; empty shows "—".
+// China-warehouse arrival date: a plain YYYY-MM-DD with no time, so no time-zone shift. Anything that is not a
+// displayable day — a non-existent day (2026-02-31), a short form (2026-8-7), a year typo (0226-06-14, 0026-08-07) —
+// is shown as typed, never rolled over to another day, so staff can spot and fix it; empty shows "—".
 export function mobileArrivalDate(value: string, language: "th" | "en") {
-  const day = realArrivalDay(value);
+  const day = displayArrivalDay(value);
   if (!day) return (value ?? "").trim() || "—";
   return new Intl.DateTimeFormat(language === "th" ? "th-TH" : "en-GB", {
     timeZone: "UTC", calendar: "gregory", day: "2-digit", month: "short", year: "numeric",

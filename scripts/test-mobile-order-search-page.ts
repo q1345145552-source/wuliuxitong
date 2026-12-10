@@ -33,8 +33,8 @@ globalThis.window={setTimeout:(fn:()=>void)=>{timers.set(++clock,fn);return cloc
 globalThis.requestAnimationFrame=(fn:any)=>{fn();return 1;};globalThis.cancelAnimationFrame=()=>{};
 globalThis.IntersectionObserver=class{constructor(cb:any){observer=()=>cb([{isIntersecting:true}]);}observe(){}disconnect(){observer=undefined;}} as any;
 const calls:Row[]=[];
-let hold="",pending:Row={},capability=true;
-const data=Array.from({length:61},(_,i)=>({id:String(i),trackingNo:`DHQAC${10001+i}`,itemName:"Cargo",packageCount:1,packageUnit:"box",transportMode:"land",currentStatus:i===0?"delivered":"departed",statusGroup:i===0?"delivered":"transit",updatedAt:"2026-01-01T00:00:00Z",warehouseId:"wh_yiwu_01"}));
+let hold="",pending:Row={},capability=true,sortCapability=true;
+const data=Array.from({length:61},(_,i)=>({id:String(i),trackingNo:`DHQAC${10001+i}`,itemName:"Cargo",packageCount:1,packageUnit:"box",transportMode:"land",currentStatus:i===0?"delivered":"departed",statusGroup:i===0?"delivered":"transit",updatedAt:"2026-01-01T00:00:00Z",warehouseId:"wh_yiwu_01",shipDate:i===2?"2026-02-31":"2026-12-05"}));
 const api=async(path:string,init:RequestInit)=>{
  const params=new URL(path,"http://local").searchParams;const q=params.get("search")??"";const page=Number(params.get("page"));
  calls.push({q,page,params,signal:init.signal});
@@ -44,7 +44,7 @@ const api=async(path:string,init:RequestInit)=>{
  if(params.has("statusGroup"))rows=rows.filter(r=>r.statusGroup===params.get("statusGroup"));
  if(params.has("warehouseId"))rows=rows.filter(r=>r.warehouseId===params.get("warehouseId"));
  // Like the real API (2026-12-10): a request with sort=arrival is answered with appliedSort, which the list requires.
- return {items:rows,total:all.length,page,pageSize:size,supportsFuzzySearch:capability,...(params.get("sort")==="arrival"?{appliedSort:"arrival"}:{})};
+ return {items:rows,total:all.length,page,pageSize:size,supportsFuzzySearch:capability,...(params.get("sort")==="arrival"&&sortCapability?{appliedSort:"arrival"}:{})};
 };
 const ordersData=load("apps/web/src/app/m/orders-data.ts",{"./mobile-api":{requestMobileApi:api,MobileApiError},"../../../../../packages/shared-types/shipment-status":{classifyStatusGroup}});
 const common={react,"react/jsx-runtime":{jsx,jsxs:jsx,Fragment:"Fragment"},"next/link":{__esModule:true,default:"Link"}};
@@ -109,6 +109,13 @@ async function main(){
  hold="10059";await change(hold);await tick();await change("abc");pending[hold]();hold="";await settle();assert.equal(cards().length,0);assert.ok(text().includes(dictionary[language].searchMinimum));
  // Old server capability missing: show localized failure, never unfiltered search results. Unsearched lists still work.
  capability=false;await change("10061");await tick();assert.equal(cards().length,0);assert.ok(text().includes(dictionary[language].ordersFailed));await change("");await tick();assert.equal(cards().length,20);
+ // Cards show the China-warehouse arrival date: a real day as <time dateTime>, a non-existent one as typed text (2026-12-10).
+ const cardOf=(no:string)=>cards().find(c=>text(c).includes(no))!;
+ assert.deepEqual(find("time",cardOf("DHQAC10001")).map(n=>n.props.dateTime),["2026-12-05"]);
+ assert.equal(find("time",cardOf("DHQAC10003")).length,0);assert.ok(text(cardOf("DHQAC10003")).includes("2026-02-31"));
+ // Sort capability missing (an API that does not confirm appliedSort=arrival, e.g. mid-deploy): fail with Retry instead of mixing orders; recover once it does.
+ capability=true;sortCapability=false;await change("10061");await tick();assert.equal(cards().length,0);assert.ok(text().includes(dictionary[language].ordersFailed));
+ sortCapability=true;await change("");await tick();assert.equal(cards().length,20);
  assert.doesNotMatch(text(),/[\u4e00-\u9fff]/);unmount();
  console.log("PASS real home/list/data: Thai+English minimum/live hint, blank search, one fuzzy request, trim/case/domestic suffix, filter intersection/clear, language+detail return cache, 61-card load-more/dedupe, literal symbols/200 chars/empty, debounce+late response rejection, missing server capability (component/network doubles, not browser or DB)");
 }

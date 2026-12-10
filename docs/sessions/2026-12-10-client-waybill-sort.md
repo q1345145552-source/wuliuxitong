@@ -13,7 +13,7 @@
 
 ## 改法
 - 湘泰客户网页 `apps/web/src/app/client/page.tsx`：`sortedOrders = useMemo([...queriedOrders].sort(compareWaybillsByArrival))`（员工页同一个比较函数，只认 shipDate），电脑宽表、手机宽度两处分页都取它；写 `queriedOrders` 的几个入口不动。表格「物流状态」后加「到仓日期」列（表头、格子、`CLIENT_COL_WIDTHS` 加 100、弹性列「备注」9→10、注释第 4~5 个→第 5~6 个）。手机宽度灰字「发货」→「到仓」（跟员工 / 管理员手机列表一样）。
-- 后台 `apps/api/src/modules/orders/routes.ts` `GET /client/orders`：`sort=arrival` 时 `orderBy shipDate desc nulls last → createdAt desc → id desc`，别的值 / 不传照旧（回包不变；老后台不认这个参数时就是原来的先后，没有害处，所以不加「认不认」的标记）。
+- 后台 `apps/api/src/modules/orders/routes.ts` `GET /client/orders`：`sort=arrival` 时 `orderBy shipDate desc nulls last → createdAt desc → id desc`，别的值 / 不传照旧、回包一个字节不变；传了 `sort=arrival` 回包多 `appliedSort: "arrival"`（审查第 2 轮加的，Double H 没见到就当这一页作废、报加载失败让客户重试）。
 - Double H：`fetchMobileOrders` 加最后一个参数 `sort`（默认 created）；运单列表传 `"arrival"`，首页「最近运单」不传。`MobileOrder` 多 `shipDate`；卡片「Last updated」换成 `orderArrivedCN`（英「Arrived at China warehouse」/ 泰「วันที่เข้าคลังจีน」）+ `mobileArrivalDate`（YYYY-MM-DD 不转时区、不存在的日子原样、空的「—」）。原来的 `mobileOrderDate` 没人用了，删掉。
 - 没动：员工端、管理员端、代理端、客户导出（先后还是按录入，表里本来就有「到仓日期」列）、运单详情里「发货日期」那行（员工 / 管理员 / 客户共用的详情块，要统一另说）、数据库、表结构。
 
@@ -46,6 +46,10 @@
   - 建议采纳：卡片上只有真实日子才用 `<time>`、填错 / 空的是普通文字；`ApiOrder.shipDate` 类型改成可能是 null；测试里「跟管理员一样」改成「跟员工页一样」（管理员页没填到仓日期时退到建单日期）、B2 补展开行 colSpan；文档末尾多的空行删掉。没采纳：兜底用编号还是运单号（只有日期和录入时间都一样才用得上）、真 PostgreSQL 排序测试（已在线上只读跑过真库）。
   - 改完：相关 6 项测试 + 三组类型检查过，改坏 24 种全红。
   - 本机整套检查第 3 遍：105/106，没过的是 `test:mobile-order-search-page`（另一个窗口的测试，自己扮演后台、没回 `appliedSort`，被新加的那道挡住）→ 让它扮演的后台跟真后台一样回，单跑过；所有载入手机列表代码的测试（7 个，含没登记进 CI 的）都过。
+
+- dsh 第 2 轮（复查后两个提交，`.audit/2026-12-10/client-waybill-sort/dsh-r2.md`）：代码没有必须改；两处文字写错（A5 标题和接口文档说「前后空格、带时间的网页当没填排最后」，其实网页去空格、看开头 10 位，照那一天排；工作记录里还留着「不加认不认的标记」）→ 改了。建议采纳：手机卡片「是不是真实日子」跟网页排序同一种判法（原来 Date.UTC 把 0–99 年当 1900 年代，跟网页不一样），显示时 1900 年以前的（0226-06-14、0026-08-07 这种手误）原样给、不显示成「226 年」，函数改名 `displayArrivalDay`；A5 加短写法 2026-8-7 和年份手误 0026-08-07；A1 钉住回包字段先后、不传 sort 的搜索也不多字段；手机测试恢复 fetch 放 finally、断言错误种类；另一个窗口的搜索页真组件测试加一个「认不认按到仓日期排」开关（不认 → 报失败、认了 → 恢复）、数据带到仓日期，真渲染出 `<time>` / 文字两种。没采纳：部署先后（两个容器一起换，窗口几秒，报失败点重试就好）、A5 换真库（线上只读已跑过真库）。
+  - 改完：所有碰客户列表 / 手机列表的测试（26 个）除了要专用测试库 doubleh_app_qa 的 test-mobile-prealert-db（没登记进 CI，测预报单，跟这次无关）都过；三组类型检查过；改坏 25 种全红。
+  - 最后一遍本机整套检查（照 CI build 组）106 / 106。
 
 ## 要老板定的（还没问完）
 - 客户网页新加的这一列叫「到仓日期」（跟员工 / 管理员同名），但客户页面筛选框下面原来就写着「日期按建单日期筛选，并非**泰国到仓日期**」，客户状态里「已到仓」也是到泰国仓 —— 客户可能把这一列看成到泰国仓的日期。手机端写的是「到中国仓的日期」，没有歧义。建议客户网页这一列和灰字改叫「国内到仓日期 / 国内到仓」，或者「入库日期」，等老板定。
