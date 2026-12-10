@@ -6,21 +6,27 @@ export const ORDER_PAGE_SIZE = 20;
 export type OrderFilter = "all" | ClientStatusGroup;
 // Keep only customer-visible fields in the in-memory list cache.
 // warehouseId (2026-12-01): the China warehouse the customer chose when booking; shown on the card and used as a filter.
+// shipDate (2026-12-10): the date the goods reached the China warehouse (YYYY-MM-DD, the admin "到仓日期");
+// the shipment list is sorted by it and shows it on each card.
 export type MobileOrder = {
   id: string; trackingNo: string; itemName: string; packageCount: number | null;
   packageUnit: string | null; transportMode: string; currentStatus: string | null;
-  statusGroup: ClientStatusGroup; updatedAt: string; warehouseId: string;
+  statusGroup: ClientStatusGroup; updatedAt: string; warehouseId: string; shipDate: string;
 };
 type ApiOrder = MobileOrder & { logisticsRecords?: { changedAt: string }[] };
-type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number; supportsFuzzySearch?: boolean };
+type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number; supportsFuzzySearch?: boolean; sort?: string };
 
-export async function fetchMobileOrders(page: number, filter: OrderFilter, query: string, signal: AbortSignal, pageSize = ORDER_PAGE_SIZE, warehouse = "") {
+// sort "arrival" (2026-12-10, customers said the list "times are a mess"): the API orders by China-warehouse arrival date,
+// newest first, then later-entered first — the same rule as the admin waybill list. The shipment list uses it.
+// "created" keeps the API's entry order, which Recent orders on the home page relies on (it reads the last few).
+export async function fetchMobileOrders(page: number, filter: OrderFilter, query: string, signal: AbortSignal, pageSize = ORDER_PAGE_SIZE, warehouse = "", sort: "arrival" | "created" = "created") {
   const number = query.trim();
   if (number && number.length < 4) return { items: [], total: 0 };
   const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
   if (filter !== "all") params.set("statusGroup", filter);
   if (warehouse) params.set("warehouseId", warehouse);
   if (number) params.set("search", number);
+  if (sort === "arrival") params.set("sort", "arrival");
   const result = await requestMobileApi<OrderPage>(`/client/orders?${params}`, { signal });
   // During staggered rollout an old API must not show an unfiltered list as search results.
   if (number && result.supportsFuzzySearch !== true) throw new MobileApiError("response");
@@ -38,7 +44,7 @@ export async function fetchMobileOrders(page: number, filter: OrderFilter, query
       packageCount: row.packageCount, packageUnit: row.packageUnit,
       transportMode: row.transportMode, currentStatus: row.currentStatus,
       statusGroup: row.statusGroup ?? classifyStatusGroup(row.currentStatus), updatedAt,
-      warehouseId: row.warehouseId ?? "",
+      warehouseId: row.warehouseId ?? "", shipDate: typeof row.shipDate === "string" ? row.shipDate.trim() : "",
     });
   }
   return { items: [...items.values()], total: result.total };
@@ -77,9 +83,16 @@ export function mobileUnitKey(unit: string | null, count?: number | null): Messa
   return count === 1 ? singular[plural] ?? plural : plural;
 }
 
-export function mobileOrderDate(value: string, language: "th" | "en") {
-  if (!value || !Number.isFinite(Date.parse(value))) return "—";
+// China-warehouse arrival date: a plain YYYY-MM-DD with no time, so no time-zone shift. A date that does not exist
+// (2026-02-31, or a typo like 0026-08-07) is shown as typed, never rolled over to another day; empty shows "—".
+export function mobileArrivalDate(value: string, language: "th" | "en") {
+  const text = (value ?? "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if (!m) return text || "—";
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const at = new Date(Date.UTC(year, month - 1, day));
+  if (at.getUTCFullYear() !== year || at.getUTCMonth() + 1 !== month || at.getUTCDate() !== day) return text;
   return new Intl.DateTimeFormat(language === "th" ? "th-TH" : "en-GB", {
-    timeZone: "Asia/Bangkok", calendar: "gregory", day: "2-digit", month: "short", year: "numeric",
-  }).format(new Date(value));
+    timeZone: "UTC", calendar: "gregory", day: "2-digit", month: "short", year: "numeric",
+  }).format(at);
 }

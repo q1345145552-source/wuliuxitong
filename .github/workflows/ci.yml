@@ -422,6 +422,12 @@ jobs:
       - name: Test mobile fuzzy order search API
         run: npm run test:mobile-order-search-api
 
+      # 客户查运单列表按到仓日期排（2026-12-10，老板：「今天有客户反馈查询运单的时间很乱」，同步员工 / 管理员 11-23 那套）：
+      # /client/orders 传 sort=arrival 才按到仓日期排（Double H 列表），不传照旧按录入先后（网页拿全量后用 waybill-sort.ts 排、
+      # 手机首页「最近运单」读最后几张）；网页表格加「到仓日期」一列、表头 / 格子 / 列宽对得上。不连库
+      - name: Test client waybill list sort
+        run: npm run test:client-waybill-sort
+
       - name: Test mobile fuzzy order search pages
         run: npm run test:mobile-order-search-page
 

@@ -1,0 +1,234 @@
+/**
+ * 客户查运单的列表按到仓日期排（2026-12-10，老板：「今天有客户反馈查询运单的时间很乱」「把管理员的改动逻辑同步到客户端」）。
+ *
+ * 员工 / 管理员「运单管理」11-23 起：到仓日期新的在上 → 同一天后录入的在上 → 运单号兜底（waybill-sort.ts）。
+ * 这次同步到客户两处：
+ *   ① 湘泰客户网页「我的运单」：拿全量后在页面上用同一份比较函数排；表格加「到仓日期」一列；手机宽度灰字「发货」改叫「到仓」；
+ *   ② Double H 手机端运单列表：一页一页加载，后台 /client/orders 传 sort=arrival 才按到仓日期排（不传照旧按录入先后）。
+ * 不连库：后台真路由（从源码截出来，内存桩按 Prisma 的排序意思排）；网页那页的接线看源码（同一份比较函数、两处分页都取排好的那份、
+ * 表头 / 格子 / 列宽三处对得上）。PostgreSQL 真排序另在线上只读核过（见 docs/sessions/2026-12-10-client-waybill-sort.md）。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import ts from "typescript";
+import { requireRole, ok, fail } from "../apps/api/src/modules/core/http-utils";
+import { EXCLUDE_FCL_ORDER } from "../apps/api/src/modules/core/fcl-scope";
+import { classifyStatusGroup, matchesShipmentListFilter } from "../packages/shared-types/shipment-status";
+import { compareWaybillsByArrival } from "../apps/web/src/modules/shipment/waybill-sort";
+
+type Row = Record<string, any>;
+let pass = 0;
+let failCount = 0;
+const cases: Array<[string, () => void | Promise<void>]> = [];
+const check = (name: string, fn: () => void | Promise<void>) => cases.push([name, fn]);
+const read = (p: string) => fs.readFileSync(p, "utf8");
+
+/* ─────────── 内存里的订单：到仓日期、录入时间各不相同，再放几张同一天的、没填的、空串的 ─────────── */
+const rows: Row[] = [];
+function add(no: string, shipDate: string | null, createdAt: string, extra: Row = {}) {
+  const row: Row = {
+    id: `o_${no}`, orderNo: no, companyId: "co", clientId: "one", approvalStatus: "approved", warehouseId: "wh_yiwu_01",
+    domesticTrackingNo: null, itemName: "货", transportMode: "sea", products: [], shipDate,
+    createdAt: new Date(createdAt), updatedAt: new Date(createdAt), ...extra,
+  };
+  row.shipments = [{ id: `s_${no}`, trackingNo: no, companyId: "co", parentTrackingNo: null, domesticTrackingNo: null,
+    currentStatus: "inWarehouseCN", statusLogs: [], containerItems: [] }];
+  rows.push(row);
+  return row;
+}
+// 录入先后跟到仓日期不一致（补录）：这正是客户觉得「乱」的样子
+add("YW0001900", "2026-12-05", "2026-12-07T02:53:00Z");
+add("SZ261200588", "2026-12-05", "2026-12-07T09:00:00Z"); // 同一天到仓、后录入 → 排在上面
+add("GZ8027774", "2026-12-10", "2026-12-10T03:00:00Z");
+add("JL20260701-3051", "2026-07-01", "2026-12-08T01:00:00Z"); // 很晚才补录的老货
+add("YW0001100", "2026-06-01", "2026-06-01T01:00:00Z");
+add("SZ260702773", "2026-12-30", "2026-07-31T01:00:00Z"); // 线上真有的年份手误：照填的排
+add("NODATE1", null, "2026-12-09T01:00:00Z"); // 没填 → 最后
+add("GZ8027700", "2026-11-20", "2026-11-20T05:00:00Z");
+add("GZ8027701", "2026-11-20", "2026-11-21T05:00:00Z");
+add("OTHER1", "2026-12-31", "2026-12-10T01:00:00Z", { clientId: "two" }); // 别家客户的，不许出现
+
+/** Prisma orderBy 的意思：字符串按码点比；desc + nulls last 时 null 放最后 */
+function prismaCompare(a: Row, b: Row, orderBy: Row[]): number {
+  for (const ord of orderBy) {
+    const [key, spec] = Object.entries(ord)[0] as [string, any];
+    const dir = typeof spec === "string" ? spec : spec.sort;
+    const nulls = typeof spec === "string" ? (dir === "desc" ? "first" : "last") : spec.nulls; // PostgreSQL 默认：desc 时 null 在前
+    const av = a[key] instanceof Date ? a[key].getTime() : a[key];
+    const bv = b[key] instanceof Date ? b[key].getTime() : b[key];
+    if (av == null || bv == null) {
+      if (av == null && bv == null) continue;
+      return (av == null) === (nulls === "first") ? -1 : 1;
+    }
+    if (av === bv) continue;
+    const d = av < bv ? -1 : 1;
+    return dir === "desc" ? -d : d;
+  }
+  return 0;
+}
+function matches(row: Row, where: Row): boolean {
+  return Object.entries(where).every(([k, v]: [string, any]) => {
+    if (k === "AND") return (Array.isArray(v) ? v : [v]).every((w) => matches(row, w));
+    if (k === "OR") return v.some((w: Row) => matches(row, w));
+    const actual = row[k];
+    if (v && typeof v === "object") {
+      if ("some" in v) return (actual ?? []).some((r: Row) => matches(r, v.some));
+      if ("none" in v) return !(actual ?? []).some((r: Row) => matches(r, v.none));
+      if ("in" in v) return v.in.includes(actual);
+      if ("contains" in v) {
+        // 搜索词里的 % _ \ 后台转义过（LIKE 字面量），这里去掉转义后当普通子串比，不分大小写
+        const needle = String(v.contains).replace(/\\(.)/g, "$1").toLowerCase();
+        return typeof actual === "string" && actual.toLowerCase().includes(needle);
+      }
+      return actual != null && matches(actual, v);
+    }
+    return actual === v;
+  });
+}
+const seenOrderBy: Row[][] = [];
+const prisma = {
+  order: {
+    async count({ where }: Row) { return rows.filter((r) => matches(r, where)).length; },
+    async findMany({ where, skip, take, orderBy, include }: Row) {
+      seenOrderBy.push(orderBy);
+      assert.equal(include.shipments.take, 1);
+      return rows.filter((r) => matches(r, where)).sort((a, b) => prismaCompare(a, b, orderBy)).slice(skip, skip + take);
+    },
+  },
+};
+const source = read("apps/api/src/modules/orders/routes.ts");
+const start = source.indexOf('  app.get("/client/orders",');
+const end = source.indexOf("  // ===== 客户端付款 =====", start);
+assert.ok(start > 0 && end > start, "找不到 /client/orders 那一段");
+const compiled = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+let handler: any;
+const deps: Row = {
+  app: { get(path: string, fn: any) { assert.equal(path, "/client/orders"); handler = fn; } }, prisma, requireRole, ok, fail, EXCLUDE_FCL_ORDER,
+  classifyClientStatusGroup: classifyStatusGroup, matchesShipmentListFilter,
+  loadOrderTotalMetrics: async () => new Map(), loadPartialAhead: async () => new Map(), companyContainerNosForMasking: async () => [],
+  sanitizeRemarkForClient: (v: any) => v, decToNumber: (v: any) => v, loadProductImagesForOrders: async () => new Map(), loadOrderProducts: async () => new Map(),
+};
+new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+async function call(query: Row) {
+  let status = 0;
+  let body: any;
+  await handler({ query, auth: { role: "client", userId: "one", companyId: "co" }, headers: {} },
+    { status(s: number) { status = s; return this; }, json(b: any) { body = b; } });
+  assert.equal(status, 200, JSON.stringify(body));
+  return body.data;
+}
+async function allPages(query: Row, pageSize: number): Promise<string[]> {
+  const out: string[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const d = await call({ ...query, page: String(page), pageSize: String(pageSize) });
+    out.push(...d.items.map((r: Row) => r.trackingNo));
+    if (page * pageSize >= d.total) break;
+  }
+  return out;
+}
+/** 员工 / 管理员「运单管理」那份比较函数排出来的先后（网页这次也用它） */
+const adminOrder = rows.filter((r) => r.clientId === "one")
+  .map((r) => ({ trackingNo: r.shipments[0].trackingNo, shipDate: r.shipDate, createdAt: r.createdAt.toISOString() }))
+  .sort(compareWaybillsByArrival).map((r) => r.trackingNo);
+
+/* ─────────── 一、后台 /client/orders ─────────── */
+
+check("A1 不传 sort：照旧按录入先后（最早的在前）—— 湘泰网页、手机首页「最近运单」、客服卡片都靠它；回包一个字段都不多", async () => {
+  seenOrderBy.length = 0;
+  const d = await call({});
+  assert.deepEqual(seenOrderBy[0], [{ createdAt: "asc" }, { id: "asc" }]);
+  assert.deepEqual(Object.keys(d).sort(), ["items", "page", "pageSize", "supportsShipmentIdQuery", "total"]);
+  assert.equal(d.items[0].trackingNo, "YW0001100");
+  for (const v of ["created", "ARRIVAL", "arrival2", " "]) {
+    seenOrderBy.length = 0;
+    await call({ sort: v });
+    assert.deepEqual(seenOrderBy[0], [{ createdAt: "asc" }, { id: "asc" }], `sort=${JSON.stringify(v)} 不该改先后`);
+  }
+});
+
+check("A2 sort=arrival：到仓日期新的在上 → 同一天后录入的在上 → 编号兜底；没填的排最后；跟管理员那份排出来一模一样", async () => {
+  seenOrderBy.length = 0;
+  const d = await call({ sort: "arrival", pageSize: "50" });
+  assert.deepEqual(seenOrderBy[0], [{ shipDate: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }]);
+  const got = d.items.map((r: Row) => r.trackingNo);
+  assert.deepEqual(got, adminOrder);
+  assert.deepEqual(got.slice(0, 4), ["SZ260702773", "GZ8027774", "SZ261200588", "YW0001900"]);
+  assert.equal(got.at(-1), "NODATE1");
+  assert.ok(!got.includes("OTHER1"), "别家客户的单不许出现");
+});
+
+check("A3 sort=arrival 一页一页往下拿（手机端那样）：不重、不漏、先后跟一次拿全一样", async () => {
+  for (const size of [1, 2, 3, 4]) {
+    const paged = await allPages({ sort: "arrival" }, size);
+    assert.deepEqual(paged, adminOrder, `每页 ${size} 张`);
+    assert.equal(new Set(paged).size, paged.length);
+  }
+});
+
+check("A4 sort=arrival 跟按单号模糊搜（手机端搜索框）一起用：搜到的照样按到仓日期排，回包还带 supportsFuzzySearch", async () => {
+  seenOrderBy.length = 0;
+  const d = await call({ sort: "arrival", search: "GZ80", pageSize: "50" });
+  assert.equal(d.supportsFuzzySearch, true);
+  assert.deepEqual(seenOrderBy[0], [{ shipDate: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }]);
+  assert.deepEqual(d.items.map((r: Row) => r.trackingNo), ["GZ8027774", "GZ8027701", "GZ8027700"]);
+});
+
+/* ─────────── 二、湘泰客户网页「我的运单」 ─────────── */
+
+const client = read("apps/web/src/app/client/page.tsx");
+
+check("B1 网页用的就是员工 / 管理员那一份比较函数，在显示这一步排（写 queriedOrders 的入口不用各改一遍）", () => {
+  assert.match(client, /import \{ compareWaybillsByArrival \} from "\.\.\/\.\.\/modules\/shipment\/waybill-sort";/);
+  assert.match(client, /const sortedOrders = useMemo\(\(\) => \[\.\.\.queriedOrders\]\.sort\(compareWaybillsByArrival\), \[queriedOrders\]\);/);
+  // 电脑宽表、手机宽度两处分页都取排好的那份；不许再有直接切 queriedOrders 显示的
+  assert.equal((client.match(/sortedOrders\.slice\(\(currentPage - 1\) \* pageSize, currentPage \* pageSize\)/g) ?? []).length, 2);
+  assert.doesNotMatch(client, /queriedOrders\.slice\(/);
+});
+
+check("B2 表格加「到仓日期」一列：表头、每行格子、列宽三处对得上（物流状态后面、品名前面）", () => {
+  // 「我的运单」那张表（页面上更前面还有预报单那张）：从它的列宽那一行往后找表头
+  const at = client.indexOf("<GridColgroup widths={CLIENT_COL_WIDTHS}");
+  assert.ok(at > 0);
+  const head = client.slice(client.indexOf("<thead><tr", at), client.indexOf("</tr></thead>", at));
+  const titles = [...head.matchAll(/<th[^>]*>([^<]+)<\/th>/g)].map((m) => m[1]);
+  assert.deepEqual(titles, ["唛头", "运单号", "物流状态", "到仓日期", "品名", "尺寸(cm)", "体积 (m³)", "重量 (kg)", "总箱数", "运输", "备注", "操作"]);
+  const widths = /const CLIENT_COL_WIDTHS = \[([^\]]+)\] as const;/.exec(client)![1]!.split(",").map((x) => x.trim());
+  const detail = /const CLIENT_DETAIL_COL_WIDTHS = \[([^\]]+)\] as const;/.exec(client)![1]!.split(",").map((x) => x.trim());
+  const expanded = widths.flatMap((w) => (w === "...CLIENT_DETAIL_COL_WIDTHS" ? detail : [w]));
+  assert.equal(expanded.length, titles.length, "列宽个数 = 表头个数");
+  assert.deepEqual(expanded.slice(4, 6), detail, "品名 / 尺寸两格的宽度跟明细块一致");
+  assert.equal(Number(/const CLIENT_FLEX_COL_INDEX = (\d+);/.exec(client)![1]), titles.indexOf("备注"), "弹性列还是「备注」");
+  // 每行：状态格后面紧跟到仓日期格，再是品名 / 尺寸那块
+  assert.match(client, /shipmentStatusWithPartialZh\(st, item\.partialAhead, CLIENT_STATUS_ZH_OVERRIDES\)\}<\/td>\s*\{\/\*[^*]*\*\/\}\s*<td style=\{gridTdStyle\}>\{item\.shipDate \|\| "—"\}<\/td>\s*\{\/\*[^*]*\*\/\}\s*<ProductDetailCell widths=\{CLIENT_DETAIL_COL_WIDTHS\}/);
+});
+
+check("B3 手机宽度下灰字：「发货」改叫「到仓」，跟员工 / 管理员手机列表同一个说法", () => {
+  assert.match(client, /meta: item\.shipDate \? `\$\{warehouseLabel\(item\.warehouseId\)\} · 到仓 \$\{item\.shipDate\}` : warehouseLabel\(item\.warehouseId\),/);
+  assert.doesNotMatch(client, /· 发货 \$\{/);
+});
+
+/* ─────────── 三、Double H 手机端 ─────────── */
+
+check("C1 手机运单列表要后台按到仓日期排；首页「最近运单」不传（它读录入顺序的最后几张）", () => {
+  const page = read("apps/web/src/app/m/orders/page.tsx");
+  assert.match(page, /fetchMobileOrders\(page, filter, query, controller\.signal, ORDER_PAGE_SIZE, warehouse, "arrival"\)/);
+  const recent = read("apps/web/src/app/m/recent-orders-data.ts");
+  assert.match(recent, /fetchMobileOrders\(page, "all", "", signal, pageSize\)/);
+  assert.doesNotMatch(recent, /arrival/);
+});
+
+async function main() {
+  for (const [name, fn] of cases) {
+    try {
+      await fn();
+      pass += 1;
+      console.log(`✅ ${name}`);
+    } catch (e) {
+      failCount += 1;
+      console.log(`❌ ${name}\n   ${e instanceof Error ? e.message.split("\n").slice(0, 6).join("\n   ") : String(e)}`);
+    }
+  }
+  console.log(`\n共 ${pass + failCount} 项，通过 ${pass}，失败 ${failCount}`);
+  if (failCount > 0) process.exit(1);
+}
+void main();

@@ -57,6 +57,7 @@ import { nextAutoTotals, orderDimsVolume, productRowTotals } from "../../modules
 import { useLiveRefresh } from "../../modules/realtime/useRealtime";
 import { useIsPhone } from "../../modules/layout/useIsPhone";
 import ShipmentPhoneList from "../../modules/shipment/ShipmentPhoneList";
+import { compareWaybillsByArrival } from "../../modules/shipment/waybill-sort";
 import { photoTypeIssue } from "../../modules/arrival-notice/photo-upload";
 import { createYieldGuard } from "../../modules/realtime/yield-guard";
 
@@ -131,12 +132,12 @@ function saveOrdersToCache(orders: OrderItem[]) {
 }
 
 /* 客户端运单列表的列宽。排版规则见 modules/shipment/ShipmentTableGrid.tsx。
-   ⚠️ 第 4~5 个必须和 CLIENT_DETAIL_COL_WIDTHS 完全一致。 */
+   ⚠️ 第 5~6 个必须和 CLIENT_DETAIL_COL_WIDTHS 完全一致（2026-12-10 物流状态后面加了「到仓日期」100，原来是第 4~5 个）。 */
 const CLIENT_DETAIL_COL_WIDTHS = [200, 160] as const;
-const CLIENT_COL_WIDTHS = [110, 140, 120, ...CLIENT_DETAIL_COL_WIDTHS, 100, 100, 80, 80, 150, 160] as const;
+const CLIENT_COL_WIDTHS = [110, 140, 120, 100, ...CLIENT_DETAIL_COL_WIDTHS, 100, 100, 80, 80, 150, 160] as const;
 const CLIENT_TABLE_MIN_WIDTH = CLIENT_COL_WIDTHS.reduce((a, b) => a + b, 0);
-/** 弹性列＝「备注」（表头第 10 个） */
-const CLIENT_FLEX_COL_INDEX = 9;
+/** 弹性列＝「备注」（表头第 11 个） */
+const CLIENT_FLEX_COL_INDEX = 10;
 
 export default function ClientHomePage() {
   const [loading, setLoading] = useState(false);
@@ -149,6 +150,12 @@ export default function ClientHomePage() {
   // 异常筛选由共享服务按当前状态计算，不改变物流阶段或请求竞态门闩。
   const [queryMode, setQueryMode] = useState<ShipmentGroupFilter | null>("all");
   const [queriedOrders, setQueriedOrders] = useState<OrderItem[]>([]);
+  /* 列表显示的先后（2026-12-10，老板：「今天有客户反馈查询运单的时间很乱」「把管理员的改动逻辑同步到客户端」）：
+     后台按录入先后给（最老的在第 1 页），这里用员工 / 管理员「运单管理」11-23 起同一份排法重排 ——
+     到仓日期新的在上 → 同一天后录入的在上 → 运单号兜底（modules/shipment/waybill-sort.ts）。
+     排的是表格「到仓日期」那一列显示的 shipDate；没填的排最后。在显示这一步排，写 queriedOrders 的几个入口（挂载兜底、
+     切分组、查询、10 秒轮询、缓存）都不用各改一遍。 */
+  const sortedOrders = useMemo(() => [...queriedOrders].sort(compareWaybillsByArrival), [queriedOrders]);
   const [hasQueried, setHasQueried] = useState(false);
   /* 2026-09-01 竞态全扫（Codex 复核缺口②）：「运单列表」唯一的门闩（见 modules/shared/request-gate.ts）。
      所有会写 queriedOrders 的入口 —— 挂载兜底、changeQueryMode、runOrderQuery、10 秒轮询 ——
@@ -1252,7 +1259,7 @@ export default function ClientHomePage() {
             })()}
             <p className="shipment-scroll-hint" id="client-order-scroll-hint">宽表可左右滚动查看完整列；产品超过 3 项时可在产品明细区域上下滚动。</p>
             {isPhone ? (() => {
-              const pageItems = queriedOrders.slice((currentPage - 1) * pageSize, currentPage * pageSize) as any[];
+              const pageItems = sortedOrders.slice((currentPage - 1) * pageSize, currentPage * pageSize) as any[];
               return (
                 <ShipmentPhoneList
                   rows={pageItems.map((item) => ({
@@ -1267,7 +1274,8 @@ export default function ClientHomePage() {
                     volume: totalVolumeOf(item),
                     weight: totalWeightOf(item),
                     transport: transportModeLabel(item.transportMode),
-                    meta: item.shipDate ? `${warehouseLabel(item.warehouseId)} · 发货 ${item.shipDate}` : warehouseLabel(item.warehouseId),
+                    // 同一个日期员工 / 管理员那边叫「到仓」（2026-12-10 统一，原来客户这边写「发货」）
+                    meta: item.shipDate ? `${warehouseLabel(item.warehouseId)} · 到仓 ${item.shipDate}` : warehouseLabel(item.warehouseId),
                   }))}
                   onOpen={(id) => {
                     setOpenDetailsByOrder((prev) => ({ ...prev, [id]: true }));
@@ -1293,10 +1301,10 @@ export default function ClientHomePage() {
               <table className="a3-table shipment-ledger-table shipment-ledger-table--client" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, tableLayout: "fixed", minWidth: CLIENT_TABLE_MIN_WIDTH }}>
                 <GridColgroup widths={CLIENT_COL_WIDTHS} flexIndex={CLIENT_FLEX_COL_INDEX} />
                 <thead><tr style={{ borderBottom: "2px solid var(--l-soft)", textAlign: "left", background: "var(--s-cool-2)" }}>
-                  <th className="shipment-pin shipment-pin--mark" scope="col" style={gridThStyle}>唛头</th><th className="shipment-pin shipment-pin--number" scope="col" style={gridThStyle}>运单号</th><th scope="col" className="shipment-current-status" style={gridThStyle}>物流状态</th><th scope="col" style={gridThStyle}>品名</th><th scope="col" style={gridThStyle}>尺寸(cm)</th><th scope="col" className="shipment-metric" style={gridThStyle}>体积 (m³)</th><th scope="col" className="shipment-metric" style={gridThStyle}>重量 (kg)</th><th scope="col" className="shipment-metric" style={gridThStyle}>总箱数</th><th scope="col" style={gridThStyle}>运输</th><th scope="col" style={gridThStyle}>备注</th><th scope="col" style={gridThStyle}>操作</th>
+                  <th className="shipment-pin shipment-pin--mark" scope="col" style={gridThStyle}>唛头</th><th className="shipment-pin shipment-pin--number" scope="col" style={gridThStyle}>运单号</th><th scope="col" className="shipment-current-status" style={gridThStyle}>物流状态</th><th scope="col" style={gridThStyle}>到仓日期</th><th scope="col" style={gridThStyle}>品名</th><th scope="col" style={gridThStyle}>尺寸(cm)</th><th scope="col" className="shipment-metric" style={gridThStyle}>体积 (m³)</th><th scope="col" className="shipment-metric" style={gridThStyle}>重量 (kg)</th><th scope="col" className="shipment-metric" style={gridThStyle}>总箱数</th><th scope="col" style={gridThStyle}>运输</th><th scope="col" style={gridThStyle}>备注</th><th scope="col" style={gridThStyle}>操作</th>
                 </tr></thead>
                 <tbody>
-                  {queriedOrders.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((item: any) => {
+                  {sortedOrders.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((item: any) => {
                     const st = item.currentStatus || "";
                     /* 状态中文对照挪到 modules/shipment/shipment-status.ts，三端共用一份。
                        原来这里少了 pickedUp、inWarehouseCN，客户会看到英文单词。 */
@@ -1322,6 +1330,8 @@ export default function ClientHomePage() {
                             <div className="shipment-product-count">共 {detailRows.length} 项</div>
                           </td>
                           <td className="shipment-current-status" style={gridTdStyle}>{shipmentStatusWithPartialZh(st, item.partialAhead, CLIENT_STATUS_ZH_OVERRIDES)}</td>
+                          {/* 到仓日期（2026-12-10 加）：列表就按它排，跟员工 / 管理员「运单管理」那一列同一个字段 */}
+                          <td style={gridTdStyle}>{item.shipDate || "—"}</td>
                           {/* 品名 / 尺寸：合并成一块，固定高度一起滚 */}
                           <ProductDetailCell widths={CLIENT_DETAIL_COL_WIDTHS} rows={detailRows} />
                           <td style={gridTdStyle} className="col-num shipment-metric">{totalVolumeM3 != null ? totalVolumeM3.toFixed(3) : "—"}</td>

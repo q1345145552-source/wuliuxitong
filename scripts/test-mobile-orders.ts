@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fetchMobileOrders, mobileStatusKey, mobileOrderDate, mobileUnitKey, ORDER_PAGE_SIZE } from "../apps/web/src/app/m/orders-data";
+import { fetchMobileOrders, mobileStatusKey, mobileArrivalDate, mobileUnitKey, ORDER_PAGE_SIZE } from "../apps/web/src/app/m/orders-data";
 import { SHIPMENT_STATUS_ZH } from "../apps/web/src/modules/shipment/shipment-status";
 import { dictionary } from "../apps/web/src/app/m/i18n";
 import { saveCustomerSession } from "../apps/web/src/app/m/customer-session";
@@ -25,7 +25,7 @@ async function main() {
       return Response.json({ code: "OK", data: { total: 66, page, pageSize: 20, supportsFuzzySearch: true,
         items: page === 1 ? [] : [{ id: "one", trackingNo: "DHQAC10005", itemName: "原文สินค้า", packageCount: 2,
           packageUnit: "箱", transportMode: "land", currentStatus: "inVietnam", statusGroup: "transit",
-          updatedAt: "2026-01-01T00:00:00Z", logisticsRecords: [{ changedAt: "2026-01-02T20:00:00Z", remark: "内部备注 MSKU" }],
+          updatedAt: "2026-01-01T00:00:00Z", shipDate: " 2026-01-01 ", logisticsRecords: [{ changedAt: "2026-01-02T20:00:00Z", remark: "内部备注 MSKU" }],
           paymentStatus: "unpaid", receivableAmountCny: 100, remark: "员工备注" }] } });
     };
     const first = await fetchMobileOrders(1, "transit", "  ", new AbortController().signal);
@@ -40,6 +40,12 @@ async function main() {
     assert.equal(requests[1].searchParams.has("trackingNo"), false);
     assert.equal(requests[1].searchParams.has("domesticTrackingNo"), false);
     assert.equal(second.items[0].updatedAt, "2026-01-02T20:00:00Z");
+    assert.equal(second.items[0].shipDate, "2026-01-01", "China-warehouse arrival date is kept (trimmed) for the card");
+    // Sort (2026-12-10): only an explicit "arrival" asks the API for the admin waybill-list order; the default keeps entry order.
+    assert.equal(requests[0].searchParams.has("sort"), false);
+    assert.equal(requests[1].searchParams.has("sort"), false);
+    await fetchMobileOrders(3, "all", "", new AbortController().signal, ORDER_PAGE_SIZE, "", "arrival");
+    assert.equal(requests[2].searchParams.get("sort"), "arrival");
     assert.equal(second.items[0].itemName, "原文สินค้า");
     assert.doesNotMatch(JSON.stringify(second.items), /remark|MSKU|payment|receivable|内部|员工/);
     for (const code of Object.keys(SHIPMENT_STATUS_ZH)) {
@@ -52,7 +58,16 @@ async function main() {
     }
     for (const group of ["pending", "transit", "arrived", "delivered", "closed"] as const)
       assert.equal(mobileStatusKey("futureUnknownCode", group), group);
-    assert.equal(mobileOrderDate("2026-01-01T20:00:00Z", "en"), "02 Jan 2026");
+    // Arrival date is a plain YYYY-MM-DD: no time-zone shift, a non-existent day is shown as typed (never rolled over).
+    assert.equal(mobileArrivalDate("2026-01-01", "en"), "01 Jan 2026");
+    assert.equal(mobileArrivalDate("2026-12-05", "th"), "05 ธ.ค. 2026");
+    assert.equal(mobileArrivalDate("2026-02-31", "en"), "2026-02-31");
+    assert.equal(mobileArrivalDate("0026-08-07", "en"), "0026-08-07");
+    assert.equal(mobileArrivalDate("", "en"), "—");
+    for (const language of ["th", "en"] as const) {
+      assert.ok(dictionary[language].orderArrivedCN);
+      assert.doesNotMatch(dictionary[language].orderArrivedCN, /[\u4e00-\u9fff]/);
+    }
     assert.equal(mobileUnitKey("箱"), "boxes");
     assert.equal(mobileUnitKey("bag"), "orderBags");
     // China warehouse filter (2026-12-01): sent to the API, and any other warehouse's row is dropped too
@@ -76,7 +91,11 @@ async function main() {
     // The list page wires the warehouse into the cache key, the request, the select, the card and every reset.
     const page = readFileSync("apps/web/src/app/m/orders/page.tsx", "utf8");
     assert.match(page, /const key = JSON\.stringify\(\[filter, query\.trim\(\), warehouse\]\);/);
-    assert.match(page, /fetchMobileOrders\(page, filter, query, controller\.signal, ORDER_PAGE_SIZE, warehouse\)/);
+    assert.match(page, /fetchMobileOrders\(page, filter, query, controller\.signal, ORDER_PAGE_SIZE, warehouse, "arrival"\)/);
+    // The card shows the arrival date the list is sorted by, not the last-updated time (2026-12-10).
+    assert.ok(page.includes('{t("orderArrivedCN")} <time dateTime={/^\\d{4}-\\d{2}-\\d{2}/.test(order.shipDate) ? order.shipDate.slice(0, 10) : undefined}>{mobileArrivalDate(order.shipDate, language)}</time>'),
+      "card label, machine-readable date and shown date all come from order.shipDate");
+    assert.doesNotMatch(page, /orderUpdated/);
     assert.match(page, /<select value=\{warehouse\} onChange=\{event => setList\(value => \(\{ \.\.\.value, warehouse: event\.target\.value, scroll: 0 \}\)\)\}><option value="">\{t\("all"\)\}<\/option>\{warehouses\.map\(/);
     assert.match(page, /warehouseKeys\[order\.warehouseId\] \? <> · \{t\(warehouseKeys\[order\.warehouseId\]\)\}<\/> : null/);
     assert.match(page, /\(query\.trim\(\) \|\| filter !== "all" \|\| warehouse\) &&/, "a warehouse-only empty result must offer Clear");
@@ -85,7 +104,7 @@ async function main() {
       assert.ok(resets.length > 0, `${file}: list reset not found`);
       for (const call of resets) assert.match(call, /warehouse: ""/, `${file} resets the list but keeps the warehouse`);
     }
-    console.log(`PASS: page size, sparse-page totals, trimmed exact OR search, deduplication, privacy allowlist, all ${Object.keys(SHIPMENT_STATUS_ZH).length} status spellings, group fallback, Bangkok date, warehouse filter and resets`);
+    console.log(`PASS: page size, sparse-page totals, trimmed exact OR search, deduplication, privacy allowlist, all ${Object.keys(SHIPMENT_STATUS_ZH).length} status spellings, group fallback, arrival date and sort, warehouse filter and resets`);
   } finally { globalThis.window = originalWindow; globalThis.fetch = originalFetch; }
 }
 main().catch((e) => { console.error("Mobile orders checks failed:", e instanceof Error ? e.message : e); process.exitCode = 1; });

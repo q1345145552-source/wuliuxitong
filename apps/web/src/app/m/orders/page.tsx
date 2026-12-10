@@ -4,7 +4,7 @@ import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useDemoState } from "../demo-state";
 import { useLanguage } from "../language-provider";
-import { fetchMobileOrders, mobileOrderDate, mobileStatusKey, mobileUnitKey, ORDER_PAGE_SIZE, type OrderFilter } from "../orders-data";
+import { fetchMobileOrders, mobileArrivalDate, mobileStatusKey, mobileUnitKey, ORDER_PAGE_SIZE, type OrderFilter } from "../orders-data";
 import { emptyOrdersCache, useOrdersState } from "../orders-state";
 import { warehouses, warehouseKeys } from "../prealert-data";
 import s from "../subpages.module.css";
@@ -55,7 +55,8 @@ function Orders() {
         let keepGoing: boolean;
         do {
           const page = current.page + 1;
-          const result = await fetchMobileOrders(page, filter, query, controller.signal, ORDER_PAGE_SIZE, warehouse);
+          // Newest China-warehouse arrival first, same as the admin waybill list (2026-12-10).
+          const result = await fetchMobileOrders(page, filter, query, controller.signal, ORDER_PAGE_SIZE, warehouse, "arrival");
           if (controller.signal.aborted) return;
           const merged = new Map(current.items.map(item => [item.trackingNo, item]));
           result.items.forEach(item => merged.set(item.trackingNo, item));
@@ -101,7 +102,7 @@ function Orders() {
     <div className={s.stack}>{visible.items.map(order => <Link className={s.order} key={order.trackingNo} href={`/m/orders/${encodeURIComponent(order.trackingNo)}`} onClick={() => setList(value => ({ ...value, scroll: window.scrollY }))}>
       <div className={s.row}><strong>{order.trackingNo}</strong><span className={s.pill}>{t(mobileStatusKey(order.currentStatus, order.statusGroup))}</span></div>
       <p>{order.itemName}</p><p>{order.packageCount ?? "—"} {t(mobileUnitKey(order.packageUnit, order.packageCount))} · {t(order.transportMode === "land" ? "road" : "sea")}{warehouseKeys[order.warehouseId] ? <> · {t(warehouseKeys[order.warehouseId])}</> : null}</p>
-      <div className={s.row}><span>{t("orderUpdated")} <time dateTime={order.updatedAt || undefined}>{mobileOrderDate(order.updatedAt, language)}</time></span><span>{t("viewTrack")}</span></div>
+      <div className={s.row}><span>{t("orderArrivedCN")} <time dateTime={/^\d{4}-\d{2}-\d{2}/.test(order.shipDate) ? order.shipDate.slice(0, 10) : undefined}>{mobileArrivalDate(order.shipDate, language)}</time></span><span>{t("viewTrack")}</span></div>
     </Link>)}</div>
     {tooShort ? null : visible.error ? <div className={s.empty} role="alert"><p>{t("ordersFailed")}</p><button onClick={() => loadMore.current?.()}>{t("sessionRetry")}</button></div>
       : loading || visible.page === 0 ? <p className={s.hint} role="status" aria-busy="true">{t("ordersLoading")}</p>

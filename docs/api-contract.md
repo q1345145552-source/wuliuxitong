@@ -1171,3 +1171,11 @@
 - Double H 页面：运单列表搜索框下面加「China warehouse / คลังรับสินค้าในจีน」下拉（All + 四个仓，文字是 App 里原有的），卡片第三行加仓库名（「3 boxes · Sea freight · Guangzhou warehouse」），「没有结果」时只按仓库筛空了也给「Clear filters」、清除会把仓库一起清回 All；运单详情「Shipment information」加一行「China warehouse」（取自详情页本来就查的那条运单列表记录，子单跟父单同一个订单、同一个仓）。首页搜单号、交完预报单、首页「查看全部」、从外面带单号进来，列表条件重置时仓库都回到 All。
 - 旧后台兜底：页面选了仓、后台不认这个参数时，页面自己把别的仓的单挑掉（每行本来就带 `warehouseId`）；Double H 列表本来就会在挑完是空页时接着往下拉，不漏单。所以这里不需要代理那边的 `appliedWarehouseId`。
 - 测试：`test:mobile-orders`（请求带仓库、挑掉别的仓、每行带仓库、页面接线、四处重置）、`test:mobile-tracking`（详情带仓库、页面一行）——Double H 自带的这两个原来没登记，这次登记进 package.json 和 ci.yml 构建组（只引 .ts，不引 react）；Double H 别的 test-mobile-* 照旧没登记。后台按仓筛由 `test:agent-portal-isolation` 连库那项钉着。
+
+## 32. 客户查运单列表按到仓日期排（2026-12-10，老板：「今天有客户反馈查询运单的时间很乱」「把管理员的改动逻辑同步到客户端」）
+
+- `GET /client/orders` 多一个查询参数 `sort`：`sort=arrival` 时按 **到仓日期（`shipDate`）新的在上（没填的排最后）→ 同一天后录入的在上（`createdAt` desc）→ `id` desc** 排，翻页不重不漏；不传或别的值照旧按录入先后（`createdAt` asc、`id` asc）。回包不变（老后台不认这个参数时就是原来的先后，没有害处）。规则跟员工 / 管理员「运单管理」11-23 起那套一样（`apps/web/src/modules/shipment/waybill-sort.ts`），线上 12-10 只读核过 70 个客户 3715 张，数据库排的跟页面比较函数一张不差。
+- 湘泰客户网页「我的运单」不传它：拿全量后在页面上用员工页同一个比较函数（`compareWaybillsByArrival`）排；表格「物流状态」后面加「到仓日期」一列；手机宽度灰字「发货」改叫「到仓」。
+- Double H 运单列表传 `sort=arrival`；卡片上原来的「Last updated / อัปเดตล่าสุด」换成到中国仓的日期（`orderArrivedCN`：「Arrived at China warehouse / วันที่เข้าคลังจีน」，YYYY-MM-DD 不转时区，不存在的日子照原样，空的写「—」）。首页「最近运单」不传（它读录入顺序的最后几张）。
+- 测试：`test:client-waybill-sort`（新，进 CI build 组）、`test:mobile-orders`（改）、`test-list-loading` S7（改成两种先后都要有 id 兜底）。
+

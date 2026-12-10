@@ -1,5 +1,11 @@
 # 项目交接日志
 
+## 2026-12-10 客户查运单列表按到仓日期排（分支 claude/client-waybill-sort，本机提交，没推、没上线）
+- 老板：客户反馈「查询运单的时间很乱」，指的是运单列表页；11-23 那次（66dbb2f「运单管理按到仓日期排」）只改了员工 / 管理员。我先误当成物流轨迹去改了（另一个分支 claude/track-time-order，他定轨迹不用改、别上线，等他定删不删；教训记进全局规矩和记忆）。
+- 他让先写计划书（`.audit/2026-12-10/client-waybill-sort/plan.md`），看完说「可以，去改吧」。改法：客户网页拿全量后用员工页同一个比较函数排、表格加「到仓日期」列、手机宽度「发货」改「到仓」；`/client/orders` 加 `sort=arrival`（只有 Double H 列表传）；Double H 卡片「最近更新」换成到中国仓的日期；首页「最近运单」不动。接口文档第 32 节，细节 `docs/sessions/2026-12-10-client-waybill-sort.md`。
+- 检查：新 `test:client-waybill-sort` 8 项、`test:mobile-orders` 改、`test-list-loading` S7 改；改坏 19 种全红；本机 build 组 106/106、连库组 43/43；本机走查 17 项全过；线上只读：70 个客户 3715 张，数据库排的跟管理员那份规则一张不差。
+- 待老板定：客户网页这一列叫「到仓日期」可能被看成到泰国仓（页面上原来就写「并非泰国到仓日期」），建议改叫「国内到仓日期」或「入库日期」。
+
 ## 2026-12-05（北京 06:03）上线 1aa254f：四端运单导出的创建 / 更新时间写北京时间
 - 老板「北京时间那批也上线吧」。分支 claude/export-beijing-time 原来基于 55ac9f0，rebase 到 GitHub main 7e136ec8（三个提交跟这阵子的改动没有重叠文件，没冲突）；test:shipment-export 12 项、代理运单页真跑 9 项、本机 build 组 93/93；`git fetch` 核 main 还是 7e136ec8 → 快进推 `7e136ec8..1aa254f`。服务器只读看：HEAD 6d9f8df、只有 package-lock 被改和 4 个 .env.bak、没有别的上线在跑；没有迁移。
 - 服务器后台跑 `bash deploy.sh`：DEPLOY_EXIT=0，「部署完成，一切正常」，新版本 1aa254f；日志已删。

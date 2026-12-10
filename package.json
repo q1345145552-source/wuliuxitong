@@ -137,6 +137,7 @@
     "test:mobile-prealert-remark-api": "tsx scripts/test-mobile-prealert-remark-api.ts",
     "test:mobile-prealert-remark-page": "tsx scripts/test-mobile-prealert-remark-page.ts",
     "test:mobile-orders": "tsx scripts/test-mobile-orders.ts",
+    "test:client-waybill-sort": "tsx scripts/test-client-waybill-sort.ts",
     "test:mobile-home-services": "tsx scripts/test-mobile-home-services.ts",
     "test:mobile-notification-unread": "tsx scripts/test-mobile-notification-unread.ts",
     "test:mobile-notifications-page": "tsx scripts/test-mobile-notifications-page.ts",

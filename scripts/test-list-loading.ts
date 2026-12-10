@@ -743,12 +743,12 @@ async function main() {
     assert.ok(!net.pages.has(6) && !net.pages.has(7), "一页失败以后还在领后面的页");
   });
 
-  await check("S7 客户运单接口按建单时间翻页时有 id 兜底（建单时间并列跨页时一张拿两次、一张拿不到，复查 dsh 第 1 轮）", async () => {
+  await check("S7 客户运单接口翻页时有 id 兜底（建单时间并列跨页时一张拿两次、一张拿不到，复查 dsh 第 1 轮）；2026-12-10 加的按到仓日期那种也有", async () => {
     const ORD = read("apps/api/src/modules/orders/routes.ts");
     const at = ORD.indexOf('app.get("/client/orders"');
     assert.ok(at > 0, "找不到 /client/orders");
     const block = ORD.slice(at, ORD.indexOf("app.get(", at + 10) > 0 ? ORD.indexOf("app.get(", at + 10) : at + 6000);
-    assert.match(block, /prisma\.order\.findMany\(\{\s*where,[\s\S]{0,400}?orderBy: \[\{ createdAt: "asc" \}, \{ id: "asc" \}\],\s*skip:/, "客户运单翻页排序没有 id 兜底");
+    assert.match(block, /prisma\.order\.findMany\(\{\s*where,[\s\S]{0,400}?orderBy: sortByArrival\s*\?\s*\[\{ shipDate: \{ sort: "desc", nulls: "last" \} \}, \{ createdAt: "desc" \}, \{ id: "desc" \}\]\s*:\s*\[\{ createdAt: "asc" \}, \{ id: "asc" \}\],\s*skip:/, "客户运单翻页排序没有 id 兜底");
   });
 
   console.log(`\n通过 ${checks - failures} / 失败 ${failures}`);

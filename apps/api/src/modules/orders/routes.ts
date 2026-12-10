@@ -1404,6 +1404,14 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
     }
     // Prisma contains uses LIKE/ILIKE: escape its pattern characters for literal matching.
     const literalSearch = search?.replace(/[\\%_]/g, "\\$&");
+    /* 按到仓日期排（2026-12-10，老板：「今天有客户反馈查询运单的时间很乱」「把管理员的改动逻辑同步到客户端」）：
+       员工 / 管理员「运单管理」11-23 起按到仓日期排（apps/web/src/modules/shipment/waybill-sort.ts，在页面上排）。
+       Double H（/m）运单列表一页一页往下加载，只能在这里排好再给，它传 sort=arrival 打开；
+       不传照旧按录入先后 —— 湘泰客户网页拿全量后在页面上用同一份规则排，手机首页「最近运单」读录入顺序的最后几张，
+       客服卡片 / 按单号查只认一张、不看先后。
+       规则：到仓日期新的在上（库里是 YYYY-MM-DD 字符串，按字符串从大到小就是从新到旧）→ 同一天后录入的在上
+       → 编号兜底（翻页不重不漏）；没填的排最后。 */
+    const sortByArrival = req.query.sort?.trim() === "arrival";
 
 
     const where: Prisma.OrderWhereInput = {
@@ -1442,7 +1450,9 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         where,
         // 加 id 兜底（2026-12-01 复查 dsh 第 1 轮，同 10-08 /staff/shipments 那条）：建单时间不唯一（同一毫秒 / 批量下单），
         // 并列的那几张跨 500 条一页的交界时，两页给的先后可能不一样 —— 一张拿两次、一张一次都没拿到；客户页会去重，漏的那张就看不到了
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        orderBy: sortByArrival
+          ? [{ shipDate: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }]
+          : [{ createdAt: "asc" }, { id: "asc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
         include: {
