@@ -31,6 +31,8 @@ import {
 import { validateProductRows, packageCountForPayload, unnamedFilledRowIssue } from "../../modules/orders/productRowGuard";
 import { optionalIntegerForReceive, optionalNumberForReceive, productDim, validateReceiveDraft } from "../../modules/staff/utils";
 import EmptyStateCard from "../../modules/layout/EmptyStateCard";
+import StaffOrderPrealertDialog from "../../modules/orders/StaffOrderPrealertDialog";
+import { staffOrderBatchFailureReason } from "../../modules/orders/staff-order-prealert-message";
 import DetailModal from "../../modules/layout/DetailModal";
 import MarkPicker from "../../modules/layout/MarkPicker";
 import { activeMarkOptions, bannedChangeHint, bannedClientIds } from "../../modules/shared/client-ban";
@@ -45,6 +47,8 @@ import LastmileAddressPanel from "../../components/lastmile/LastmileAddressPanel
 import {
   receiveStaffPrealert,
   createStaffOrder,
+  StaffOrderPrealertConflict,
+  type StaffOrderPrealertMatch,
   deleteStaffOrderProductImage,
   fetchStaffClients,
   fetchStaffInboundPhotos,
@@ -196,6 +200,8 @@ export default function StaffHomePage() {
      实测缺 16 个，陆运那五步从上线起就一直筛不到。**别再改回写死。** */
   const logisticsStatusOptions = SHIPMENT_STATUS_FILTER_OPTIONS;
   const [loading, setLoading] = useState(false);
+  const createOrderSubmittingRef = useRef(false);
+  const [createPrealertMatches, setCreatePrealertMatches] = useState<StaffOrderPrealertMatch[]>([]);
   const [message, setMessage] = useState("");
   const [toast, setToast] = useState("");
   const [prealertSearch, setPrealertSearch] = useState({
@@ -937,8 +943,8 @@ export default function StaffHomePage() {
     return true;
   };
 
-  const submitOrder = async () => {
-    if (loading) return;
+  const submitOrder = async (acknowledgedPrealertIds?: string[]) => {
+    if (loading || createOrderSubmittingRef.current) return;
     // 填了数据没填品名的行：页面合计算了它、提交却会丢掉它 —— 先拦住（Codex 第三轮 2026-09-30）
     { const unnamed = unnamedFilledRowIssue(staffFormProducts); if (unnamed) { setMessage(unnamed); return; } }
     const hasProducts = staffFormProducts.length > 0 && staffFormProducts.some((p) => p.itemName.trim());
@@ -985,10 +991,13 @@ export default function StaffHomePage() {
       return;
     }
 
+    createOrderSubmittingRef.current = true;
+    setCreatePrealertMatches([]);
     setLoading(true);
     setMessage("");
     try {
       const result = await createStaffOrder({
+        acknowledgedPrealertIds,
         clientId: form.clientId,
         warehouseId: form.warehouseId,
         batchNo,
@@ -1057,9 +1066,14 @@ export default function StaffHomePage() {
       setOrderImagePreviews([]);
       loadPageData().catch(() => {});
     } catch (error) {
+      if (error instanceof StaffOrderPrealertConflict) {
+        setCreatePrealertMatches(error.matches);
+        return;
+      }
       const text = error instanceof Error ? error.message : "创建失败";
       setMessage(`创建失败：${text}`);
     } finally {
+      createOrderSubmittingRef.current = false;
       setLoading(false);
     }
   };
@@ -1185,7 +1199,7 @@ export default function StaffHomePage() {
         setBatchDoneNos(new Set(done));
         setBatchProgress({ current: alreadyDone + i + 1, success, fail: errors.length });
       } catch (err) {
-        const text = err instanceof Error ? err.message : "提交失败";
+        const text = staffOrderBatchFailureReason(err, "提交失败");
         const location = formatStaffBatchErrorLocation(
           `Excel 第${row.sourceRows.join("、")}行`,
           row.trackingNo,
@@ -1536,6 +1550,7 @@ export default function StaffHomePage() {
   // 后端那 37 个 /staff 接口也全是 ["staff","admin"] —— 只有这一页漏了（2026-08-11 修）。
   return (
     <>
+
 
       {/*
         2026-08-07 补回：a661165「运单不再涉及金额」那次清理，把这块「预报单审核」
@@ -2720,6 +2735,11 @@ export default function StaffHomePage() {
             <div style={{ color: "var(--t-strong)", fontSize: 13, marginBottom: 12 }}>
               客户：{approvingPrealert.clientId ?? "-"} · {beijingDate(approvingPrealert.createdAt)}
             </div>
+            {approvingPrealert.remark && (
+              <div data-prealert-remark title={approvingPrealert.remark} style={{ minWidth: 0, maxWidth: "100%", whiteSpace: "pre-wrap", overflowWrap: "anywhere", marginBottom: 12, padding: "10px 12px", border: "1px solid #fde68a", borderRadius: 6, background: "#fefce8", color: "var(--t-strong)", fontSize: 14 }}>
+                <strong>备注：</strong>{approvingPrealert.remark}
+              </div>
+            )}
             {(approvingPrealert.products?.length ?? 0) > 1 && (
               <div style={{ marginBottom: 10, background: "#fefce8", borderRadius: 6, padding: "8px 10px", fontSize: 12 }}>
                 <div style={{ fontWeight: 600, marginBottom: 4, color: "var(--t-strong)" }}>产品列表</div>
@@ -3290,6 +3310,17 @@ export default function StaffHomePage() {
             </div>
           ) : null}
         </section>
+      )}
+      {createPrealertMatches.length > 0 && (
+        <StaffOrderPrealertDialog matches={createPrealertMatches} clientId={form.clientId} busy={loading}
+          onClose={() => setCreatePrealertMatches([])}
+          onReceive={() => {
+            const numbers = createPrealertMatches.map(m => m.trackingNo || m.orderId).join("、");
+            setCreatePrealertMatches([]);
+            setMessage(`本次没有建单，请到「预报单审核」查找预报单号 ${numbers} 并确认收货。已填写的内容已保留。`);
+            setToast(`请到「预报单审核」查找 ${numbers} 确认收货`);
+          }}
+          onCreate={(ids) => void submitOrder(ids)} />
       )}
     </>
   );

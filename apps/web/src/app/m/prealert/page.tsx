@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useDemoState } from "../demo-state";
-import { createPrealertRequestId, cargoTypes, warehouses, warehouseKeys, prealertIssues, type DraftIssue, type ProductDraft } from "../prealert-data";
+import { createPrealertRequestId, limitPrealertRemark, prealertRemarkLimit, cargoTypes, warehouses, warehouseKeys, prealertIssues, type DraftIssue, type ProductDraft } from "../prealert-data";
 import { AddressPicker } from "./address-picker";
 import { useLanguage } from "../language-provider";
 import s from "../subpages.module.css";
@@ -36,6 +36,10 @@ export default function Page() {
       <button type="button" disabled={draft.products.length === 1} onClick={() => setDraft(v => ({ ...v, products: v.products.length > 1 ? v.products.filter(row => row.id !== p.id) : v.products }))}>{t("remove")} {index + 1}</button>
     </div>)}<button className={s.secondary} type="button" onClick={() => setDraft(v => ({ ...v, products: [...v.products, { id: Math.max(...v.products.map(p => p.id), 0) + 1, itemName: "", quantity: "", cargo: "normal", domestic: "" }] }))}>{t("addProduct")}</button></fieldset>
     <fieldset className={s.card}><legend>{t("receiver")}</legend><AddressPicker selected={draft.receiver} onReady={setAddressReady} onSelect={receiver => setDraft(v => ({ ...v, receiver }))} /></fieldset>
+    <label className={s.field}>{t("prealertRemarkLabel")}
+      <textarea name="remark" rows={3} value={draft.remark} placeholder={t("prealertRemarkPlaceholder")} aria-describedby="prealert-remark-count" onChange={e => setDraft(v => ({ ...v, remark: limitPrealertRemark(e.target.value) }))} />
+      <small id="prealert-remark-count">{Array.from(draft.remark).length}/{prealertRemarkLimit}</small>
+    </label>
     {!!errors.length && <div className={s.error} role="alert">{errors.map((error, i) => <p key={i}>{error.row ? `${t("products")} ${error.row}: ` : ""}{t(error.key)}</p>)}</div>}
     <button className={s.primary} type="submit" disabled={!addressReady}>{t("review")}</button>
   </form></main>;

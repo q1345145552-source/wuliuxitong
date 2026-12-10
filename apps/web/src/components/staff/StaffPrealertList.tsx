@@ -158,6 +158,11 @@ export default function StaffPrealertList(props: StaffPrealertListProps) {
                   <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 4, color: "var(--t-strong)" }}>
                     <span style={{ fontFamily: "monospace" }}>{item.orderNo || item.id}</span> · {item.clientId ?? "-"} · {beijingDate(item.createdAt)}
                   </div>
+                  {item.remark && (
+                    <div data-prealert-remark title={item.remark} style={{ minWidth: 0, maxWidth: "100%", whiteSpace: "pre-wrap", overflowWrap: "anywhere", marginBottom: 8, padding: "8px 10px", borderRadius: 6, background: "#fefce8", color: "var(--t-strong)", fontSize: 13 }}>
+                      <strong>备注：</strong>{item.remark}
+                    </div>
+                  )}
                   {(item.products?.length ?? 0) > 1 && (
                     <div style={{ fontSize: 11, color: "var(--t-strong)", marginBottom: 6, background: "#fefce8", borderRadius: 4, padding: "3px 6px" }}>
                       {(item.products ?? []).map((p: any) => `${p.itemName}×${p.packageCount}${item.packageUnit === "bag" ? "袋" : "箱"}`).join(" | ")}

@@ -1,4 +1,4 @@
-import { requestMobileApi } from "./mobile-api";
+import { MobileApiError, requestMobileApi } from "./mobile-api";
 import type { MessageKey } from "./i18n";
 import { classifyStatusGroup, type ClientStatusGroup } from "../../../../../packages/shared-types/shipment-status";
 
@@ -12,22 +12,20 @@ export type MobileOrder = {
   statusGroup: ClientStatusGroup; updatedAt: string; warehouseId: string;
 };
 type ApiOrder = MobileOrder & { logisticsRecords?: { changedAt: string }[] };
-type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number };
+type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number; supportsFuzzySearch?: boolean };
 
 export async function fetchMobileOrders(page: number, filter: OrderFilter, query: string, signal: AbortSignal, pageSize = ORDER_PAGE_SIZE, warehouse = "") {
   const number = query.trim();
-  const fetchPage = (field?: "trackingNo" | "domesticTrackingNo") => {
-    const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-    if (filter !== "all") params.set("statusGroup", filter);
-    if (warehouse) params.set("warehouseId", warehouse);
-    if (number && field) params.set(field, number);
-    return requestMobileApi<OrderPage>(`/client/orders?${params}`, { signal });
-  };
-  // The API combines these fields with AND, so use separate exact searches for OR.
-  // Domestic-number filtering also happens after pagination: scan to its total.
-  const results = await Promise.all(number ? [fetchPage("trackingNo"), fetchPage("domesticTrackingNo")] : [fetchPage()]);
+  if (number && number.length < 4) return { items: [], total: 0 };
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (filter !== "all") params.set("statusGroup", filter);
+  if (warehouse) params.set("warehouseId", warehouse);
+  if (number) params.set("search", number);
+  const result = await requestMobileApi<OrderPage>(`/client/orders?${params}`, { signal });
+  // During staggered rollout an old API must not show an unfiltered list as search results.
+  if (number && result.supportsFuzzySearch !== true) throw new MobileApiError("response");
   const items = new Map<string, MobileOrder>();
-  for (const result of results) for (const row of result.items) {
+  for (const row of result.items) {
     if (!row.trackingNo) continue;
     // The API filters by warehouse; drop any other warehouse's row too, so an older API that ignores the
     // parameter can never show another warehouse's cargo under this filter. Empty pages keep loading (see the list page).
@@ -43,7 +41,7 @@ export async function fetchMobileOrders(page: number, filter: OrderFilter, query
       warehouseId: row.warehouseId ?? "",
     });
   }
-  return { items: [...items.values()], total: Math.max(...results.map(result => result.total)) };
+  return { items: [...items.values()], total: result.total };
 }
 
 // Every Chinese status-table key, including historical container spellings, has a message.

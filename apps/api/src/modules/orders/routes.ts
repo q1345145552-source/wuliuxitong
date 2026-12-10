@@ -9,6 +9,7 @@ import { prisma } from "../../db/prisma";
 import { EXCLUDE_FCL_ORDER, FCL_EDIT_ELSEWHERE_MESSAGE } from "../core/fcl-scope";
 import { PENDING_INBOUND, PENDING_INBOUND_EDIT_ELSEWHERE_MESSAGE } from "../arrival-notices/rules";
 import { arrivalNoticeHoldingMessage, followShipmentTrackingNos, followStaleArrivalNoticeHolding, lockTrackingNoForArrivalNotice } from "../arrival-notices/follow-tracking-no";
+import { assertStaffOrderPrealerts, StaffOrderPrealertConflict } from "./staff-order-prealerts";
 import { PHOTO_MIME_ALLOWED, syncConvertedNoticesFromShipments } from "../arrival-notices/routes";
 
 /** 是不是真实存在的「年-月-日」（2026-02-31 这种不算；不靠 new Date 顺延） */
@@ -340,6 +341,18 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       requestId?: string;
     };
 
+    // 备注只在首次建单时写入运单，不放进轨迹；空白等同未填写。
+    if (body.remark != null && typeof body.remark !== "string") {
+      fail(res, 400, "VALIDATION_ERROR", "备注必须是文字");
+      return;
+    }
+    const customerRemark = body.remark?.trim() || "";
+    // 按 Unicode 码点计数，表情与页面保持同一口径。
+    if (Array.from(customerRemark).length > 200) {
+      fail(res, 400, "VALIDATION_ERROR", "备注最多200个字");
+      return;
+    }
+
     // 国内快递单号写成数字、或者不是文字（dsh 复核 2026-09-29）：原来 .trim() 当场抛错成 500。数字转成文字收下，别的给中文提示
     {
       const dnIssue = normalizeDomesticTrackingNos(body);
@@ -588,6 +601,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
           companyId: auth.companyId,
           orderId,
           trackingNo: newOrderNo,
+          remark: customerRemark ? `客户备注：${customerRemark}` : null,
           batchNo: null,
           currentStatus: "created",
           weightKg: totalWeight > 0 ? (totalWeight as unknown as Prisma.Decimal) : (manualWeightKg as unknown as Prisma.Decimal | null),
@@ -1007,6 +1021,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
     if (!auth) return;
 
     const body = (req.body ?? {}) as {
+      acknowledgedPrealertIds?: string[];
       clientId?: string;
       batchNo?: string;
       trackingNo?: string;
@@ -1159,6 +1174,16 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       fail(res, 400, "BAD_REQUEST", "唛头不存在或不属于当前公司，请核对客户唛头");
       return;
     }
+    // 所有调用方（包括旧页面）都先比对；未确认时不进入任何写操作。
+    const checkPrealerts = (db: Parameters<typeof assertStaffOrderPrealerts>[0]) =>
+      assertStaffOrderPrealerts(db, auth.companyId, [body.domesticTrackingNo ?? null, ...staffProducts.map(p => p.domesticTrackingNo)], body.acknowledgedPrealertIds);
+    try {
+      await checkPrealerts(prisma);
+    } catch (e) {
+      if (!(e instanceof StaffOrderPrealertConflict)) throw e;
+      fail(res, 409, "VALIDATION_ERROR", e.message, { prealertMatches: e.matches });
+      return;
+    }
     // 封禁的唛头不许再建单：在下面建单的事务里查（2026-10-17，core/client-ban.ts）
 
     /**
@@ -1292,6 +1317,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
     await followStaleArrivalNoticeHolding(auth.companyId, generatedTrackingNo);
     try {
       await prisma.$transaction(async (tx) => {
+        await checkPrealerts(tx);
         await lockTrackingNoForArrivalNotice(tx, generatedTrackingNo);
         const taken = await tx.shipment.findFirst({ where: { trackingNo: generatedTrackingNo }, select: { companyId: true } });
         if (taken) {
@@ -1314,6 +1340,10 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         }
       });
     } catch (e) {
+      if (e instanceof StaffOrderPrealertConflict) {
+        fail(res, 409, "VALIDATION_ERROR", e.message, { prealertMatches: e.matches });
+        return;
+      }
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
         fail(res, 409, "VALIDATION_ERROR", `运单号 ${generatedTrackingNo} 已存在（刚刚被别人用掉了，或者重复提交了）；本次没有建单`);
         return;
@@ -1366,6 +1396,15 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
        认不出的值 = 查不到，不报错。跟上面状态 / 品名那几个「拉一页再筛」不一样，这个直接下推到数据库。
        湘泰客户端自己在页面上筛、不传这个参数，不受影响；Double H（/m）运单列表传它。 */
     const warehouseIdQuery = req.query.warehouseId?.trim().slice(0, 40);
+    // Opt-in substring search for /m. Keep the two legacy exact filters unchanged.
+    const search = req.query.search?.trim();
+    if (search && search.length < 4) {
+      fail(res, 400, "VALIDATION_ERROR", "Enter at least 4 characters");
+      return;
+    }
+    // Prisma contains uses LIKE/ILIKE: escape its pattern characters for literal matching.
+    const literalSearch = search?.replace(/[\\%_]/g, "\\$&");
+
 
     const where: Prisma.OrderWhereInput = {
       companyId: auth.companyId,
@@ -1387,6 +1426,16 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
     };
     // 按运单 id 找（见上面 shipmentIdQuery）：跟上面那行运单号搜索同用 shipments 这个键，只能另放一条进 AND
     if (shipmentIdQuery) (where.AND as Prisma.OrderWhereInput[]).push({ shipments: { some: { id: shipmentIdQuery } } });
+    if (literalSearch) (where.AND as Prisma.OrderWhereInput[]).push({
+      OR: [
+        { domesticTrackingNo: { contains: literalSearch, mode: "insensitive" } },
+        { shipments: { some: { companyId: auth.companyId, OR: [
+          { trackingNo: { contains: literalSearch, mode: "insensitive" } },
+          { domesticTrackingNo: { contains: literalSearch, mode: "insensitive" } },
+        ] } } },
+        { products: { some: { companyId: auth.companyId, domesticTrackingNo: { contains: literalSearch, mode: "insensitive" } } } },
+      ],
+    });
     const [total, orders] = await Promise.all([
       prisma.order.count({ where }),
       prisma.order.findMany({
@@ -1543,6 +1592,11 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
     }));
 
     // supportsShipmentIdQuery：告诉页面「我认按运单 id 找」（2026-10-14 dsh 第 10 轮）——客服卡片靠它分清老后端，比看条目里有没有某个字段稳
+    // A new page talking to an old API must detect unsupported fuzzy search.
+    if (search) {
+      ok(res, { items: itemsWithImages, page, pageSize, total, supportsShipmentIdQuery: true, supportsFuzzySearch: true });
+      return;
+    }
     ok(res, { items: itemsWithImages, page, pageSize, total, supportsShipmentIdQuery: true });
   });
 
@@ -1648,6 +1702,8 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       orderBy: { createdAt: "desc" },
       include: {
         client: { select: { name: true } },
+        // 审核时展示对应父运单的备注；只取备注，不把子运单或其他运单字段混进来。
+        shipments: { where: { companyId: auth.companyId, parentTrackingNo: null }, take: 1, select: { remark: true } },
       },
     });
 
@@ -1659,6 +1715,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         warehouseId: o.warehouseId,
         orderNo: o.orderNo,
         itemName: o.itemName,
+        remark: o.shipments[0]?.remark ?? null,
         transportMode: o.transportMode,
         domesticTrackingNo: o.domesticTrackingNo,
         batchNo: o.batchNo,

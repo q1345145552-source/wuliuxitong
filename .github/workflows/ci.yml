@@ -52,6 +52,9 @@ jobs:
       - name: TypeScript check (test scripts)
         run: npx -p typescript tsc --noEmit --project tsconfig.scripts.json
 
+      - name: Test staff order prealert warning
+        run: npm run test:staff-order-prealerts
+
       # 登录限流（2026-08-29 加，老板拍板 30 分钟 20 次）。
       # 登录本来就有限流，但按 IP 算 —— 换个 IP 计数就从 0 开始，
       # 100 台机器猜同一个账号一天能试 144 万次。加这道按账号算的之后封顶 960 次。
@@ -416,10 +419,21 @@ jobs:
         run: npm run test:agent-shipments-page-behavior
       # Double H 客户界面（/m）运单列表和详情（2026-12-01 加仓库时登记进来；Double H 别的 test-mobile-* 原来就没登记，没动）：
       # 请求带仓库、页面自己挑掉别的仓的单（旧后台兜底）、缓存 key 和四处重置带仓库、详情一行仓库；不连库、只引 .ts（CLAUDE.md #46）
+      - name: Test mobile fuzzy order search API
+        run: npm run test:mobile-order-search-api
+
+      - name: Test mobile fuzzy order search pages
+        run: npm run test:mobile-order-search-page
+
       - name: Test Double H orders list
         run: npm run test:mobile-orders
       - name: Test Double H tracking detail
         run: npm run test:mobile-tracking
+
+      - name: Test mobile address edit API
+        run: npm run test:mobile-address-edit-api
+      - name: Test mobile address edit page
+        run: npm run test:mobile-address-edit-page
 
       - name: Test mobile notifications API
         run: npm run test:mobile-notifications
@@ -460,6 +474,15 @@ jobs:
       # 已发运的柜谁都不能删，输管理员密码也不行（2026-09-16 加，B1，确认单 4.15）。仓库版 + 普通版，含锁里重判。
       - name: Test delete after shipped
         run: npm run test:delete-after-shipped
+
+      - name: Test staff prealert remark display
+        run: npm run test:staff-prealert-remark
+
+      - name: Test mobile prealert remark API
+        run: npm run test:mobile-prealert-remark-api
+
+      - name: Test mobile prealert remark form and review
+        run: npm run test:mobile-prealert-remark-page
 
       - name: Test mobile privacy
         run: npm run test:mobile-privacy
