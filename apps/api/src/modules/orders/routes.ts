@@ -12,8 +12,8 @@ import { arrivalNoticeHoldingMessage, followShipmentTrackingNos, followStaleArri
 import { assertStaffOrderPrealerts, StaffOrderPrealertConflict } from "./staff-order-prealerts";
 import { PHOTO_MIME_ALLOWED, syncConvertedNoticesFromShipments } from "../arrival-notices/routes";
 
-/** 是不是真实存在的「年-月-日」（2026-02-31 这种不算；不靠 new Date 顺延） */
-function isRealYmd(text: string): boolean {
+/** 是不是真实存在的「年-月-日」（2026-02-31 这种不算；不靠 new Date 顺延）。管理员改单（admin/routes.ts）也用它 */
+export function isRealYmd(text: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (!m) return false;
   const d = new Date(`${text}T00:00:00.000Z`);

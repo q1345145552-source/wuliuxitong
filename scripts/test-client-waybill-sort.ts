@@ -48,7 +48,8 @@ add("GZ8027700", "2026-11-20", "2026-11-20T05:00:00Z");
 add("GZ8027701", "2026-11-20", "2026-11-21T05:00:00Z");
 add("OTHER1", "2026-12-31", "2026-12-10T01:00:00Z", { clientId: "two" }); // 别家客户的，不许出现
 // 另一位客户：到仓日期写得不规范。线上 12-10 没有 2 月 31 日、99-99、前后空格、带时间、空串、短写法这几种；
-// 有年份手误（0226-06-14、0026-08-07，两边排法一样）。管理员改单那一格原来就收得进「2 月 31 日」，见 A5
+// 有年份手误（0226-06-14、0026-08-07，两边排法一样）。管理员改单那一格原来收得进「2 月 31 日」，12-11 起拦住了
+// （test-audit-0927-fixes-db.ts #13）；万一老数据里有，两边排法见 A5
 add("DIRTY1", "2026-12-06", "2026-12-01T01:00:00Z", { clientId: "dirty" });
 add("DIRTY2", "2026-02-31", "2026-12-02T01:00:00Z", { clientId: "dirty" });
 add("DIRTY3", "2026-99-99", "2026-12-03T01:00:00Z", { clientId: "dirty" });
@@ -188,7 +189,7 @@ check("A4 sort=arrival 跟按单号模糊搜（手机端搜索框）一起用：
   assert.deepEqual(d.items.map((r: Row) => r.trackingNo), ["GZ8027774", "GZ8027701", "GZ8027700"]);
 });
 
-check("A5 已知差别（等老板定要不要在改单时拦住不存在的日子）：网页去空格、只看开头 10 位，不存在的日子 / 短写法 / 空串 / null 当没填排最后；数据库按整串排 —— 这几种写法两边先后不一样，规范的一样", async () => {
+check("A5 已知差别（老数据才会有：12-11 起管理员改单也拦住不存在的日子，各条写入的路都拦了）：网页去空格、只看开头 10 位，不存在的日子 / 短写法 / 空串 / null 当没填排最后；数据库按整串排 —— 这几种写法两边先后不一样，规范的一样", async () => {
   const d = await call({ sort: "arrival", pageSize: "50" }, "dirty");
   const db = d.items.map((r: Row) => r.trackingNo);
   assert.deepEqual(db, ["DIRTY3", "DIRTY8", "DIRTY1", "DIRTY5", "DIRTY2", "DIRTY9", "DIRTY4", "DIRTY6", "DIRTY7"], "数据库：按整串从大到小（这里按字符码比），空串在 null 前");
@@ -236,6 +237,27 @@ check("B2 表格加「到仓日期」一列：表头、每行格子、列宽三�
 check("B3 手机宽度下灰字：「发货」改叫「到仓」，跟员工 / 管理员手机列表同一个说法", () => {
   assert.match(client, /meta: item\.shipDate \? `\$\{warehouseLabel\(item\.warehouseId\)\} · 到仓 \$\{item\.shipDate\}` : warehouseLabel\(item\.warehouseId\),/);
   assert.doesNotMatch(client, /· 发货 \$\{/);
+});
+
+check("B4 导出 Excel 跟页面同一个先后（2026-12-11 老板「改到仓日期」）：重新拉回来的是录入先后，筛完用同一份比较函数排，再一行行写进表", () => {
+  const start = client.indexOf("const exportMyOrders = async () => {");
+  assert.ok(start > 0, "找不到 exportMyOrders");
+  const body = client.slice(start, client.indexOf("const handleExport = async () => {", start));
+  assert.match(body, /const matched = all\s*\.filter\(\(item\) => matchesShipmentFilter\(clientOrderFilterRow\(item as any, CLIENT_STATUS_ZH_OVERRIDES\), exportFilter\)\)\s*\.sort\(compareWaybillsByArrival\);/);
+  // 写表用的就是排好的 matched，中间没有别的地方再按别的先后重排（Codex 12-11 建议：连写表那一句一起钉住、不许倒过来）
+  assert.match(body, /const rows = matched\.map\(\(o: any\) => \(\{/);
+  assert.match(body, /const ws = XLSX\.utils\.json_to_sheet\(rows\);/);
+  assert.equal((body.match(/\.sort\(/g) ?? []).length, 1, "导出里只排这一次");
+  assert.doesNotMatch(body, /\.reverse\(|\.toReversed\(|\.toSorted\(/, "排好以后不许再倒过来或另排");
+  // 跟页面那份是同一个比较函数：用它排一份乱序的单，跟页面显示的一样
+  const shuffled = [
+    { trackingNo: "A1", shipDate: "2026-07-01", createdAt: "2026-12-08T01:00:00Z" },
+    { trackingNo: "A2", shipDate: null, createdAt: "2026-12-09T01:00:00Z" },
+    { trackingNo: "A3", shipDate: "2026-12-05", createdAt: "2026-12-07T02:53:00Z" },
+    { trackingNo: "A4", shipDate: "2026-12-05", createdAt: "2026-12-07T09:00:00Z" },
+    { trackingNo: "A5", shipDate: "2026-12-10", createdAt: "2026-12-10T03:00:00Z" },
+  ];
+  assert.deepEqual([...shuffled].sort(compareWaybillsByArrival as any).map((r) => r.trackingNo), ["A5", "A4", "A3", "A1", "A2"]);
 });
 
 /* ─────────── 三、Double H 手机端 ─────────── */

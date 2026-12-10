@@ -7,6 +7,8 @@
  *   #3  派送单挂在子单上：父单轨迹接口 children[].lastmile 带出来
  *   #4  订单 received 后客户运单列表还看得到
  *   #12 预报单收货确认：仓库、发货日期真的存进订单和运单；仓库不合法 / 日期不存在 → 400
+ *   #13 管理员改单（/admin/orders/update）的到仓日期只收真实存在的日子（2026-12-11）：2 月 31 日、平年 2 月 29 日、短写法 → 400 不写；
+ *       真实日子、闰年 2 月 29 日存得上；带时间的照旧取前 10 位；不传不动；传空 / null 清空；库里已有不存在日子的老单只改备注照样存得上
  *
  * 只连测试库：DATABASE_URL 不带 neon.tech 的不跑（一次性 docker 库设 AGENT_PORTAL_TEST_ALLOW_DB=1）；
  * 没有 DATABASE_URL 打印「跳过」。测试数据全在假公司 zz_a0927_co 下，开跑前、跑完后都清干净。
@@ -271,6 +273,58 @@ async function main(): Promise<void> {
       assert.equal(r.status, 200, r.message);
       const o = await pm.order.findUnique({ where: { id: O3.id } });
       assert.equal(o.warehouseId, "wh_yiwu_01"); assert.equal(o.shipDate, "2026-09-01"); assert.equal(o.approvalStatus, "received");
+    });
+
+    // ---------- #13 管理员改单的到仓日期只收真实存在的日子（2026-12-11 老板「顺手改一下」；原来 new Date 核，2 月 31 日会被收进去）----------
+    const shipDateOf = async () => (await pm.order.findUnique({ where: { id: O3.id } })).shipDate;
+    // 旧代码真会收进去的是前四个（月份对、日子超出当月，new Date 顺延成下个月）；13 月、短写法、斜杠、乱写旧代码也拒，这里一起钉住
+    for (const bad of ["2026-02-31", "2026-02-30", "2026-04-31", "2026-02-29", "2026-02-31T00:00:00", "2026-13-01", "2026-9-1", "2026/09/01", "abc"]) {
+      await check(`#13a 管理员改单：到仓日期「${bad}」不是真实存在的日子 → 400、提示是中文、到仓日期和一起发的备注都没存`, async () => {
+        // 每条先把库里放回原样：上一条万一被收进去，不连累这一条（Codex 12-11 建议）
+        await pm.order.update({ where: { id: O3.id }, data: { shipDate: "2026-09-01" } });
+        await pm.shipment.update({ where: { id: "zz_a0927_s3" }, data: { remark: "原来的备注" } });
+        // 一起发一个备注（备注存在运单上）：被拦的这一次什么都不能写进去（dsh 12-11 建议）
+        const r = await call("POST /admin/orders/update", ADMIN, { orderId: O3.id, shipDate: bad, remark: "不该存上的备注" });
+        assert.equal(r.status, 400, `应 400，实际 ${r.status} ${r.message}`);
+        assert.match(r.message, /到仓日期要写成 2026-12-05 这种格式，而且得是真实存在的日子/);
+        assert.equal(await shipDateOf(), "2026-09-01");
+        assert.equal((await pm.shipment.findUnique({ where: { id: "zz_a0927_s3" } })).remark, "原来的备注");
+      });
+    }
+    await check("#13b 真实日子 2026-02-28 → 存上；闰年 2028-02-29 也收", async () => {
+      let r = await call("POST /admin/orders/update", ADMIN, { orderId: O3.id, shipDate: "2026-02-28" });
+      assert.equal(r.status, 200, r.message);
+      assert.equal(await shipDateOf(), "2026-02-28");
+      r = await call("POST /admin/orders/update", ADMIN, { orderId: O3.id, shipDate: "2028-02-29" });
+      assert.equal(r.status, 200, r.message);
+      assert.equal(await shipDateOf(), "2028-02-29");
+    });
+    await check("#13c 两头有空格、后面带时间：照旧去空格、取前 10 位存（2026-03-01）", async () => {
+      const r = await call("POST /admin/orders/update", ADMIN, { orderId: O3.id, shipDate: " 2026-03-01T10:00:00 " });
+      assert.equal(r.status, 200, r.message);
+      assert.equal(await shipDateOf(), "2026-03-01");
+    });
+    await check("#13d 不传到仓日期、只改别的：到仓日期不动", async () => {
+      const r = await call("POST /admin/orders/update", ADMIN, { orderId: O3.id, remark: "只改备注" });
+      assert.equal(r.status, 200, r.message);
+      assert.equal(await shipDateOf(), "2026-03-01");
+    });
+    await check("#13e 传空：清空（跟原来一样）", async () => {
+      const r = await call("POST /admin/orders/update", ADMIN, { orderId: O3.id, shipDate: "" });
+      assert.equal(r.status, 200, r.message);
+      assert.equal(await shipDateOf(), null);
+    });
+    await check("#13f 传 null：也清空（跟原来一样）", async () => {
+      await pm.order.update({ where: { id: O3.id }, data: { shipDate: "2026-03-01" } });
+      const r = await call("POST /admin/orders/update", ADMIN, { orderId: O3.id, shipDate: null });
+      assert.equal(r.status, 200, r.message);
+      assert.equal(await shipDateOf(), null);
+    });
+    await check("#13g 库里已经躺着不存在的日子（老数据 / 手工改库）：只改备注照样存得上，那个日子原样不动（编辑框只发改过的项）", async () => {
+      await pm.order.update({ where: { id: O3.id }, data: { shipDate: "2026-02-31" } });
+      const r = await call("POST /admin/orders/update", ADMIN, { orderId: O3.id, remark: "老数据只改备注" });
+      assert.equal(r.status, 200, r.message);
+      assert.equal(await shipDateOf(), "2026-02-31");
     });
   } finally {
     await cleanup();

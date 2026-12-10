@@ -15,7 +15,7 @@ import { CONSOLIDATION_CURRENCY, recordRechargeCredit } from "../wallet/consolid
 import { sortByBalanceForList } from "../wallet/balance-order";
 import { loadProductImagesForOrders } from "../orders/product-images";
 import { deleteImageFile } from "../orders/image-storage";
-import { loadOrderProducts, readCargoTypes } from "../orders/routes";
+import { isRealYmd, loadOrderProducts, readCargoTypes } from "../orders/routes";
 import { hashPassword } from "../auth/crypto-utils";
 import { countShipmentOverview } from "../shipments/overview-counts";
 import { loadPartialAhead } from "../shipments/partial-status";
@@ -901,9 +901,10 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
         shipDate = null; // 传了空 = 主动清空
       } else {
         const raw = rawInput.slice(0, 10);
-        const parsed = new Date(`${raw}T00:00:00`);
-        if (Number.isNaN(parsed.getTime())) {
-          fail(res, 400, "BAD_REQUEST", "invalid shipDate");
+        // 只认真实存在的「年-月-日」（2026-12-11 老板「顺手改一下」）：原来用 new Date 核，「2026-02-31」不报错、
+        // 会被顺延放过去、原样存进库。建单、收货、到货通知、员工页旧编辑那几条路早就这么核了，就这里漏了
+        if (!isRealYmd(raw)) {
+          fail(res, 400, "BAD_REQUEST", `到仓日期要写成 2026-12-05 这种格式，而且得是真实存在的日子（收到「${raw}」）`);
           return;
         }
         shipDate = raw;

@@ -273,7 +273,11 @@ export default function ClientHomePage() {
   const exportMyOrders = async () => {
     // 分组跟上面那排页签是同一套：选了哪个分组就按哪个分组拉（跟列表一个口径，2026-09-23 复核补）
     const all = await fetchClientOrders(exportGroup === "all" ? undefined : { statusGroup: exportGroup });
-    const matched = all.filter((item) => matchesShipmentFilter(clientOrderFilterRow(item as any, CLIENT_STATUS_ZH_OVERRIDES), exportFilter));
+    // 跟页面上的运单列表同一个先后（2026-12-11 老板「改到仓日期」）：到仓日期新的在上 → 同一天后录入的在上 → 运单号兜底，没填的在最后。
+    // 接口给的是录入先后（最早的在前）；员工 / 管理员的导出本来就跟着各自排好的列表走
+    const matched = all
+      .filter((item) => matchesShipmentFilter(clientOrderFilterRow(item as any, CLIENT_STATUS_ZH_OVERRIDES), exportFilter))
+      .sort(compareWaybillsByArrival);
     if (matched.length === 0) { setExportFeedback("没有符合这些条件的运单。"); return; }
     const XLSX = await import("xlsx");
     const rows = matched.map((o: any) => ({
