@@ -83,3 +83,10 @@
 ## 状态
 - **12-11 北京 02:11 已上线 19ca8c0**（分支 `claude/client-waybill-sort` 4 个提交，快进进 main）。没有迁移、没动数据。
 - **上线（12-11 北京 03:07，老板「上线吧」）**：快进推 `2d75eddb..18f5c5ec`，服务器 `bash deploy.sh` 退出 0（没迁移）。核对：HEAD = GitHub = 18f5c5e；容器 UTC 19:06 新建 healthy、重启 0；后台改单是新判法（新提示语 1、`isRealYmd(raw)` 1、旧 `invalid shipDate` 0）；前台客户页包里导出先筛再按 `compareWaybillsByArrival` 排；上一次的改动都在；后台前台 0 报错；外网 200、不登录改单 401；正式站几个入口控制台 0 报错。日志 `.audit/2026-12-10/client-waybill-sort/deploy/deploy-server-2.log`。没验：登录后真导一份，请老板或客户导一份看先后。
+
+## 12-11 客户导出「建单日期」按北京时间算（分支 `claude/client-export-beijing-date`，基于线上 18f5c5e + 上线记录 f6d9d23b）
+- 来由：上一批 dsh 审查顺带看到（原来就有的）—— 客户导出弹窗「更多条件」里的建单日期，`clientOrderFilterRow` 取 `createdAt`（`/client/orders` 给的是 `toISOString()` 带 Z 的 UTC 时刻）前 10 位；页面查询区那组建单日期用 `beijingDate(item.createdAt)`。北京时间 08:00 前建的单导出时算成前一天。老板问「差一天？」，我举例解释（北京 12-11 早上 6 点建的单，页面查 11 号查得到，导出选 11 号导不出、选 10 号才有）→「改吧」。
+- 改：`arrivedAt: beijingDate(item.createdAt)`（`beijingDate`：纯日期原样、空给空、认不出的取前 10 位，跟原来兜底一样）。查过另外两端：员工端 `staffShipmentFilterRow.arrivedAt` 是 `/staff/shipments` 给的到仓日期（纯日期）；管理员端 `adminArrivedDate` 没填到仓日期时退到 `beijingDate(createdAt)` —— 都已经按北京时间，不用动。
+- 检查：`test:shipment-export` 加 5b、计数改成现数（13/13）；故意改回旧写法 5b 红；build 组 106/106（只改了网页，连库组不受影响没重跑）；本机走查 `walk/walk-export-date.mjs`：种子加 ZZSORT07（北京 12-11 06:30，UTC 还是 12-10）、ZZSORT08（北京 12-11 09:00）、ZZSORT09（北京 12-12 01:00，UTC 还是 12-11），「运单查询」按建单日期 12-11 查出 7 张（含 07、08，不含 09；种子里的 THCN 单是北京凌晨 3 点建的，也在），导出弹窗自动带上 12-11，导出的正好是这 7 张、先后一样，6 项全过；`walk-export.mjs` 9 项、`walk.mjs` 18 项照旧全过。
+- Codex 审（`.audit/2026-12-10/client-waybill-sort/codex-r4.md`，提示词 `review-prompt-r5.md`）：**没有必须改的**（唯一调用方是客户导出；员工 / 管理员端本来按北京时间；页面和导出同一口径、闭区间、23:59 / 次日 0 点都对）。采纳：5b 补北京 07:59:59、08:00 整、空串、没带字段、认不出的值；说法写准成「北京时间 08:00 前」「接口给的都是 toISOString() 带 Z 的」；去掉文档末尾多的空行。
+- dsh 审（`dsh-r5.md`）：**没有必须改的**（按 7 分钟步长扫了 4 天，差别全是北京 0–8 点 +1 天、没有反向的）。采纳：5b 钉住页面查询区那两句比较和弹窗带日期那两句（不只看有没有 beijingDate 那一行）、补「没有建单时间：只填起始 → 排除、只填截止 → 放行」、认不出的值换成长于 10 位的串；故意改坏 3 种（导出改回 UTC、页面改回 UTC、弹窗带到到仓日期上）全红，13/13。没动：管理员端 `adminArrivedDate` 对带时间的老到仓日期不截断（原来就有的；线上 3734 张到仓日期全是正好 10 位，碰不到）。

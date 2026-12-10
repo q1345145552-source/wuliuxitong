@@ -275,7 +275,9 @@ export function clientOrderFilterRow(
     productQuantity: item.productQuantity == null ? "" : String(item.productQuantity),
     weightKg: item.weightKg == null ? "" : String(item.weightKg),
     volumeM3: item.volumeM3 == null ? "" : String(item.volumeM3),
-    arrivedAt: (item.createdAt ?? "").slice(0, 10),
+    // 建单日期按北京时间那一天（2026-12-11 老板「改吧」）：原来取 createdAt（接口给的是 toISOString() 带 Z 的 UTC 时刻）的前 10 位，北京时间 08:00 前建的单
+    // 算成前一天，跟页面查询区（client/page.tsx 用 beijingDate）对不上 —— 先按建单日期查、再点导出，表里会多几张或少几张
+    arrivedAt: beijingDate(item.createdAt),
     logisticsStatus: shipmentStatusZh(item.currentStatus ?? undefined, statusOverrides),
     containerNo: "",
     transportMode: text(item.transportMode),

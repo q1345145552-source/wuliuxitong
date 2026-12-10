@@ -60,7 +60,9 @@ const {
 } = filter;
 
 let failures = 0;
+let total = 0; // 共几项现数（原来写死「12 项」，加一项就对不上 —— 2026-12-11）
 function check(name: string, run: () => void): void {
+  total++;
   try {
     run();
     console.log(`  ✅ ${name}`);
@@ -156,6 +158,35 @@ check("5) 客户端：状态用客户那套说法；建单日期和到仓日期�
   assert.equal(matchesShipmentFilter(row, cond({ arrivedAtFrom: "2026-09-13" })), false);
   assert.equal(row.containerNo, "", "客户看不到柜号，这一项恒为空");
   assert.equal(row.batchNo, "", "批次号同上");
+});
+
+check("5b) 客户端建单日期按北京时间那一天算，跟页面查询区一样（2026-12-11：原来取 UTC 前 10 位，北京时间 08:00 前建的单算成前一天）", () => {
+  const rowAt = (createdAt: string | null) => clientOrderFilterRow({ ...adminOrder, createdAt, shipDate: "2026-12-05" }, {});
+  // 北京 12-11 的 0 点整、6 点半（UTC 还是 12-10）、23:59 → 都算 11 号；北京 12-12 0 点 → 12 号
+  assert.equal(rowAt("2026-12-10T22:30:00.000Z").arrivedAt, "2026-12-11", "北京早上 6 点半建的单算 11 号");
+  assert.equal(rowAt("2026-12-10T16:00:00.000Z").arrivedAt, "2026-12-11", "北京 0 点整算当天");
+  assert.equal(rowAt("2026-12-11T15:59:59.999Z").arrivedAt, "2026-12-11", "北京 23:59 还是当天");
+  assert.equal(rowAt("2026-12-11T16:00:00.000Z").arrivedAt, "2026-12-12", "北京第二天 0 点算第二天");
+  assert.equal(rowAt("2026-12-10T23:59:59.000Z").arrivedAt, "2026-12-11", "北京 07:59:59 还算当天（UTC 是前一天）");
+  assert.equal(rowAt("2026-12-11T00:00:00.000Z").arrivedAt, "2026-12-11", "北京 08:00 整（UTC 当天 0 点）");
+  assert.equal(rowAt("2026-12-11").arrivedAt, "2026-12-11", "本来就是纯日期的原样");
+  assert.equal(rowAt(null).arrivedAt, "", "没有建单时间就是空");
+  assert.equal(rowAt("").arrivedAt, "", "空串也是空");
+  assert.equal(clientOrderFilterRow({ ...adminOrder, createdAt: undefined, shipDate: "2026-12-05" }, {}).arrivedAt, "", "没带这个字段也是空");
+  assert.equal(rowAt("not-a-date-at-all").arrivedAt, "not-a-date", "认不出的跟原来一样取前 10 位（接口给的都是 toISOString() 带 Z 的，碰不到；dsh 12-11：用长于 10 位的串才钉得住）");
+  // 导出弹窗按建单日期筛：选 11 号要导得出北京 11 号早上建的单，选 10 号导不出
+  const night = rowAt("2026-12-10T22:30:00.000Z");
+  assert.equal(matchesShipmentFilter(night, cond({ arrivedAtFrom: "2026-12-11", arrivedAtTo: "2026-12-11" })), true);
+  assert.equal(matchesShipmentFilter(night, cond({ arrivedAtFrom: "2026-12-10", arrivedAtTo: "2026-12-10" })), false);
+  // 没有建单时间的单：只填起始日期 → 排除；只填截止日期 → 放行（页面查询区那两句 "" < from / "" > to 也是这样）
+  const noTime = clientOrderFilterRow({ ...adminOrder, createdAt: null, shipDate: "2026-12-05" }, {});
+  assert.equal(matchesShipmentFilter(noTime, cond({ arrivedAtFrom: "2026-12-11" })), false);
+  assert.equal(matchesShipmentFilter(noTime, cond({ arrivedAtTo: "2026-12-11" })), true);
+  // 跟页面查询区同一个口径（dsh 12-11：连比较那两句、弹窗带日期那两句一起钉住，不只看有没有 beijingDate 那一行）
+  const page = read("apps/web/src/app/client/page.tsx");
+  assert.match(page, /const d = beijingDate\(item\.createdAt\);[^\n]*\n\s*if \(search\.arrivedDateFrom && d < search\.arrivedDateFrom\) return false;\n\s*if \(search\.arrivedDateTo && d > search\.arrivedDateTo\) return false;/, "页面查询区按北京日期、两头都算进去");
+  assert.match(page, /arrivedAtFrom: search\.arrivedDateFrom,\s*arrivedAtTo: search\.arrivedDateTo,/, "打开导出弹窗时把查询区的建单日期带到弹窗的建单日期");
+  assert.match(read("apps/web/src/modules/shipment/export-filter.ts"), /arrivedAt: beijingDate\(item\.createdAt\),/, "导出那份也按北京日期");
 });
 
 check("6) 列表和导出用同一份判断（四个端的页面都真的在调它）", () => {
@@ -363,4 +394,4 @@ if (failures > 0) {
   console.log(`❌ 失败 ${failures} 项`);
   process.exit(1);
 }
-console.log("✅ 运单导出：12 项全部通过");
+console.log(`✅ 运单导出：${total} 项全部通过`);
