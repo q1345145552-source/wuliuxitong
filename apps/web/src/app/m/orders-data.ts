@@ -14,7 +14,7 @@ export type MobileOrder = {
   statusGroup: ClientStatusGroup; updatedAt: string; warehouseId: string; shipDate: string;
 };
 type ApiOrder = MobileOrder & { logisticsRecords?: { changedAt: string }[] };
-type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number; supportsFuzzySearch?: boolean; sort?: string };
+type OrderPage = { items: ApiOrder[]; total: number; page: number; pageSize: number; supportsFuzzySearch?: boolean };
 
 // sort "arrival" (2026-12-10, customers said the list "times are a mess"): the API orders by China-warehouse arrival date,
 // newest first, then later-entered first — the same rule as the admin waybill list. The shipment list uses it.
@@ -83,16 +83,22 @@ export function mobileUnitKey(unit: string | null, count?: number | null): Messa
   return count === 1 ? singular[plural] ?? plural : plural;
 }
 
-// China-warehouse arrival date: a plain YYYY-MM-DD with no time, so no time-zone shift. A date that does not exist
-// (2026-02-31, or a typo like 0026-08-07) is shown as typed, never rolled over to another day; empty shows "—".
-export function mobileArrivalDate(value: string, language: "th" | "en") {
-  const text = (value ?? "").trim();
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
-  if (!m) return text || "—";
+// The leading YYYY-MM-DD of an arrival date when it is a real calendar day (no rollover: 2026-02-31 is not;
+// years below 100 such as the typo 0026-08-07 are not either), else "".
+export function realArrivalDay(value: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec((value ?? "").trim());
+  if (!m) return "";
   const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const at = new Date(Date.UTC(year, month - 1, day));
-  if (at.getUTCFullYear() !== year || at.getUTCMonth() + 1 !== month || at.getUTCDate() !== day) return text;
+  return at.getUTCFullYear() === year && at.getUTCMonth() + 1 === month && at.getUTCDate() === day ? `${m[1]}-${m[2]}-${m[3]}` : "";
+}
+
+// China-warehouse arrival date: a plain YYYY-MM-DD with no time, so no time-zone shift. A value that is not a real
+// day (2026-02-31, a typo like 0026-08-07) is shown as typed, never rolled over to another day; empty shows "—".
+export function mobileArrivalDate(value: string, language: "th" | "en") {
+  const day = realArrivalDay(value);
+  if (!day) return (value ?? "").trim() || "—";
   return new Intl.DateTimeFormat(language === "th" ? "th-TH" : "en-GB", {
     timeZone: "UTC", calendar: "gregory", day: "2-digit", month: "short", year: "numeric",
-  }).format(at);
+  }).format(new Date(`${day}T00:00:00.000Z`));
 }

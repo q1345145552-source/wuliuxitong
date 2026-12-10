@@ -47,6 +47,14 @@ add("NODATE1", null, "2026-12-09T01:00:00Z"); // 没填 → 最后
 add("GZ8027700", "2026-11-20", "2026-11-20T05:00:00Z");
 add("GZ8027701", "2026-11-20", "2026-11-21T05:00:00Z");
 add("OTHER1", "2026-12-31", "2026-12-10T01:00:00Z", { clientId: "two" }); // 别家客户的，不许出现
+// 另一位客户：到仓日期写得不规范（线上 12-10 一张都没有；管理员改单那一格原来就收得进「2 月 31 日」，见 A5）
+add("DIRTY1", "2026-12-06", "2026-12-01T01:00:00Z", { clientId: "dirty" });
+add("DIRTY2", "2026-02-31", "2026-12-02T01:00:00Z", { clientId: "dirty" });
+add("DIRTY3", "2026-99-99", "2026-12-03T01:00:00Z", { clientId: "dirty" });
+add("DIRTY4", " 2026-12-05", "2026-12-04T01:00:00Z", { clientId: "dirty" });
+add("DIRTY5", "2026-12-05 00:00:00", "2026-12-05T01:00:00Z", { clientId: "dirty" });
+add("DIRTY6", "", "2026-12-06T01:00:00Z", { clientId: "dirty" });
+add("DIRTY7", null, "2026-12-07T01:00:00Z", { clientId: "dirty" });
 
 /** Prisma orderBy 的意思：字符串按码点比；desc + nulls last 时 null 放最后 */
 function prismaCompare(a: Row, b: Row, orderBy: Row[]): number {
@@ -109,10 +117,10 @@ const deps: Row = {
   sanitizeRemarkForClient: (v: any) => v, decToNumber: (v: any) => v, loadProductImagesForOrders: async () => new Map(), loadOrderProducts: async () => new Map(),
 };
 new Function(...Object.keys(deps), compiled)(...Object.values(deps));
-async function call(query: Row) {
+async function call(query: Row, userId = "one") {
   let status = 0;
   let body: any;
-  await handler({ query, auth: { role: "client", userId: "one", companyId: "co" }, headers: {} },
+  await handler({ query, auth: { role: "client", userId, companyId: "co" }, headers: {} },
     { status(s: number) { status = s; return this; }, json(b: any) { body = b; } });
   assert.equal(status, 200, JSON.stringify(body));
   return body.data;
@@ -173,6 +181,18 @@ check("A4 sort=arrival 跟按单号模糊搜（手机端搜索框）一起用：
   assert.deepEqual(d.items.map((r: Row) => r.trackingNo), ["GZ8027774", "GZ8027701", "GZ8027700"]);
 });
 
+check("A5 已知差别（等老板定要不要在改单时拦住不存在的日子）：到仓日期写得不规范时，数据库按原样排、网页当没填排最后 —— 规范的照样一致", async () => {
+  const d = await call({ sort: "arrival", pageSize: "50" }, "dirty");
+  const db = d.items.map((r: Row) => r.trackingNo);
+  assert.deepEqual(db, ["DIRTY3", "DIRTY1", "DIRTY5", "DIRTY2", "DIRTY4", "DIRTY6", "DIRTY7"], "数据库：按字符串从大到小，空串在 null 前");
+  const web = rows.filter((r) => r.clientId === "dirty")
+    .map((r) => ({ trackingNo: r.shipments[0].trackingNo, shipDate: r.shipDate, createdAt: r.createdAt.toISOString() }))
+    .sort(compareWaybillsByArrival).map((r) => r.trackingNo);
+  assert.deepEqual(web, ["DIRTY1", "DIRTY5", "DIRTY4", "DIRTY7", "DIRTY6", "DIRTY3", "DIRTY2"], "网页：只认真实日子（去空格、看开头 10 位），别的当没填按录入倒序排最后");
+  // 规范的那张（2026-12-06）两边都在「不规范的 2026-99-99」之外的最前面
+  assert.equal(db.filter((x: string) => x !== "DIRTY3")[0], web[0]);
+});
+
 /* ─────────── 二、湘泰客户网页「我的运单」 ─────────── */
 
 const client = read("apps/web/src/app/client/page.tsx");
@@ -197,6 +217,7 @@ check("B2 表格加「到仓日期」一列：表头、每行格子、列宽三�
   const expanded = widths.flatMap((w) => (w === "...CLIENT_DETAIL_COL_WIDTHS" ? detail : [w]));
   assert.equal(expanded.length, titles.length, "列宽个数 = 表头个数");
   assert.deepEqual(expanded.slice(4, 6), detail, "品名 / 尺寸两格的宽度跟明细块一致");
+  assert.equal(expanded[3], "100", "新加的 100 宽就在「到仓日期」那一格");
   assert.equal(Number(/const CLIENT_FLEX_COL_INDEX = (\d+);/.exec(client)![1]), titles.indexOf("备注"), "弹性列还是「备注」");
   // 每行：状态格后面紧跟到仓日期格，再是品名 / 尺寸那块
   assert.match(client, /shipmentStatusWithPartialZh\(st, item\.partialAhead, CLIENT_STATUS_ZH_OVERRIDES\)\}<\/td>\s*\{\/\*[^*]*\*\/\}\s*<td style=\{gridTdStyle\}>\{item\.shipDate \|\| "—"\}<\/td>\s*\{\/\*[^*]*\*\/\}\s*<ProductDetailCell widths=\{CLIENT_DETAIL_COL_WIDTHS\}/);
