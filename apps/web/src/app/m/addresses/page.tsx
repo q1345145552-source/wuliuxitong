@@ -7,7 +7,7 @@ import type { MessageKey } from "../i18n";
 import s from "../subpages.module.css";
 import a from "./page.module.css";
 
-type Address = { id: string; contactName: string; contactPhone: string; addressDetail: string; label?: string; isDefault: boolean };
+type Address = { id: string; contactName: string; contactPhone: string; addressDetail: string; label?: string | null; isDefault: boolean };
 const emptyDraft = { contactName: "", contactPhone: "", addressDetail: "", label: "", isDefault: false };
 const sorted = (rows: Address[]) => [...rows].sort((x, y) => Number(y.isDefault) - Number(x.isDefault));
 
@@ -15,7 +15,11 @@ export default function Page() {
   const { t } = useLanguage();
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState(emptyDraft);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [addDraft, setAddDraft] = useState(emptyDraft);
+  const [editDraft, setEditDraft] = useState(emptyDraft);
+  const draft = editing !== null ? editDraft : addDraft;
+  const setDraft = editing !== null ? setEditDraft : setAddDraft;
   const [error, setError] = useState<MessageKey | null>(null);
   const [notice, setNotice] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -30,7 +34,7 @@ export default function Page() {
   useEffect(() => {
     const changed = () => {
       lifetime.current?.abort();
-      setAddresses([]); setDraft(emptyDraft); setAdding(false); setDeleting(null); setError(null); setNotice(false);
+      setAddresses([]); setAddDraft(emptyDraft); setEditDraft(emptyDraft); setAdding(false); setEditing(null); setDeleting(null); setError(null); setNotice(false);
       setRevision(v => v + 1);
     };
     window.addEventListener(MOBILE_CUSTOMER_CHANGED, changed);
@@ -51,10 +55,15 @@ export default function Page() {
 
   useEffect(() => { if (deleting) dialog.current?.showModal(); }, [deleting]);
 
-  async function mutate(action: "add" | "default" | "delete", row?: Address) {
+  async function mutate(action: "add" | "edit" | "default" | "delete", row?: Address) {
     const controller = lifetime.current;
     if (locked.current || loading || !controller || controller.signal.aborted) return;
-    if (action === "add") {
+    if (action === "edit") {
+      if (!draft.contactName.trim()) { setError("addressNameRequired"); return; }
+      if (!draft.contactPhone.trim()) { setError("addressPhoneRequired"); return; }
+      if (!draft.addressDetail.trim()) { setError("addressDetailRequired"); return; }
+    }
+    if (action === "add" || action === "edit") {
       if (!draft.contactName.trim() || !draft.contactPhone.trim() || !draft.addressDetail.trim()) { setError("addressRequired"); return; }
       if (!/^[0-9 +\-]+$/.test(draft.contactPhone) || !/^[0-9]{9,15}$/.test(draft.contactPhone.replace(/[ +\-]/g, ""))) { setError("addressPhoneInvalid"); return; }
     }
@@ -67,6 +76,13 @@ export default function Page() {
         setAddresses(rows => sorted([...rows.map(item => created.isDefault ? { ...item, isDefault: false } : item), created]));
         if (created.isDefault) setNotice(false);
         setDraft(emptyDraft); setAdding(false);
+      } else if (action === "edit" && editing) {
+        const updated = await requestMobileApi<Pick<Address, "id" | "contactName" | "contactPhone" | "addressDetail" | "label">>("/client/addresses/update", {
+          method: "POST", body: JSON.stringify({ id: editing, contactName: draft.contactName, contactPhone: draft.contactPhone, addressDetail: draft.addressDetail, label: draft.label }), signal,
+        });
+        if (signal.aborted) return;
+        setAddresses(rows => rows.map(item => item.id === updated.id ? { ...item, contactName: updated.contactName, contactPhone: updated.contactPhone, addressDetail: updated.addressDetail, label: updated.label } : item));
+        setDraft(emptyDraft); setEditing(null);
       } else if (action === "default" && row) {
         await requestMobileApi("/client/addresses/set-default", { method: "POST", body: JSON.stringify({ id: row.id }), signal });
         if (signal.aborted) return;
@@ -79,30 +95,33 @@ export default function Page() {
         dialog.current?.close();
       }
     } catch {
-      if (!controller.signal.aborted) { setError(action === "add" ? "addressSaveFailed" : "addressActionFailed"); dialog.current?.close(); }
+      if (!controller.signal.aborted) { setError((action === "add" || action === "edit") ? "addressSaveFailed" : "addressActionFailed"); dialog.current?.close(); }
     } finally {
       if (!controller.signal.aborted) { locked.current = false; setBusy(false); }
     }
   }
 
   return <main className={`${s.content} ${a.addresses}`}><h2>{t("addresses")}</h2>
-    <p className={s.hint}>{t("addressCorrection")}</p>
+
     {loading ? <p role="status" aria-busy="true">{t("addressLoading")}</p> : loadFailed ? <div className={s.card}><p role="alert">{t("addressLoadFailed")}</p><button onClick={() => setRevision(v => v + 1)}>{t("sessionRetry")}</button></div> : <>
       {notice && <p role="status" className={s.hint}>{t("addressNoDefault")}</p>}
       {addresses.length === 0 && <p className={s.empty}>{t("addressEmpty")}</p>}
       {addresses.map(row => <article className={s.card} key={row.id}>
         <div className={s.row}><strong>{row.contactName}</strong>{row.isDefault && <span className={s.pill}>{t("addressDefault")}</span>}</div>
         {row.label && <p className={s.hint}>{row.label}</p>}<p>{row.contactPhone}</p><p>{row.addressDetail}</p>
-        <div className={s.row}>{!row.isDefault && <button disabled={busy} onClick={() => void mutate("default", row)}>{t("addressSetDefault")}</button>}<button disabled={busy} onClick={() => { setError(null); setDeleting(row); }}>{t("remove")}</button></div>
+        <div className={`${s.row} ${a.actions}`}>{!row.isDefault && <button disabled={busy} onClick={() => void mutate("default", row)}>{t("addressSetDefault")}</button>}<button disabled={busy || adding || editing !== null} onClick={() => {
+          setEditDraft({ contactName: row.contactName, contactPhone: row.contactPhone, addressDetail: row.addressDetail, label: row.label ?? "", isDefault: row.isDefault });
+          setEditing(row.id); setError(null);
+        }}>{t("addressEdit")}</button><button disabled={busy} onClick={() => { setError(null); setDeleting(row); }}>{t("remove")}</button></div>
       </article>)}
-      {!adding && <button className={s.secondary} disabled={busy} onClick={() => { setAdding(true); setError(null); }}>{t("newAddress")}</button>}
-      {adding && <form className={s.card} noValidate onSubmit={event => { event.preventDefault(); void mutate("add"); }}><h3>{t("addressForm")}</h3>
+      {!adding && editing === null && <button className={s.secondary} disabled={busy} onClick={() => { setAdding(true); setError(null); }}>{t("newAddress")}</button>}
+      {(adding || editing !== null) && <form className={s.card} noValidate onSubmit={event => { event.preventDefault(); void mutate(editing !== null ? "edit" : "add"); }}><h3>{t(editing !== null ? "addressEdit" : "addressForm")}</h3>
         <label className={s.field}>{t("contactName")} *<input required autoComplete="name" disabled={busy} value={draft.contactName} onChange={e => setDraft(v => ({ ...v, contactName: e.target.value }))} /></label>
         <label className={s.field}>{t("phone")} *<input type="tel" required autoComplete="tel" disabled={busy} value={draft.contactPhone} onChange={e => setDraft(v => ({ ...v, contactPhone: e.target.value }))} /></label>
         <label className={s.field}>{t("fullAddress")} *<textarea required autoComplete="street-address" disabled={busy} value={draft.addressDetail} onChange={e => setDraft(v => ({ ...v, addressDetail: e.target.value }))} /></label>
         <label className={s.field}>{t("addressLabel")}<input disabled={busy} value={draft.label} onChange={e => setDraft(v => ({ ...v, label: e.target.value }))} /></label>
-        <label className={a.check}><input type="checkbox" disabled={busy} checked={draft.isDefault} onChange={e => setDraft(v => ({ ...v, isDefault: e.target.checked }))} />{t("addressSetDefault")}</label>
-        <button type="submit" className={s.primary} disabled={busy}>{t(busy ? "addressSaving" : "addressSave")}</button><button type="button" className={s.secondary} disabled={busy} onClick={() => { setAdding(false); setError(null); }}>{t("cancel")}</button>
+        {adding && <label className={a.check}><input type="checkbox" disabled={busy} checked={draft.isDefault} onChange={e => setDraft(v => ({ ...v, isDefault: e.target.checked }))} />{t("addressSetDefault")}</label>}
+        <button type="submit" className={s.primary} disabled={busy}>{t(busy ? "addressSaving" : "addressSave")}</button><button type="button" className={s.secondary} disabled={busy} onClick={() => { setAdding(false); setEditing(null); setEditDraft(emptyDraft); setError(null); }}>{t("cancel")}</button>
       </form>}
     </>}
     {error && <p role="alert" className={s.error}>{t(error)}</p>}

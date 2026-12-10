@@ -23,6 +23,8 @@ import ShipmentExportPanel from "../../modules/shipment/ShipmentExportPanel";
 import ShipmentStatusGroups, { SHIPMENT_GROUP_OPTIONS, type ShipmentGroupFilter } from "../../modules/shipment/ShipmentStatusGroups";
 import { ShipmentOverviewStrip } from "../../modules/shipment/ShipmentOverviewStrip";
 import LastmileAddressPanel from "../../components/lastmile/LastmileAddressPanel";
+import StaffOrderPrealertDialog from "../../modules/orders/StaffOrderPrealertDialog";
+import { staffOrderBatchFailureReason } from "../../modules/orders/staff-order-prealert-message";
 import DetailModal from "../../modules/layout/DetailModal";
 import MarkPicker from "../../modules/layout/MarkPicker";
 import { activeMarkOptions, bannedChangeHint, bannedClientIds } from "../../modules/shared/client-ban";
@@ -94,6 +96,8 @@ import {
   deleteStaffOrderProductImage,
   fetchStaffPrealerts,
   createStaffOrder,
+  StaffOrderPrealertConflict,
+  type StaffOrderPrealertMatch,
   type OrderProductImageItem,
   // 充值审核
   fetchAdminRecharges,
@@ -346,6 +350,8 @@ export default function AdminHomePage() {
   const isPhone = useIsPhone();
   const [phoneFiltersOpen, setPhoneFiltersOpen] = useState(false);
 
+  const createOrderSubmittingRef = useRef(false);
+  const [createPrealertMatches, setCreatePrealertMatches] = useState<StaffOrderPrealertMatch[]>([]);
   const [showCreateOrderModal, setShowCreateOrderModal] = useState(false);
   const [showBatchImport, setShowBatchImport] = useState(false);
   // 读 Excel 的门闩：换文件 / 关弹窗 / 卸载后，慢文件晚到的结果不许回填（2026-09-05 复查：原来手写序号，改用统一门闩）
@@ -3127,61 +3133,94 @@ export default function AdminHomePage() {
               {/* 这个弹窗提交中不让取消：不然取消后马上重开，上一次晚到的结果会写进新弹窗、甚至把新弹窗关掉（同账号弹窗，dsh 第 9 轮）。
                   只看这个弹窗自己的 creatingOrder，不看整页的 loading（dsh 第 10 轮） */}
               <button disabled={creatingOrder} onClick={() => setShowCreateOrderModal(false)} style={{ border: "1px solid var(--l-strong)", borderRadius: 8, padding: "8px 14px", background: "var(--white)", cursor: "pointer", color: "var(--t-strong)" }}>取消</button>
-              <button disabled={creatingOrder} onClick={async () => {
-                if (!createForm.clientId.trim()) { setCreateOrderMessage("请选择客户"); return; }
-                if (!createForm.trackingNo.trim()) { setCreateOrderMessage("请填写运单号"); return; }
-                { const unnamed = unnamedFilledRowIssue(createProducts); if (unnamed) { setCreateOrderMessage(unnamed); return; } }
-                const validProducts = createProducts.filter(p => p.itemName.trim());
-                if (validProducts.length === 0) { setCreateOrderMessage("请至少填写一个产品行"); return; }
-                // ⚠️ 跟另外三个入口同一份口径（箱数正整数、每箱几个全填或全空）
-                {
-                  const rowIssue = validateProductRows(validProducts);
-                  if (rowIssue) { setCreateOrderMessage(rowIssue); return; }
-                }
-                setCreateOrderMessage("");
-                setCreatingOrder(true);
-                try {
-                  await createStaffOrder({
-                    clientId: createForm.clientId.trim(),
-                    trackingNo: createForm.trackingNo.trim(),
-                    warehouseId: createForm.warehouseId,
-                    arrivedAt: createForm.arrivedAt,
-                    transportMode: createForm.transportMode,
-                    domesticTrackingNo: createForm.domesticTrackingNo.trim() || undefined,
-                    batchNo: createForm.batchNo.trim() || undefined,
-                    itemName: validProducts[0].itemName.trim(),
-                    packageCount: packageCountForPayload(validProducts[0].packageCount),
-                    packageUnit: "box",
-                    products: validProducts.map(p => ({
-                      itemName: p.itemName.trim(),
-                      packageCount: packageCountForPayload(p.packageCount),
-                      lengthCm: Number(p.lengthCm) || undefined,
-                      widthCm: Number(p.widthCm) || undefined,
-                      heightCm: Number(p.heightCm) || undefined,
-                      productQuantity: Number(p.productQuantity) || undefined,
-                      cargoType: p.cargoType,
-                      domesticTrackingNo: p.domesticTrackingNo.trim() || undefined,
-                    })),
-                  });
-                } catch (err) {
-                  setCreateOrderMessage(`创建失败：${err instanceof Error ? err.message : "未知错误"}`);
-                  return;
-                } finally { setCreatingOrder(false); }
-                /* 建成了：后面刷新列表出错不能再说「创建失败」—— 原来跟建单共用一个 catch，员工以为没建成会重建（dsh 第 9 轮）。
-                   列表刷上了就清掉页面底下上一回「列表刷新失败」那类话（dsh 第 10 轮）；别的报错不动，不然弹窗遮着时写进来的别的提醒没被看见就清了（Claude 第 11 轮） */
-                setToast("订单创建成功");
-                setShowCreateOrderModal(false);
-                // 建成了就把表单清空，下次打开是一张空单（2026-10-18 全系统审查第一档第 2 条）；没建成的不清，改了再点「创建」
-                setCreateForm(blankCreateOrderForm());
-                setCreateProducts([blankCreateProduct()]);
-                try {
-                  if ((await loadOrders()) === "applied") clearStaleListError();
-                } catch (err) {
-                  setMessage(`订单已创建，但列表刷新失败，请点「刷新」核对：${err instanceof Error ? err.message : "未知错误"}`);
-                }
-              }} style={{ border: "none", borderRadius: 8, padding: "8px 14px", background: "var(--c-blue)", color: "var(--white)", fontWeight: 600, cursor: "pointer" }}>
-                {creatingOrder ? "提交中…" : "创建"}
-              </button>
+              {(() => {
+                const submitCreateOrder = async (acknowledgedPrealertIds?: string[]) => {
+                  if (creatingOrder || createOrderSubmittingRef.current) return;
+                  if (!createForm.clientId.trim()) { setCreateOrderMessage("请选择客户"); return; }
+                  if (!createForm.trackingNo.trim()) { setCreateOrderMessage("请填写运单号"); return; }
+                  { const unnamed = unnamedFilledRowIssue(createProducts); if (unnamed) { setCreateOrderMessage(unnamed); return; } }
+                  const validProducts = createProducts.filter(p => p.itemName.trim());
+                  if (validProducts.length === 0) { setCreateOrderMessage("请至少填写一个产品行"); return; }
+                  // ⚠️ 跟另外三个入口同一份口径（箱数正整数、每箱几个全填或全空）
+                  {
+                    const rowIssue = validateProductRows(validProducts);
+                    if (rowIssue) { setCreateOrderMessage(rowIssue); return; }
+                  }
+                  createOrderSubmittingRef.current = true;
+                  setCreatePrealertMatches([]);
+                  let prealertConflict: StaffOrderPrealertConflict | null = null;
+                  try {
+                    setCreateOrderMessage("");
+                    setCreatingOrder(true);
+                    try {
+                      await createStaffOrder({
+                        acknowledgedPrealertIds,
+                        clientId: createForm.clientId.trim(),
+                        trackingNo: createForm.trackingNo.trim(),
+                        warehouseId: createForm.warehouseId,
+                        arrivedAt: createForm.arrivedAt,
+                        transportMode: createForm.transportMode,
+                        domesticTrackingNo: createForm.domesticTrackingNo.trim() || undefined,
+                        batchNo: createForm.batchNo.trim() || undefined,
+                        itemName: validProducts[0].itemName.trim(),
+                        packageCount: packageCountForPayload(validProducts[0].packageCount),
+                        packageUnit: "box",
+                        products: validProducts.map(p => ({
+                          itemName: p.itemName.trim(),
+                          packageCount: packageCountForPayload(p.packageCount),
+                          lengthCm: Number(p.lengthCm) || undefined,
+                          widthCm: Number(p.widthCm) || undefined,
+                          heightCm: Number(p.heightCm) || undefined,
+                          productQuantity: Number(p.productQuantity) || undefined,
+                          cargoType: p.cargoType,
+                          domesticTrackingNo: p.domesticTrackingNo.trim() || undefined,
+                        })),
+                      }).catch((err: unknown) => {
+                        if (err instanceof StaffOrderPrealertConflict) prealertConflict = err;
+                        throw err;
+                      });
+                    } catch (err) {
+                      setCreateOrderMessage(`创建失败：${err instanceof Error ? err.message : "未知错误"}`);
+                      return;
+                    } finally { setCreatingOrder(false); }
+                    /* 建成了：后面刷新列表出错不能再说「创建失败」—— 原来跟建单共用一个 catch，员工以为没建成会重建（dsh 第 9 轮）。
+                       列表刷上了就清掉页面底下上一回「列表刷新失败」那类话（dsh 第 10 轮）；别的报错不动，不然弹窗遮着时写进来的别的提醒没被看见就清了（Claude 第 11 轮） */
+                    setToast("订单创建成功");
+                    setShowCreateOrderModal(false);
+                    // 建成了就把表单清空，下次打开是一张空单（2026-10-18 全系统审查第一档第 2 条）；没建成的不清，改了再点「创建」
+                    setCreateForm(blankCreateOrderForm());
+                    setCreateProducts([blankCreateProduct()]);
+                    try {
+                      if ((await loadOrders()) === "applied") clearStaleListError();
+                    } catch (err) {
+                      setMessage(`订单已创建，但列表刷新失败，请点「刷新」核对：${err instanceof Error ? err.message : "未知错误"}`);
+                    }
+
+                  } finally {
+                    createOrderSubmittingRef.current = false;
+                    if (prealertConflict) {
+                      setCreatePrealertMatches((prealertConflict as StaffOrderPrealertConflict).matches);
+                      setCreateOrderMessage("");
+                    }
+                  }
+                };
+                return <>
+                  <button disabled={creatingOrder} onClick={async () => { await submitCreateOrder(); }} style={{ border: "none", borderRadius: 8, padding: "8px 14px", background: "var(--c-blue)", color: "var(--white)", fontWeight: 600, cursor: "pointer" }}>
+                    {creatingOrder ? "提交中…" : "创建"}
+                  </button>
+                  {createPrealertMatches.length > 0 && (
+                    <StaffOrderPrealertDialog matches={createPrealertMatches} clientId={createForm.clientId.trim()} busy={creatingOrder}
+                      onClose={() => setCreatePrealertMatches([])}
+                      onReceive={() => {
+                        const numbers = createPrealertMatches.map(m => m.trackingNo || m.orderId).join("、");
+                        setCreatePrealertMatches([]);
+                        setCreateOrderMessage(`本次没有建单，请到「预报单审核」查找预报单号 ${numbers} 并确认收货。已填写的内容已保留。`);
+                        setToast(`请到「预报单审核」查找 ${numbers} 确认收货`);
+                      }}
+                      onCreate={(ids) => void submitCreateOrder(ids)} />
+                  )}
+                </>;
+              })()}
             </div>
           </div>
         </div>
@@ -3363,7 +3402,7 @@ export default function AdminHomePage() {
                           row: i + 1,
                           clientId: String(r["客户ID"] ?? r.clientId ?? ""),
                           itemName: String(r["品名"] ?? r.itemName ?? ""),
-                          reason: err instanceof Error ? err.message : "未知错误",
+                          reason: staffOrderBatchFailureReason(err, "未知错误"),
                         });
                       }
                     }

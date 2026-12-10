@@ -2,6 +2,7 @@
 process.env.DATABASE_URL = "postgresql://blocked:blocked@127.0.0.1:1/never?connect_timeout=1";
 process.env.NODE_ENV = "test";
 import assert from "node:assert/strict";
+import { staffOrderBatchFailureReason } from "../apps/web/src/modules/orders/staff-order-prealert-message";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -524,7 +525,7 @@ async function main() {
         setBatchFailures(value: Row[]) {errors = value;}, setBatchDone() {}, setToast() {}, setShowBatchImport() {}, setBatchRows() {}, setBatchConfirmed() {},
         // 「停止导入」（2026-10-18 全系统审查）：这里不停，只把循环要用的补上
         batchStopRef: { current: false }, setBatchStopping() {}, setBatchStoppedAt() {},
-        loadOrders: async () => {}, createStaffOrder: async (payload: Row) => {requests.push(JSON.parse(JSON.stringify(payload)));},
+        loadOrders: async () => {}, staffOrderBatchFailureReason, Error, createStaffOrder: async (payload: Row) => {requests.push(JSON.parse(JSON.stringify(payload)));},
       })();
       return { requests, errors };
     };
@@ -618,7 +619,7 @@ async function main() {
             ...cargoModule, ...staffModule, batchRows: rawRows, setBatchLoading() {}, setBatchProgress() {},
             setBatchFailures(value: Row[]) {errors = value;}, setBatchDone() {}, setToast() {}, setShowBatchImport() {}, setBatchRows() {}, setBatchConfirmed() {},
             batchStopRef: { current: false }, setBatchStopping() {}, setBatchStoppedAt() {},
-            loadOrders: async () => {}, createStaffOrder: async (payload: Row) => {requests.push(JSON.parse(JSON.stringify(payload)));},
+            loadOrders: async () => {}, staffOrderBatchFailureReason, Error, createStaffOrder: async (payload: Row) => {requests.push(JSON.parse(JSON.stringify(payload)));},
           })();
           if (value === "constructor") {assert.equal(requests.length, 0); assert.equal(errors.length, 1); assert.match(errors[0].reason, /constructor/);}
           else {assert.equal(errors.length, 0); assert.equal(requests.length, 1); assert.equal(requests[0].cargoType, expected);}

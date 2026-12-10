@@ -22,11 +22,12 @@ export function ok<T>(res: HttpResponse, data: T): void {
   });
 }
 
-export function fail(res: HttpResponse, status: number, code: ErrorCode, message: string): void {
+export function fail(res: HttpResponse, status: number, code: ErrorCode, message: string, data?: unknown): void {
   res.status(status).json({
     code,
     message,
     errors: [{ reason: message }],
+    ...(data === undefined ? {} : { data }),
     requestId: res.requestId,
     timestamp: new Date().toISOString(),
   });

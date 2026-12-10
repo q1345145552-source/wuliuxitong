@@ -119,6 +119,36 @@ export function registerClientAddressRoutes(app: MinimalHttpApp): void {
     ok(res, toAddressPayload(created));
   });
 
+  app.post("/client/addresses/update", async (req, res) => {
+    const auth = requireRole(req, res, ["client"]);
+    if (!auth) return;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+    const id = text(body.id);
+    const contactName = text(body.contactName);
+    const contactPhone = text(body.contactPhone);
+    const addressDetail = text(body.addressDetail);
+    if (!id || !contactName || !contactPhone || !addressDetail ||
+        (body.label !== undefined && typeof body.label !== "string")) {
+      fail(res, 400, "BAD_REQUEST", "id, contactName, contactPhone and addressDetail are required");
+      return;
+    }
+    const where = { id, companyId: auth.companyId, clientId: auth.userId };
+    const existed = await prisma.clientAddress.findFirst({ where, select: { id: true, updatedAt: true } });
+    if (!existed) {
+      fail(res, 404, "NOT_FOUND", "address not found");
+      return;
+    }
+    const fields = { contactName, contactPhone, addressDetail, label: text(body.label) || null };
+    // 地址列表按 updatedAt 排序；编辑保留排序时间、默认状态及经纬度。只写地址簿，不回写任何已提交单据。
+    const result = await prisma.clientAddress.updateMany({ where, data: { ...fields, updatedAt: existed.updatedAt } });
+    if (result.count === 0) {
+      fail(res, 404, "NOT_FOUND", "address not found");
+      return;
+    }
+    ok(res, { id, ...fields });
+  });
+
   app.post("/client/addresses/set-default", async (req, res) => {
     const auth = requireRole(req, res, ["client"]);
     if (!auth) return;

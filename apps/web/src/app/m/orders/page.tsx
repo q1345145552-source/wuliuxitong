@@ -18,6 +18,7 @@ function Orders() {
   const filter = incoming !== list.source ? "all" : list.filter;
   // China warehouse filter (2026-12-01): "" = all; a new incoming search starts from all warehouses, like the status filter.
   const warehouse = incoming !== list.source ? "" : list.warehouse;
+  const tooShort = !!query.trim() && query.trim().length < 4;
   const key = JSON.stringify([filter, query.trim(), warehouse]);
   const saved = useRef(cache);
   saved.current = cache;
@@ -45,7 +46,7 @@ function Orders() {
     setCache(current);
     setLoading(false);
     async function load() {
-      if (busy || controller.signal.aborted || (current.page > 0 && current.page * ORDER_PAGE_SIZE >= current.total)) return;
+      if (tooShort || busy || controller.signal.aborted || (current.page > 0 && current.page * ORDER_PAGE_SIZE >= current.total)) return;
       busy = true;
       setLoading(true);
       current = { ...current, error: false };
@@ -60,8 +61,8 @@ function Orders() {
           result.items.forEach(item => merged.set(item.trackingNo, item));
           current = { key, items: [...merged.values()], page, total: result.total, error: false };
           setCache(current);
-          // An empty filtered page is not the end. Exact searches scan all pages as well.
-          keepGoing = page * ORDER_PAGE_SIZE < result.total && (result.items.length === 0 || !!query.trim());
+          // Status filtering is still applied within each page; skip empty pages, not matching pages.
+          keepGoing = page * ORDER_PAGE_SIZE < result.total && result.items.length === 0;
         } while (keepGoing);
       } catch {
         if (!controller.signal.aborted) {
@@ -75,9 +76,9 @@ function Orders() {
     }
     loadMore.current = () => { void load(); };
     // Debounce typing; cancel both queued and in-flight work on a new filter/query.
-    const timer = current.page === 0 ? window.setTimeout(() => { void load(); }, query.trim() ? 300 : 0) : undefined;
+    const timer = !tooShort && current.page === 0 ? window.setTimeout(() => { void load(); }, query.trim() ? 300 : 0) : undefined;
     return () => { window.clearTimeout(timer); controller.abort(); loadMore.current = null; };
-  }, [key, filter, query, warehouse, setCache]);
+  }, [key, filter, query, warehouse, tooShort, setCache]);
 
   useEffect(() => {
     if (loading || visible.error || !hasMore || !sentinel.current) return;
@@ -93,7 +94,8 @@ function Orders() {
   }
   return <main className={s.content}>
     <div className={s.row}><h2>{t("myCargo")}</h2><Link href="/m/prealert">{t("newPrealert")}</Link></div>
-    <label className={s.field}>{t("trackPlaceholder")}<input type="search" value={query} onChange={event => setList(value => ({ ...value, query: event.target.value, scroll: 0 }))} /></label>
+    <label className={s.field}>{t("trackPlaceholder")}<input type="search" value={query} aria-invalid={tooShort} aria-describedby={tooShort ? "orders-search-hint" : undefined} onChange={event => setList(value => ({ ...value, query: event.target.value, scroll: 0 }))} /></label>
+    {tooShort && <p className={s.hint} id="orders-search-hint" role="status">{t("searchMinimum")}</p>}
     <label className={s.field}>{t("warehouse")}<select value={warehouse} onChange={event => setList(value => ({ ...value, warehouse: event.target.value, scroll: 0 }))}><option value="">{t("all")}</option>{warehouses.map(w => <option key={w} value={w}>{t(warehouseKeys[w])}</option>)}</select></label>
     <div className={s.filters} role="group" aria-label={t("seeStatus")}>{(["all", "transit", "arrived", "delivered", "pending", "closed"] as const).map(value => <button key={value} aria-pressed={filter === value} onClick={() => changeFilter(value)}>{t(value)}</button>)}</div>
     <div className={s.stack}>{visible.items.map(order => <Link className={s.order} key={order.trackingNo} href={`/m/orders/${encodeURIComponent(order.trackingNo)}`} onClick={() => setList(value => ({ ...value, scroll: window.scrollY }))}>
@@ -101,10 +103,10 @@ function Orders() {
       <p>{order.itemName}</p><p>{order.packageCount ?? "—"} {t(mobileUnitKey(order.packageUnit, order.packageCount))} · {t(order.transportMode === "land" ? "road" : "sea")}{warehouseKeys[order.warehouseId] ? <> · {t(warehouseKeys[order.warehouseId])}</> : null}</p>
       <div className={s.row}><span>{t("orderUpdated")} <time dateTime={order.updatedAt || undefined}>{mobileOrderDate(order.updatedAt, language)}</time></span><span>{t("viewTrack")}</span></div>
     </Link>)}</div>
-    {visible.error ? <div className={s.empty} role="alert"><p>{t("ordersFailed")}</p><button onClick={() => loadMore.current?.()}>{t("sessionRetry")}</button></div>
+    {tooShort ? null : visible.error ? <div className={s.empty} role="alert"><p>{t("ordersFailed")}</p><button onClick={() => loadMore.current?.()}>{t("sessionRetry")}</button></div>
       : loading || visible.page === 0 ? <p className={s.hint} role="status" aria-busy="true">{t("ordersLoading")}</p>
       : !visible.items.length && !hasMore ? <div className={s.empty}><h3>{t(query.trim() || filter !== "all" || warehouse ? "noResults" : "ordersEmpty")}</h3>{(query.trim() || filter !== "all" || warehouse) && <><p>{t("checkNumber")}</p><button onClick={() => setList(value => ({ ...value, query: "", filter: "all", warehouse: "", scroll: 0 }))}>{t("clear")}</button></>}</div> : null}
-    {!hasMore && !loading && !visible.error && <p className={s.hint} role="status">{t("ordersEnd")}</p>}
+    {!tooShort && !hasMore && !loading && !visible.error && <p className={s.hint} role="status">{t("ordersEnd")}</p>}
     <div ref={sentinel} aria-hidden="true" />
   </main>;
 }

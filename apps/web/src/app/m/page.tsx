@@ -16,15 +16,14 @@ export default function MobileHome() {
   const { t } = useLanguage();
   const { query, setQuery } = useHomeQuery();
   const { setList } = useDemoState();
-  const [invalid, setInvalid] = useState(false);
+  const tooShort = !!query.trim() && query.trim().length < 4;
   const router = useRouter();
   const [customer] = useState(readCustomerSession);
 
   function track(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const number = query.trim();
-    if (!number) { setInvalid(true); return; }
-    setInvalid(false);
+    if (tooShort) return;
     setList({ query: number, source: number, filter: "all", warehouse: "", scroll: 0 });
     router.push(`/m/orders?q=${encodeURIComponent(number)}`);
   }
@@ -39,10 +38,10 @@ export default function MobileHome() {
     <form className={styles.trackForm} onSubmit={track} noValidate>
       <label className={styles.inputLabel} htmlFor="home-tracking">{t("trackPlaceholder")}</label>
       <div className={styles.searchBox}>
-        <input className={styles.input} id="home-tracking" type="text" autoComplete="off" placeholder={t("trackPlaceholder")} value={query} aria-invalid={invalid} aria-describedby={invalid ? "tracking-error" : undefined} onChange={(event) => { setQuery(event.target.value); setInvalid(false); }} />
+        <input className={styles.input} id="home-tracking" type="text" autoComplete="off" placeholder={t("trackPlaceholder")} value={query} aria-invalid={tooShort} aria-describedby={tooShort ? "tracking-error" : undefined} onChange={(event) => { setQuery(event.target.value); }} />
         <button type="submit">{t("search")}</button>
       </div>
-      {invalid && <p className={styles.error} id="tracking-error" role="alert">{t("enterTracking")}</p>}
+      {tooShort && <p className={styles.error} id="tracking-error" role="alert">{t("searchMinimum")}</p>}
     </form>
     <section className={styles.campaign} aria-label={t("bannerSmall")}>
       <p className={styles.bannerSmall}>{t("bannerSmall")}</p>

@@ -3,7 +3,23 @@ import { productNamesLabel } from "../../../../packages/shared-types/product-nam
 import { authHeaders, apiBaseUrl, parseApiResponse, apiRequest, fetchWithSession as fetch } from "./core-api";
 import { SubmitOutcomeUnknownError } from "../modules/wallet/submit-keys";
 
+export interface StaffOrderPrealertMatch {
+  orderId: string;
+  trackingNo: string | null;
+  clientId: string;
+  domesticTrackingNo: string;
+  received: boolean;
+  itemName: string;
+}
+
+export class StaffOrderPrealertConflict extends Error {
+  constructor(public readonly matches: StaffOrderPrealertMatch[]) {
+    super("国内快递单号已有客户预报单，本次没有建单，请核对。");
+  }
+}
+
 export interface StaffCreateOrderPayload {
+  acknowledgedPrealertIds?: string[];
   clientId: string;
   warehouseId: string;
   batchNo?: string;
@@ -612,6 +628,11 @@ export async function createStaffOrder(payload: StaffCreateOrderPayload): Promis
     throw new Error("网络中断，这张单可能已经建好了，请先去运单列表搜一下这个运单号，确认没有再重试");
   } finally {
     clearTimeout(timer);
+  }
+  if (response.status === 409) {
+    const envelope = await response.clone().json().catch(() => null);
+    const matches = envelope?.data?.prealertMatches;
+    if (Array.isArray(matches) && matches.length > 0) throw new StaffOrderPrealertConflict(matches);
   }
   return parseApiResponse(response);
 }

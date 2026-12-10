@@ -22,7 +22,7 @@ async function main() {
     globalThis.fetch = async (input) => {
       const url = new URL(String(input)); requests.push(url);
       const page = Number(url.searchParams.get("page"));
-      return Response.json({ code: "OK", data: { total: 66, page, pageSize: 20,
+      return Response.json({ code: "OK", data: { total: 66, page, pageSize: 20, supportsFuzzySearch: true,
         items: page === 1 ? [] : [{ id: "one", trackingNo: "DHQAC10005", itemName: "原文สินค้า", packageCount: 2,
           packageUnit: "箱", transportMode: "land", currentStatus: "inVietnam", statusGroup: "transit",
           updatedAt: "2026-01-01T00:00:00Z", logisticsRecords: [{ changedAt: "2026-01-02T20:00:00Z", remark: "内部备注 MSKU" }],
@@ -35,8 +35,10 @@ async function main() {
     assert.equal(requests[0].searchParams.get("statusGroup"), "transit");
     const second = await fetchMobileOrders(2, "all", " SFQAC100005 ", new AbortController().signal);
     assert.equal(second.items.length, 1, "OR results must be deduplicated");
-    assert.equal(requests[1].searchParams.get("trackingNo"), "SFQAC100005");
-    assert.equal(requests[2].searchParams.get("domesticTrackingNo"), "SFQAC100005");
+    assert.equal(requests[1].searchParams.get("search"), "SFQAC100005");
+    assert.equal(requests.length, 2, "one fuzzy request per page");
+    assert.equal(requests[1].searchParams.has("trackingNo"), false);
+    assert.equal(requests[1].searchParams.has("domesticTrackingNo"), false);
     assert.equal(second.items[0].updatedAt, "2026-01-02T20:00:00Z");
     assert.equal(second.items[0].itemName, "原文สินค้า");
     assert.doesNotMatch(JSON.stringify(second.items), /remark|MSKU|payment|receivable|内部|员工/);
@@ -60,7 +62,7 @@ async function main() {
       const url = new URL(String(input)); sent.push(url);
       const row = (trackingNo: string, warehouseId: string) => ({ id: trackingNo, trackingNo, itemName: "x", packageCount: 1, packageUnit: "box",
         transportMode: "sea", currentStatus: "loaded", statusGroup: "transit", updatedAt: "2026-01-01T00:00:00Z", warehouseId });
-      return Response.json({ code: "OK", data: { total: 2, page: 1, pageSize: 20, items: [row("YW1", "wh_yiwu_01"), row("SZ1", "wh_shenzhen_01")] } });
+      return Response.json({ code: "OK", data: { total: 2, page: 1, pageSize: 20, supportsFuzzySearch: true, items: [row("YW1", "wh_yiwu_01"), row("SZ1", "wh_shenzhen_01")] } });
     };
     const yiwu = await fetchMobileOrders(1, "all", "", new AbortController().signal, ORDER_PAGE_SIZE, "wh_yiwu_01");
     assert.equal(sent[0].searchParams.get("warehouseId"), "wh_yiwu_01");
@@ -69,8 +71,8 @@ async function main() {
     const everyWarehouse = await fetchMobileOrders(1, "all", "", new AbortController().signal);
     assert.equal(sent[1].searchParams.has("warehouseId"), false);
     assert.deepEqual(everyWarehouse.items.map(o => o.warehouseId), ["wh_yiwu_01", "wh_shenzhen_01"]);
-    await fetchMobileOrders(1, "all", "YW1", new AbortController().signal, ORDER_PAGE_SIZE, "wh_yiwu_01");
-    assert.deepEqual(sent.slice(2).map(u => u.searchParams.get("warehouseId")), ["wh_yiwu_01", "wh_yiwu_01"], "both exact number searches keep the warehouse");
+    await fetchMobileOrders(1, "all", "YW12", new AbortController().signal, ORDER_PAGE_SIZE, "wh_yiwu_01");
+    assert.deepEqual(sent.slice(2).map(u => u.searchParams.get("warehouseId")), ["wh_yiwu_01"], "fuzzy search keeps the warehouse");
     // The list page wires the warehouse into the cache key, the request, the select, the card and every reset.
     const page = readFileSync("apps/web/src/app/m/orders/page.tsx", "utf8");
     assert.match(page, /const key = JSON\.stringify\(\[filter, query\.trim\(\), warehouse\]\);/);

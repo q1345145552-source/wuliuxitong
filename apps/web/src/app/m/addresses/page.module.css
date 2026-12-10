@@ -2,3 +2,5 @@
 .addresses article strong { white-space:pre-wrap; }
 .check { display:flex; align-items:center; gap:10px; font-size:13px; line-height:1.8; }
 .check input { width:18px; height:18px; flex-shrink:0; }
+
+.actions button { flex:0 1 auto; overflow-wrap:anywhere; }
