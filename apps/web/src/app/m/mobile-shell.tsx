@@ -104,14 +104,14 @@ export function MobileShell({ children }: { children: ReactNode }) {
 
   return <NotificationProvider allowed={access.state === "allowed" && !isPrivacy && !isLogin}><div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
     <div className={styles.top}>
-      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && <div className={styles.demo}>{t("demo")}</div>}
+      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && pathname !== "/m/china-warehouse" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && <div className={styles.demo}>{t("demo")}</div>}
       <header className={styles.header}>
         <h1><span className={styles.brandDot} aria-hidden="true" />Double H Cargo</h1>
         <LanguageSwitch />
       </header>
       {!isTab && !isLogin && <div className={styles.subHeader}>
         <button type="button" disabled={!ready} aria-label={t("back")} onClick={goBack}><ArrowLeft aria-hidden="true" /></button>
-        <h2>{t(mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h2>
+        <h2>{t(pathname === "/m/china-warehouse" ? "chinaWarehouseTitle" : pathname === "/m/ledger" ? "ledger" : mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h2>
       </div>}
     </div>
     {access.state === "error" ? <main className={styles.sessionStatus}>

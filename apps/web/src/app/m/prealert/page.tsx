@@ -1,8 +1,8 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useDemoState } from "../demo-state";
-import { createPrealertRequestId, limitPrealertRemark, prealertRemarkLimit, cargoTypes, warehouses, warehouseKeys, prealertIssues, type DraftIssue, type ProductDraft } from "../prealert-data";
+import { createPrealertRequestId, limitPrealertRemark, prealertRemarkLimit, cargoTypes, prealertWarehouses, normalizePrealertWarehouse, warehouseKeys, prealertIssues, type DraftIssue, type ProductDraft } from "../prealert-data";
 import { AddressPicker } from "./address-picker";
 import { useLanguage } from "../language-provider";
 import s from "../subpages.module.css";
@@ -13,6 +13,7 @@ export default function Page() {
   const [addressReady, setAddressReady] = useState(false);
   const [errors, setErrors] = useState<DraftIssue[]>([]);
   const router = useRouter();
+  useEffect(() => { setDraft(normalizePrealertWarehouse); }, [draft.warehouse, setDraft]);
   function product(id: number, patch: Partial<ProductDraft>) { setDraft(v => ({ ...v, products: v.products.map(p => p.id === id ? { ...p, ...patch } : p) })); }
   return <main className={s.content}><h2>{t("newPrealertTitle")}</h2><form noValidate onSubmit={e => {
     e.preventDefault();
@@ -23,7 +24,7 @@ export default function Page() {
     router.push("/m/prealert/review");
   }}>
     <fieldset className={s.card}><legend>{t("method")}</legend>
-      <label className={s.field}>{t("warehouse")} *<select required value={draft.warehouse} onChange={e => setDraft(v => ({ ...v, warehouse: e.target.value }))}><option value="">{t("prealertSelect")}</option>{warehouses.map(w => <option key={w} value={w}>{t(warehouseKeys[w])}</option>)}</select></label>
+      <label className={s.field}>{t("warehouse")} *<select required value={normalizePrealertWarehouse(draft).warehouse} onChange={e => setDraft(v => ({ ...v, warehouse: e.target.value }))}><option value="">{t("prealertSelect")}</option>{prealertWarehouses.map(w => <option key={w} value={w}>{t(warehouseKeys[w])}</option>)}</select></label>
       <label className={s.field}>{t("method")} *<select required value={draft.method} onChange={e => setDraft(v => ({ ...v, method: e.target.value as "" | "sea" | "land" }))}><option value="">{t("prealertSelect")}</option><option value="sea">{t("sea")}</option><option value="land">{t("road")}</option></select></label>
       <label className={s.field}>{t("prealertPackageUnit")}<select value={draft.packageUnit} onChange={e => setDraft(v => ({ ...v, packageUnit: e.target.value as "box" | "bag" }))}><option value="box">{t("boxes")}</option><option value="bag">{t("orderBags")}</option></select></label>
     </fieldset>

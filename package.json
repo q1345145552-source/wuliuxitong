@@ -18,6 +18,7 @@
     "db:studio": "prisma studio --schema=apps/api/prisma/schema.prisma",
     "db:seed": "tsx apps/api/prisma/seed.ts",
     "db:reset": "prisma migrate reset --schema=apps/api/prisma/schema.prisma",
+    "test:mobile-china-warehouse": "tsx scripts/test-mobile-china-warehouse.ts",
     "test:mobile-privacy": "tsx scripts/test-mobile-privacy.ts",
     "test:login-throttle": "tsx scripts/test-login-throttle.ts",
     "test:session-stability": "tsx scripts/test-session-stability.ts",

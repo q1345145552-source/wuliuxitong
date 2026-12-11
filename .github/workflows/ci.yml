@@ -448,6 +448,8 @@ jobs:
 
       - name: Test mobile notifications page
         run: npm run test:mobile-notifications-page
+      - name: Test Double H China warehouse address
+        run: npm run test:mobile-china-warehouse
       # Double H 首页宫格（第38轮）：没开放的五个入口变灰、带「Coming soon」、点不了；开放哪个只改 services.ts 的标记
       - name: Test Double H home services
         run: npm run test:mobile-home-services
