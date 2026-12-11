@@ -5,7 +5,7 @@ import ts from "typescript";
 import * as data from "../apps/web/src/app/m/prealert-data";
 import { dictionary, type Language } from "../apps/web/src/app/m/i18n";
 type Node = { type: any; props: any };
-let language: Language = "th", hooks: any[] = [], index = 0, tree: Node;
+let language: Language = "th", hooks: any[] = [], index = 0, tree: Node, effects: Array<() => void> = [];
 let draft = data.emptyPrealert(), attempt: data.PrealertAttempt | null = null;
 let submissions: data.PrealertAttempt[] = [], offline = false, back = 0, pushed = "";
 const setDraft = (v: any) => { draft = typeof v === "function" ? v(draft) : v; };
@@ -13,6 +13,10 @@ const state = () => ({ draft, setDraft, attempt, setAttempt: (v: any) => { attem
 const react = {
   useState(initial: any) { const i = index++; if (!(i in hooks)) hooks[i] = initial; return [hooks[i], (v: any) => { hooks[i] = typeof v === "function" ? v(hooks[i]) : v; }]; },
   useRef(initial: any) { const i = index++; return hooks[i] ??= { current: initial }; },
+  useEffect(fn: () => void, deps: any[]) {
+    const i = index++, old = hooks[i];
+    if (!old || deps.some((v, j) => !Object.is(v, old[j]))) { hooks[i] = deps; effects.push(fn); }
+  },
 };
 const jsx = (type: any, props: any) => ({ type, props });
 const AddressPicker = () => null;
@@ -39,7 +43,7 @@ function load(path: string) {
   return mod.exports.default;
 }
 const Form = load("apps/web/src/app/m/prealert/page.tsx"), Review = load("apps/web/src/app/m/prealert/review/page.tsx");
-function render(page: any) { index = 0; tree = page(); }
+function render(page: any) { index = 0; tree = page(); const pending = effects; effects = []; pending.forEach(fn => fn()); }
 function find(type: any, node: any = tree): Node[] {
   if (!node || typeof node !== "object") return [];
   if (Array.isArray(node)) return node.flatMap(n => find(type, n));
@@ -65,6 +69,9 @@ async function main() {
     draft.receiver = { id: "a", contactName: "Recipient", contactPhone: "0812345678", addressDetail: "Bangkok", isDefault: true };
     draft.products[0].itemName = "Cargo"; draft.products[0].quantity = "3";
     render(Form); find(AddressPicker)[0].props.onReady(true); render(Form);
+    assert.deepEqual(find("option", find("select")[0]).map(n => [n.props.value, text(n)]), [
+      ["", dictionary[lang].prealertSelect], ["wh_yiwu_01", dictionary[lang].warehouseYiwu], ["wh_guangzhou_01", dictionary[lang].warehouseGuangzhou],
+    ], "only the placeholder and the two shipping warehouses in each language");
     assert.equal(remark().props.required, undefined);
     assert.equal(remark().props.placeholder, dictionary[language].prealertRemarkPlaceholder);
     assert.equal(remark().props["aria-describedby"], "prealert-remark-count");
@@ -95,6 +102,37 @@ async function main() {
       attempt = { draft: { ...draft, remark: blank, warehouse: "wh_guangzhou_01", method: "sea", receiver: { id: "a" } as data.Address, products: [{ id: 1, itemName: "Cargo", quantity: "1", cargo: "normal", domestic: "" }] }, requestId: "blank-remark-request-01" };
       hooks = []; render(Review); assert.ok(!text(tree).includes(dictionary[language].prealertRemarkLabel));
     }
+    const valid = structuredClone(attempt!.draft);
+    for (const warehouse of ["wh_dongguan_01", "wh_shenzhen_01"]) {
+      const old = { ...structuredClone(valid), warehouse };
+      const count = submissions.length;
+      draft = structuredClone(old); attempt = null; hooks = []; pushed = "";
+      render(Form);
+      assert.equal(find("select")[0].props.value, "", "first render selects placeholder");
+      assert.deepEqual(draft, { ...old, warehouse: "" }, "only warehouse is reset in memory");
+      find(AddressPicker)[0].props.onReady(true); render(Form);
+      find("form")[0].props.onSubmit({ preventDefault() {} }); render(Form);
+      assert.equal(pushed, ""); assert.equal(attempt, null);
+      assert.ok(text(tree).includes(dictionary[language].prealertWarehouseRequired));
+      attempt = { draft: old, requestId: "legacy-warehouse-request-01" }; hooks = []; pushed = "";
+      render(Review);
+      assert.equal(button("prealertConfirm"), undefined, "no submit content for old review snapshot");
+      assert.equal(pushed, "/m/prealert"); assert.equal(attempt, null);
+      assert.deepEqual(draft, { ...old, warehouse: "" });
+      assert.equal(submissions.length, count);
+    }
+    for (const warehouse of data.prealertWarehouses) {
+      draft = { ...structuredClone(valid), warehouse }; attempt = null; hooks = [];
+      render(Form); find(AddressPicker)[0].props.onReady(true); render(Form);
+      language = lang === "th" ? "en" : "th"; render(Form);
+      assert.equal(find("select")[0].props.value, warehouse);
+      find("form")[0].props.onSubmit({ preventDefault() {} });
+      hooks = []; render(Review); button("edit").props.onClick(); hooks = []; render(Form);
+      assert.equal(find("select")[0].props.value, warehouse, "review/edit retains allowed warehouse");
+      language = lang;
+    }
+    attempt = null; hooks = []; pushed = ""; render(Review);
+    assert.equal(pushed, "/m/prealert", "direct URL without a snapshot returns to form");
   }
   const boundary = fs.readFileSync("apps/web/src/app/m/customer-memory-boundary.tsx", "utf8");
   assert.match(boundary, /MOBILE_CUSTOMER_CHANGED, changed/); assert.match(boundary, /HomeQueryProvider key=\{generation\}><DemoStateProvider>/);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { emptyPrealert, prealertIssues, prealertPayload, prealertError, createPrealertRequestId, submitPrealert } from "../apps/web/src/app/m/prealert-data";
+import { emptyPrealert, prealertIssues, prealertPayload, prealertError, createPrealertRequestId, submitPrealert, prealertWarehouses, warehouses, warehouseKeys, normalizePrealertWarehouse } from "../apps/web/src/app/m/prealert-data";
+import { chinaWarehouses } from "../apps/web/src/app/m/china-warehouses";
 import { saveCustomerSession } from "../apps/web/src/app/m/customer-session";
 import { MobileApiError } from "../apps/web/src/app/m/mobile-api";
 async function main() {
@@ -28,6 +29,23 @@ async function main() {
   const bodies:string[]=[]; let lost=true;
   globalThis.fetch=async(_input,init)=>{assert.equal(init?.method,"POST");assert.equal(JSON.parse(String(init?.body)).remark,"ระวังแตก 3 กล่อง","initial/retry requests retain the same remark");bodies.push(String(init?.body));if(lost){lost=false;throw new TypeError("lost");}return Response.json({code:"OK",data:{prealertId:"o",trackingNo:"GZ-test",createdAt:"today",alreadyCreated:true}});};
   const attempt={draft:structuredClone(d),requestId:id};
+  assert.deepEqual(prealertWarehouses, chinaWarehouses.map(w => w.warehouseId));
+  assert.deepEqual(prealertWarehouses, ["wh_yiwu_01", "wh_guangzhou_01"]);
+  assert.deepEqual(warehouses, ["wh_yiwu_01", "wh_guangzhou_01", "wh_dongguan_01", "wh_shenzhen_01"]);
+  for (const warehouse of ["wh_dongguan_01", "wh_shenzhen_01", "unknown"]) {
+    const old = { ...structuredClone(d), warehouse };
+    assert.ok(prealertIssues(old).some(i => i.key === "prealertWarehouseRequired"));
+    assert.deepEqual(normalizePrealertWarehouse(old), { ...old, warehouse: "" });
+    const before = bodies.length;
+    assert.throws(() => submitPrealert({ draft: old, requestId: id }), e => e instanceof MobileApiError && e.status === 400);
+    assert.equal(bodies.length, before, "invalid warehouse never reaches fetch");
+    if (warehouse !== "unknown") assert.ok(warehouseKeys[warehouse], "historical warehouse label retained");
+  }
+  for (const warehouse of prealertWarehouses) {
+    const valid = { ...d, warehouse };
+    assert.equal(normalizePrealertWarehouse(valid), valid);
+    assert.equal(prealertPayload(valid, id).warehouseId, warehouse);
+  }
   await assert.rejects(submitPrealert(attempt),e=>e instanceof MobileApiError&&e.kind==="connection");
   d.products[0].quantity="99";
   const result=await submitPrealert(attempt); assert.equal(result.trackingNo,"GZ-test");assert.equal(bodies[0],bodies[1]);

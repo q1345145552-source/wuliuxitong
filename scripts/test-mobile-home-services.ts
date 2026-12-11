@@ -9,27 +9,34 @@ import { mobileServices } from "../apps/web/src/app/m/services";
 
 // Double H home grid: services that are not open yet are grey, carry "Coming soon" and cannot be tapped.
 const root = "apps/web/src/app/m/";
-const closed = ["bills", "recharge", "ledger", "consolidation", "containers"];
-const open = ["orders", "addresses", "prealert"];
+const closed = ["bills", "recharge", "consolidation", "containers"];
+const placeholders = [...closed, "ledger"];
+const open = ["orders", "china-warehouse", "addresses", "prealert"];
 
-// The list itself: order, icons and names unchanged; one flag decides what is open.
-assert.deepEqual(mobileServices.map(service => service.path), ["orders", "bills", "addresses", "prealert", "recharge", "ledger", "consolidation", "containers"]);
-assert.deepEqual(mobileServices.map(service => service.key), ["tracking", "bills", "addresses", "prealert", "recharge", "ledger", "consolidation", "containers"]);
-assert.deepEqual(mobileServices.map(service => service.icon), ["tracking", "bills", "addresses", "prealert", "recharge", "ledger", "consolidation", "road"]);
+// Eight services: insert the warehouse second, remove ledger, preserve every other entry.
+assert.deepEqual(mobileServices.map(service => service.path), ["orders", "china-warehouse", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
+assert.deepEqual(mobileServices.map(service => service.key), ["tracking", "chinaWarehouseEntry", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
+assert.deepEqual(mobileServices.map(service => service.icon), ["tracking", "warehouse", "bills", "addresses", "prealert", "recharge", "consolidation", "road"]);
 assert.deepEqual(mobileServices.filter(service => !service.open).map(service => service.path), closed);
 assert.deepEqual(mobileServices.filter(service => service.open).map(service => service.path), open);
 
+assert.equal(messages.th.chinaWarehouseEntry, "ที่อยู่โกดังจีน");
+assert.equal(messages.en.chinaWarehouseEntry, "China warehouse");
 assert.equal(messages.th.comingSoon, "เร็วๆ นี้");
 assert.equal(messages.en.comingSoon, "Coming soon");
 
 // Typing the address of a closed service still lands on its own page (the placeholder), with a title in the shell.
-for (const path of closed) {
+for (const path of placeholders) {
   assert.ok(existsSync(`${root}${path}/page.tsx`), path);
   // Every closed page shows the same "Not available yet" explanation, titled with its own name.
-  const key = mobileServices.find(service => service.path === path)?.key;
+  const key = mobileServices.find(service => service.path === path)?.key ?? "ledger";
   assert.ok(readFileSync(`${root}${path}/page.tsx`, "utf8").includes(`<ServicePlaceholder title="${key}" unavailable />`), path);
 }
 assert.match(readFileSync(root + "mobile-shell.tsx", "utf8"), /mobileServices\.find\(\(service\) => pathname === `\/m\/\$\{service\.path\}`\)\?\.key/);
+const shell = readFileSync(root + "mobile-shell.tsx", "utf8");
+assert.match(shell, /pathname === "\/m\/ledger" \? "ledger"/);
+assert.match(shell, /pathname === "\/m\/china-warehouse" \? "chinaWarehouseTitle"/);
+assert.deepEqual(mobileServices.map(service => service.tone), ["gold", "blue", "blue", "green", "gold", "blue", "gold", "blue"]);
 
 // Render the real home page in both languages.
 const webRequire = createRequire(resolve("apps/web/package.json"));
@@ -39,6 +46,17 @@ const pageCode = ts.transpileModule(readFileSync(root + "page.tsx", "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 const css = new Proxy({}, { get: (_target, name) => String(name) });
+
+// Render the actual vector icons too: the warehouse must exist and differ from the recipient pin.
+const iconExports: Record<string, any> = {};
+runInNewContext(ts.transpileModule(readFileSync(root + "home-art.tsx", "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+}).outputText, { exports: iconExports, require: webRequire });
+const warehouseIcon = renderToStaticMarkup(React.createElement(iconExports.ServiceIcon, { name: "warehouse" }));
+const addressIcon = renderToStaticMarkup(React.createElement(iconExports.ServiceIcon, { name: "addresses" }));
+assert.match(warehouseIcon, /<path /);
+assert.notEqual(warehouseIcon, addressIcon);
+assert.ok(warehouseIcon.includes('stroke-width="1.5"') && warehouseIcon.includes('stroke="currentColor"'));
 
 function renderHome(language: "th" | "en", services: unknown = mobileServices): string {
   const pageExports: Record<string, () => unknown> = {};
@@ -69,6 +87,7 @@ function gridItems(html: string): string[] {
 for (const language of ["th", "en"] as const) {
   const html = renderHome(language);
   const items = gridItems(html);
+  assert.ok(!items.join("").includes(messages[language].ledger), "Ledger has no home entry");
   assert.equal(items.length, 8, "All eight services stay on the home page");
   mobileServices.forEach((service, index) => {
     const item = items[index];

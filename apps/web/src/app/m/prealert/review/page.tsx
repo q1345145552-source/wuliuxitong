@@ -1,9 +1,9 @@
 "use client";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useDemoState } from "../../demo-state";
-import { emptyPrealert, prealertIssues, prealertError, submitPrealert, warehouseKeys } from "../../prealert-data";
+import { emptyPrealert, normalizePrealertWarehouse, prealertIssues, prealertError, submitPrealert, warehouseKeys } from "../../prealert-data";
 import { emptyOrdersCache, useOrdersState } from "../../orders-state";
 import { useLanguage } from "../../language-provider";
 import { mobileUnitKey } from "../../orders-data";
@@ -18,6 +18,11 @@ export default function Page() {
   const locked = useRef(false);
   const router = useRouter();
   const draft = attempt?.draft;
+  useEffect(() => {
+    if (attempt?.result || (draft && !prealertIssues(draft).length)) return;
+    if (draft) { setDraft(normalizePrealertWarehouse(draft)); setAttempt(null); }
+    router.replace("/m/prealert");
+  }, [attempt, draft, setDraft, setAttempt, router]);
   async function submit() {
     if (locked.current || !attempt || attempt.result || prealertIssues(attempt.draft).length) return;
     locked.current = true; setBusy(true); setError(null);
