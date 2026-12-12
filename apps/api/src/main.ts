@@ -5,6 +5,9 @@ import { registerClientAiRoutes } from "./modules/ai";
 import { registerAdminOpsRoutes } from "./modules/admin-ops/routes";
 import { registerAuthRoutes } from "./modules/auth/routes";
 import { registerClientNotificationRoutes } from "./modules/client-notifications/routes";
+import { registerPushDeviceRoutes } from "./modules/push-devices/routes";
+import { logPushChannelStatus } from "./modules/push-devices/config";
+import { startShipmentStatusPushScheduler, stopShipmentStatusPushScheduler } from "./modules/push-devices/shipment-status-push";
 import { registerClientAddressRoutes } from "./modules/client-addresses/routes";
 import { registerClientComplianceRoutes } from "./modules/client-compliance/routes";
 import { registerWalletAdjustRoutes } from "./modules/wallet/admin-adjust-routes";
@@ -64,6 +67,13 @@ registerOrderRoutes(app);
 registerShipmentRoutes(app);
 registerClientAddressRoutes(app);
 registerClientNotificationRoutes(app);
+// Double H App 手机推送（2026-12-12）：登记 / 注销手机的推送地址、读改通知开关
+registerPushDeviceRoutes(app);
+// 谷歌（安卓）、苹果两家推送通道各记一句：开了没有、没开缺哪几项配置（APP_PUSH_*，见 env.example）。没配不影响别的功能
+logPushChannelStatus();
+// 货物状态推送（第 53 轮）：每分钟检查一次新出现的状态记录，给货主的手机发推送；不碰任何推进状态的入口。
+// 开关 APP_PUSH_SHIPMENT_STATUS=off 整个关掉（默认开）；它出任何错都自己接住，不影响别的功能
+startShipmentStatusPushScheduler();
 registerClientComplianceRoutes(app);
 // 客户余额：管理员加 / 减 / 冲掉，员工和管理员按客户看流水（2026-11-27，财务系统2 ADR 0191 第 2 轮）
 registerWalletAdjustRoutes(app);
@@ -131,11 +141,15 @@ process.on("uncaughtException", (error) => {
 // 优雅停机
 process.on("SIGINT", async () => {
   logger.info("SIGINT received, closing Prisma...");
+  // 先让货物状态推送的定时检查停下来（不再开新的；正在跑的最多等 3 秒），再断数据库
+  await stopShipmentStatusPushScheduler();
   await prisma.$disconnect();
   process.exit(0);
 });
 process.on("SIGTERM", async () => {
   logger.info("SIGTERM received, closing Prisma...");
+  // 先让货物状态推送的定时检查停下来（不再开新的；正在跑的最多等 3 秒），再断数据库
+  await stopShipmentStatusPushScheduler();
   await prisma.$disconnect();
   process.exit(0);
 });

@@ -1,12 +1,9 @@
 import type { MinimalHttpApp } from "../../server";
 import { prisma } from "../../db/prisma";
 import { ok, requireRole } from "../core/http-utils";
-import { EXCLUDE_FCL_ORDER } from "../core/fcl-scope";
 import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
-
-const NOTIFICATION_STATUSES = [
-  "inWarehouseCN", "departed", "inVietnam", "customsCleared", "inWarehouseTH", "outForDelivery", "delivered",
-];
+// 七个步骤、订单范围、父单同一步去重：和货物状态推送（push-devices/shipment-status-push.ts）共用一份口径
+import { NOTIFIABLE_ORDER, NOTIFICATION_STATUSES, stepsCoveredByChildren } from "./scope";
 
 export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
   app.get("/client/notifications", async (req, res) => {
@@ -18,8 +15,7 @@ export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
     const orderScope = {
       companyId: auth.companyId,
       clientId: auth.userId,
-      approvalStatus: { in: ["approved", "shipped", "received"] },
-      AND: [EXCLUDE_FCL_ORDER],
+      ...NOTIFIABLE_ORDER,
     };
     // 子单已有的步骤由子单各自通知，父单同一步不重复。历史子单步骤也算，
     // 避免父单后来补记该步骤又发一份；父单独有的早期步骤仍可显示。
@@ -34,12 +30,10 @@ export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
         },
       },
     });
-    const parentSteps = NOTIFICATION_STATUSES.map((status) => ({
-      toStatus: status,
-      shipment: { trackingNo: { in: [...new Set(children
-        .filter((child) => child.statusLogs.some((log) => log.toStatus === status))
-        .map((child) => child.parentTrackingNo!))] } },
-    })).filter((step) => step.shipment.trackingNo.in.length > 0);
+    const parentSteps = stepsCoveredByChildren(children).map((step) => ({
+      toStatus: step.toStatus,
+      shipment: { trackingNo: { in: step.parentTrackingNos } },
+    }));
 
     const logs = await prisma.statusLog.findMany({
       where: {

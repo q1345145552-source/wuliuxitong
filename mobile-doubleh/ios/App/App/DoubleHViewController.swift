@@ -7,8 +7,10 @@ final class DoubleHViewController: CAPBridgeViewController {
     private var navigationDelegate: DoubleHNavigationDelegate?
 
     override func capacitorDidLoad() {
+        // 外壳自己写的部件不在 SPM 包里，要在这里登记，页面才能用 Capacitor.Plugins.DhPush。
+        bridge?.registerPluginInstance(DhPushPlugin())
         if let original = webView?.navigationDelegate {
-            let delegate = DoubleHNavigationDelegate(original: original)
+            let delegate = DoubleHNavigationDelegate(original: original, siteURL: bridge?.config.serverURL)
             navigationDelegate = delegate
             webView?.navigationDelegate = delegate
         }
@@ -30,9 +32,12 @@ final class DoubleHViewController: CAPBridgeViewController {
 // WebViewDelegationHandler would lose its bridge and loading-state association.
 private final class DoubleHNavigationDelegate: NSObject, WKNavigationDelegate {
     private let original: WKNavigationDelegate
+    // capacitor.config.json 的 server.url（…/m）。
+    private let siteURL: URL?
 
-    init(original: WKNavigationDelegate) {
+    init(original: WKNavigationDelegate, siteURL: URL?) {
         self.original = original
+        self.siteURL = siteURL
         super.init()
     }
 
@@ -44,6 +49,37 @@ private final class DoubleHNavigationDelegate: NSObject, WKNavigationDelegate {
 
     override func forwardingTarget(for selector: Selector!) -> Any? {
         original.responds(to: selector) ? original : super.forwardingTarget(for: selector)
+    }
+
+    private func origin(_ url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else { return nil }
+        return "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
+    }
+
+    // 电话、邮件、LINE、地图和别的网站：Capacitor 自带的处理已经交给系统（UIApplication.open）并取消
+    // 页面跳转，这里原样转交，不重复实现。只补它对“自己网站”的两处判断：它只认以 server.url（…/m）
+    // 开头的地址，同一网站的其他路径会被送去 Safari；新窗口链接（target="_blank"、window.open）即使是
+    // 自己网站也会被送去 Safari。同一网站（协议、主机、端口都相同）的页面一律留在 App 里。
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = navigationAction.request.url, let site = siteURL,
+           let target = origin(url), target == origin(site),
+           !url.path.hasPrefix(CapacitorBridge.httpInterceptorStartIdentifier) {
+            guard let frame = navigationAction.targetFrame else {
+                // 没有可用的新窗口：取消后在当前页面打开。
+                decisionHandler(.cancel)
+                webView.load(navigationAction.request)
+                return
+            }
+            if frame.isMainFrame, !url.absoluteString.hasPrefix(site.absoluteString) {
+                decisionHandler(.allow)
+                return
+            }
+        }
+        if original.webView?(webView, decidePolicyFor: navigationAction, decisionHandler: decisionHandler) == nil {
+            decisionHandler(.allow)
+        }
     }
 
     private func shouldIgnore(_ error: Error) -> Bool {

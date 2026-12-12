@@ -25,6 +25,17 @@
 
         </activity>
 
+        <!-- 推送（第55轮）：通知栏小图标（白色剪影）、品牌色、默认通知分组（MainActivity 建） -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_doubleh" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/dh_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="@string/default_notification_channel_id" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -46,4 +57,6 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 安卓 13 起要客户同意才能弹通知（页面调用 PushNotifications.requestPermissions 时才问） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

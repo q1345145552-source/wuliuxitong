@@ -44,6 +44,7 @@ import { checkRateLimit, rateLimitKey } from "../core/rate-limit";
 import { deleteImageFile, saveImageToDisk } from "../orders/image-storage";
 import { passwordFingerprint } from "../auth/token";
 import { currentPushConfig, notifyChatMessage, parsePushSubscription } from "./push";
+import { notifyChatReplyPush } from "../push-devices/chat-reply-push";
 import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
 
 /** 订单上产品行的名字（只要名字和顺序）：「选运单」的标题按全部产品名拼，跟三端运单列表同一个口径（2026-10-08 模拟数据测试） */
@@ -930,6 +931,9 @@ export function registerCsChatRoutes(app: MinimalHttpApp): void {
     const limited = sendRateLimited(auth.userId, parsed.image !== null);
     if (limited) { fail(res, 429, "BAD_REQUEST", limited); return; }
     const { msg, preview } = await sendMessage({ companyId: auth.companyId, clientId: found.clientId, sender: auth, staffName: auth.name || null, ...parsed });
+    /* 客户装了 Double H App 的手机推送（2026-12-12，手机推送第 54 轮）：消息存下来了才到这一行；固定文字、不带原文，同一位客户 60 秒最多一次。
+       不等、不抛错；和下面浏览器那一套各发各的（那一套没配置时自己直接返回，不影响这一条） */
+    notifyChatReplyPush({ companyId: auth.companyId, clientId: found.clientId });
     notifyChatMessage({ companyId: auth.companyId, clientId: found.clientId, fromRole: auth.role, preview });
     const live = await loadRefLive(auth.companyId, found.clientId, [msg]);
     ok(res, { message: toWireMessage(msg, auth, live) });

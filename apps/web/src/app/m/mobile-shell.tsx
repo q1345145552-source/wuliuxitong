@@ -11,6 +11,7 @@ import { readCustomerSession } from "./customer-session";
 import { NotificationProvider, useNotifications } from "./notification-provider";
 import { notificationBadge } from "./notification-store";
 import { useChatUnread } from "./use-chat-unread";
+import { PUSH_OPENED, setPushContext, startPush, takePushOpened } from "./push";
 
 const tabs = [
   { href: "/m", key: "home", Icon: Home },
@@ -33,12 +34,14 @@ function NotificationBadge() {
 }
 
 export function MobileShell({ children }: { children: ReactNode }) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const pathname = usePathname();
   const router = useRouter();
   const access = useCustomerAccess(pathname);
   const initialized = useRef(false);
   const pendingEntry = useRef<string | null>(null);
+  const unwinding = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [pushOpened, setPushOpened] = useState(0);
   const [ready, setReady] = useState(false);
   const isPrivacy = pathname === "/m/privacy";
   const lastPath = useRef(pathname);
@@ -74,12 +77,50 @@ export function MobileShell({ children }: { children: ReactNode }) {
       if (pathname === "/m") {
         const target = pendingEntry.current;
         pendingEntry.current = null;
-        router.push(target);
+        clearTimeout(unwinding.current);
+        unwinding.current = undefined;
+        if (target !== "/m") { router.push(target); return; }
+      } else {
+        // An opened push is stepping back to home from a deeper page.
+        if (unwinding.current) router.back();
+        return;
       }
-      return;
     }
     setReady(true);
   }, [pathname, router, access.state]);
+
+  // Push: the listeners attach once for the life of the layout, as early as it mounts.
+  useEffect(() => {
+    const opened = () => setPushOpened(value => value + 1);
+    window.addEventListener(PUSH_OPENED, opened);
+    startPush();
+    return () => window.removeEventListener(PUSH_OPENED, opened);
+  }, []);
+  useEffect(() => {
+    setPushContext(access.state === "allowed" && !isPrivacy && !isLogin, language);
+  }, [access.state, isPrivacy, isLogin, language]);
+  // An opened push goes to its page with home directly underneath, so Back returns to home.
+  // Before sign-in the page waits in memory and is opened here once the customer is admitted.
+  useEffect(() => {
+    if (access.state !== "allowed" || !ready || isPrivacy || isLogin || pendingEntry.current) return;
+    const target = takePushOpened();
+    if (!target || target === pathname + window.location.search) return;
+    if (pathname === "/m") router.push(target);
+    else if (isTab) { if (target === "/m") router.back(); else router.replace(target); }
+    else {
+      pendingEntry.current = target;
+      setReady(false);
+      // History without home underneath cannot be unwound: open the page in place instead.
+      unwinding.current = setTimeout(() => {
+        unwinding.current = undefined;
+        if (!pendingEntry.current) return;
+        pendingEntry.current = null;
+        setReady(true);
+        router.replace(target);
+      }, 2000);
+      router.back();
+    }
+  }, [pushOpened, access.state, ready, isPrivacy, isLogin, isTab, pathname, router]);
 
   const goBack = useCallback(() => {
     if (isPrivacy && !privacyFrom.current) router.replace(readCustomerSession() ? "/m" : "/m/login");

@@ -1,6 +1,7 @@
 import { watchChatForeground } from "./chat";
 import type { Language } from "./i18n";
 import { MobileApiError, requestMobileApi } from "./mobile-api";
+import { NOTIFICATION_STATUSES } from "../../../../../packages/shared-types/notification-steps";
 
 export type MobileNotification = {
   id: string;
@@ -11,7 +12,8 @@ export type MobileNotification = {
   /** All product names of the order (a child shipment shows its order's). Null when there is none. */
   itemName: string | null;
 };
-const statuses = new Set(["inWarehouseCN", "departed", "inVietnam", "customsCleared", "inWarehouseTH", "outForDelivery", "delivered"]);
+// The seven notification steps: the same list the backend query and the push messages use.
+const statuses = new Set<string>(NOTIFICATION_STATUSES);
 
 export async function fetchMobileNotifications(signal: AbortSignal): Promise<MobileNotification[]> {
   const data = await requestMobileApi<{ items: (Omit<MobileNotification, "itemName"> & { itemName?: unknown })[] }>("/client/notifications", { signal });

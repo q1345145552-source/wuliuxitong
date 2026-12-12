@@ -926,6 +926,72 @@ model CsPushSubscription {
   @@map("cs_push_subscriptions")
 }
 
+/// Double H App 的手机推送地址（2026-12-12 手机推送第 51 轮）。跟上面「浏览器系统通知」是两套，互不相干。
+/// 一台手机一行（token 全库唯一）；同一台手机换了一位客户登录，这一行改归新的客户（重新登记时按 token 覆盖）。
+/// 只有客户（role=client）会有行；同一位客户最多留 10 台，超过时删最久没用过的（modules/push-devices）。
+model PushDevice {
+  id         String   @id @default(cuid())
+  companyId  String   @map("company_id")
+  clientId   String   @map("client_id")
+  /// android | ios
+  platform   String
+  /// 谷歌 / 苹果给这台手机的推送地址。等同于这台手机的收件地址：任何接口都不原样返回、日志里不整段打印
+  token      String   @unique
+  /// App 当时用的语言：th | en（没给或给错按 th）。推送文字跟它走
+  locale     String   @default("th")
+  /// App 版本，只是记录用（最长 32 个字，超了截短）
+  appVersion String?  @map("app_version")
+  /// 登记时这个账号的密码指纹（跟登录令牌里的 pv 同一个算法，auth/token.ts）：改过密码就对不上，这台手机不再推
+  passwordFp String   @map("password_fp")
+  /// 登记时间（这台手机归到现在这位客户名下的那一刻；换人登录会重记）
+  createdAt  DateTime @default(now()) @map("created_at")
+  /// 最近一次使用（每次登记都更新；超过 10 台时按它删最久没用的）
+  lastUsedAt DateTime @default(now()) @map("last_used_at")
+  /// 还没看的推送条数（2026-12-12 第 52 轮，桌面图标上的未读数字）：每成功发出一条加一，手机重新登记（App 打开）时清零。
+  /// 给苹果手机发推送时带上「这个数 + 1」当角标（modules/push-devices/send.ts）
+  unreadCount Int     @default(0) @map("unread_count")
+
+  @@index([companyId, clientId])
+  @@map("push_devices")
+}
+
+/// Double H App 的通知开关（2026-12-12 手机推送第 51 轮）：每位客户一行。
+/// 没有行 = 全按默认值：货物状态开、客服回复开、上新关（上新是推广类，必须客户自己同意才开）。
+model PushPreference {
+  id             String   @id @default(cuid())
+  companyId      String   @map("company_id")
+  clientId       String   @map("client_id")
+  /// 货物状态
+  shipmentStatus Boolean  @default(true) @map("shipment_status")
+  /// 客服回复
+  chatReply      Boolean  @default(true) @map("chat_reply")
+  /// 上新
+  newArrivals    Boolean  @default(false) @map("new_arrivals")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([companyId, clientId])
+  @@map("push_preferences")
+}
+
+/// Double H App 货物状态推送「处理过的状态记录」（2026-12-12 手机推送第 53 轮，modules/push-devices/shipment-status-push.ts）。
+/// 后台每分钟检查一次新出现的状态记录（status_logs）给货主发推送；每处理一条就在这里占一行，
+/// 靠主键唯一保证「每条状态记录只推一次」（先占位、占到了才发；后台重启、两个后台同时在跑都不会重复）。
+/// 不该推的（整柜、没审核通过、父单被子单盖掉的那一步、客户没登记手机）也照样占一行：以后不会突然补发。
+/// 处理过的行留 7 天后清掉（对应的状态记录还在最近 24 小时窗口里的不清）。
+/// 另有一行固定的 status_log_id = "__shipment_push_started__"：表示「这个检查已经开始接管」，
+/// 没有这一行（第一次上线、或者用配置关掉过）时下一次检查只记不推。这一行不清。
+/// 只经那个文件读写；跟 status_logs 没有外键（状态记录被删不影响这里，到期自己清）。
+model PushStatusLogMark {
+  /// 状态记录的编号（status_logs.id）
+  statusLogId String   @id @map("status_log_id")
+  /// 处理的时刻
+  handledAt   DateTime @default(now()) @map("handled_at")
+
+  @@index([handledAt])
+  @@map("push_status_log_marks")
+}
+
 /// 业务单号「已经发到第几号」（2026-09-29 老板选 A）：号只往上加，删掉最新那张单也不回收。
 /// 原来一律按「现有最大号 + 1」发，删掉最新一张，下一张新单就拿回同一个号 ——
 /// 客户余额流水里同一个单号对着两张不同的单（一张删了退了款、一张还在用），对账看不懂。

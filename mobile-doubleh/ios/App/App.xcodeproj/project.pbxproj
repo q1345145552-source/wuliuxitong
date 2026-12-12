@@ -20,6 +20,7 @@
 		DD1000000000000000000001 = {isa = PBXBuildFile; fileRef = DD0000000000000000000001; };
 		DD1000000000000000000002 = {isa = PBXBuildFile; fileRef = DD0000000000000000000002; };
 		DD1000000000000000000003 = {isa = PBXBuildFile; fileRef = DD0000000000000000000003; };
+		DD1000000000000000000004 = {isa = PBXBuildFile; fileRef = DD0000000000000000000004; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -38,6 +39,9 @@
 		DD0000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = text.xml; path = "PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
 		DD0000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = folder; path = "th.lproj"; sourceTree = "<group>"; };
 		DD0000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = folder; path = "en.lproj"; sourceTree = "<group>"; };
+		DD0000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DhPushPlugin.swift"; sourceTree = "<group>"; };
+		DD0000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "AppDebug.entitlements"; sourceTree = "<group>"; };
+		DD0000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "AppRelease.entitlements"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -72,6 +76,9 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				DD0000000000000000000006,
+				DD0000000000000000000005,
+				DD0000000000000000000004,
 				DD0000000000000000000003,
 				DD0000000000000000000002,
 				DD0000000000000000000001,
@@ -190,6 +197,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD1000000000000000000004,
 				DD1000000000000000000000,
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
@@ -338,15 +346,16 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				OTHER_SWIFT_FLAGS = "$(inherited) -DDEBUG";
+				CODE_SIGN_ENTITLEMENTS = App/AppDebug.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.doubleh.logistics.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -366,14 +375,15 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
+				CODE_SIGN_ENTITLEMENTS = App/AppRelease.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.doubleh.logistics;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";

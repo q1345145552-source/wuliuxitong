@@ -9,4 +9,4 @@ exec xcodebuild -IDEPackageSupportDisableManifestSandbox=YES \
   -project ios/App/App.xcodeproj -scheme App -configuration "${1:-Debug}" \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath ios/build -clonedSourcePackagesDirPath ios/build/spm \
-  -packageCachePath "$PWD/ios/build/PackageCache" CODE_SIGNING_ALLOWED=NO build
+  -packageCachePath "$PWD/ios/build/PackageCache" CODE_SIGN_IDENTITY=- build

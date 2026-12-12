@@ -13,7 +13,8 @@ const keys = (entries: Record<string, string>) => Object.keys(entries).filter(ke
 assert.deepEqual(keys(messages.th), keys(messages.en), "Both languages must have every corresponding heading and paragraph");
 for (const language of [messages.th, messages.en]) {
   const paragraphs = keys(language).filter(key => key !== "privacyTitle" && key !== "privacyEffective" && !key.endsWith("Title"));
-  assert.equal(paragraphs.length, 10);
+  assert.equal(paragraphs.length, 11);
+  assert.match((language as Record<string, string>).privacyPush, /Apple.*Google/s);
   for (const key of keys(language)) assert.ok((language as Record<string, string>)[key].trim(), key);
 }
 assert.deepEqual(legalInfo, {
@@ -61,4 +62,4 @@ for (const path of ["login/page.tsx", "account/page.tsx"]) assert.match(readFile
 const access = readFileSync(root + "use-customer-access.ts", "utf8");
 assert.match(access, /if \(window.location.pathname === "\/m\/privacy"\) return;/);
 assert.match(readFileSync(root + "mobile-shell.tsx", "utf8"), /useChatUnread\(pathname, access.state === "allowed" && !isPrivacy\)/);
-console.log("✓ Public privacy page, ten bilingual paragraphs, exact non-placeholder company details, rendered Thai/English addresses and names, website/mailto links and public request guards");
+console.log("✓ Public privacy page, eleven bilingual paragraphs (including push notifications), exact non-placeholder company details, rendered Thai/English addresses and names, website/mailto links and public request guards");

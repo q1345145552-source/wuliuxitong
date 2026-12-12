@@ -2,4 +2,6 @@
 <resources>
     <string name="package_name">com.doubleh.logistics</string>
     <string name="custom_url_scheme">com.doubleh.logistics</string>
+    <string name="default_notification_channel_id">doubleh_default</string>
+    <string name="default_notification_channel_name">การแจ้งเตือน Double H</string>
 </resources>

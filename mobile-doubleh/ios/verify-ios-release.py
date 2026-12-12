@@ -24,6 +24,14 @@ if any(config.get(platform, {}).get('webContentsDebuggingEnabled') for platform 
     errors.append('capacitor.config.json 开了网页调试口')
 if str(info.get('CAPACITOR_DEBUG', '')).lower() in ['1', 'true', 'yes']:
     errors.append('Info.plist 开了 CAPACITOR_DEBUG')
+# 推送环境：正式版只能是正式环境（看本次构建实际使用的能力文件）。
+entitlements = os.environ.get('CODE_SIGN_ENTITLEMENTS')
+if not entitlements:
+    errors.append('没有配置推送能力文件 CODE_SIGN_ENTITLEMENTS')
+else:
+    with (Path(os.environ['PROJECT_DIR']) / entitlements).open('rb') as file:
+        if plistlib.load(file).get('aps-environment') != 'production':
+            errors.append('推送环境 aps-environment 必须是 production')
 if errors:
     for error in errors:
         print('error: Double H 正式包配置不对：' + error, file=sys.stderr)

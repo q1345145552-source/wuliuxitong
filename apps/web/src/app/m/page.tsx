@@ -10,6 +10,7 @@ import { RecentOrders } from "./recent-orders";
 import { readCustomerSession } from "./customer-session";
 import { mobileServices } from "./services";
 import { FreightArt, ServiceIcon } from "./home-art";
+import { PushPromptCard } from "./push-ui";
 import styles from "./page.module.css";
 
 export default function MobileHome() {
@@ -35,6 +36,7 @@ export default function MobileHome() {
       <span className={styles.avatar} aria-hidden="true">H</span>
       <div><p>{t("welcome")}</p><h2>{customer.userId}</h2></div>
     </section>
+    <PushPromptCard />
     <form className={styles.trackForm} onSubmit={track} noValidate>
       <label className={styles.inputLabel} htmlFor="home-tracking">{t("trackPlaceholder")}</label>
       <div className={styles.searchBox}>

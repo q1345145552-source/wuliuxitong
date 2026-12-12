@@ -1,0 +1,4 @@
+{
+  "Simulator Target Bundle": "com.doubleh.logistics.dev",
+  "aps": { "badge": 0 }
+}

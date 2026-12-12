@@ -11,3 +11,7 @@ ios/build/
 *.xcuserstate
 *.ipa
 *.dSYM/
+
+# 谷歌推送配置文件由负责人提供，不进版本管理
+google-services.json
+GoogleService-Info.plist

@@ -69,6 +69,7 @@ function renderHome(language: "th" | "en", services: unknown = mobileServices): 
       if (name === "./home-query-provider") return { useHomeQuery: () => ({ query: "", setQuery() {} }) };
       if (name === "./demo-state") return { useDemoState: () => ({ setList() {} }) };
       if (name === "./recent-orders") return { RecentOrders: () => null };
+      if (name === "./push-ui") return { PushPromptCard: () => null };
       if (name === "./customer-session") return { readCustomerSession: () => ({ userId: "QA001" }) };
       if (name === "./services") return { mobileServices: services };
       if (name === "./home-art") return { FreightArt: () => null, ServiceIcon: ({ name: icon }: { name: string }) => React.createElement("svg", { "data-icon": icon }) };

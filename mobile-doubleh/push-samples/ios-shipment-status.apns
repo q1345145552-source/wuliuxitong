@@ -1,0 +1,10 @@
+{
+  "Simulator Target Bundle": "com.doubleh.logistics.dev",
+  "aps": {
+    "alert": { "title": "DHQAC10001", "body": "พัสดุของคุณถึงโกดังไทยแล้ว (ตัวอย่างทดสอบ)" },
+    "badge": 3,
+    "sound": "default"
+  },
+  "category": "shipmentStatus",
+  "path": "/m/orders/DHQAC10001"
+}

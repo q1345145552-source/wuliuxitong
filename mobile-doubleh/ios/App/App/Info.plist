@@ -65,9 +65,9 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>ใช้กล้องเพื่อส่งรูปภาพในข้อความถึงฝ่ายบริการลูกค้า / Take photos to send in customer service messages.</string>
+	<string>ใช้กล้องเพื่อถ่ายรูปสินค้าหรือเอกสารส่งให้ Double H / Take photos of goods or documents to send to Double H.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>เลือกรูปภาพเพื่อส่งในข้อความถึงฝ่ายบริการลูกค้า / Select photos to send in customer service messages.</string>
+	<string>เลือกรูปภาพสินค้าหรือเอกสารเพื่อส่งให้ Double H / Select photos of goods or documents to send to Double H.</string>
 	<key>UIStatusBarStyle</key>
 	<string>UIStatusBarStyleLightContent</string>
 #if DH_DEBUG
