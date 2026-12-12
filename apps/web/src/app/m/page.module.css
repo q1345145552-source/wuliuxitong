@@ -108,3 +108,13 @@
 
 .tabIcon { position: relative; display: inline-flex; }
 .unread { position: absolute; top: -9px; left: 15px; min-width: 18px; padding: 0 5px; border-radius: 12px; background: #b54331; color: #fff; font-size: 10px; line-height: 18px; text-align: center; }
+
+/* Push opt-in card on the home page (new App only). */
+.pushCard { margin: 0 0 18px; padding: 14px 16px; border: 1px solid #60768a !important; border-radius: 14px; background: #30465d !important; box-shadow: none !important; min-width: 0; }
+.pushCard h2 { margin: 0; color: #fff; font-size: 15px; line-height: 1.6; }
+.pushCard p { margin: 4px 0 12px; color: #cad6e2; font-size: 12px; }
+.pushCard div { display: flex; flex-wrap: wrap; gap: 8px; }
+.page .pushCard button { flex: 1 1 120px; min-width: 0; min-height: 44px; padding: 8px 14px; border: 1px solid #60768a; border-radius: 8px; background: transparent !important; color: #fff !important; font: inherit; font-size: 13px; line-height: 1.6; cursor: pointer; white-space: normal; }
+.page .pushCard button:first-child { border-color: #ead9c3; background: #ead9c3 !important; color: #24394e !important; }
+.page .pushCard button:disabled { cursor: default; opacity: .7; }
+.page .pushCard button:focus-visible { outline: 3px solid #9dc9e5; outline-offset: 2px; }

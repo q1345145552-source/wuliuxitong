@@ -1,4 +1,5 @@
 import { clearCustomerSession, readCustomerSession } from "./customer-session";
+import { releasePushDevice } from "./push";
 
 let pending: Promise<void> | null = null;
 
@@ -9,6 +10,9 @@ export function logoutCustomer(): Promise<void> {
   const session = readCustomerSession();
   if (!session) return Promise.resolve();
   pending = (async () => {
+    // In the App, take this phone off the account first. Bounded and never throws, so sign-out always continues.
+    const release = releasePushDevice();
+    if (release) await release;
     try {
       await fetch("/auth/logout", {
         method: "POST", headers: { Authorization: `Bearer ${session.token}` },

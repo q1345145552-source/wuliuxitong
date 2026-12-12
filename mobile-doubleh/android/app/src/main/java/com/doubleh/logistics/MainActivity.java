@@ -1,5 +1,8 @@
 package com.doubleh.logistics;
 
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.content.Intent;
 import android.net.Uri;
@@ -25,6 +28,8 @@ public class MainActivity extends BridgeActivity {
         boolean outdated = version.find() && Integer.parseInt(version.group(1)) < 111;
         if (!outdated) {
             probe.destroy();
+            // 没有谷歌配置时换上不会抛异常的推送部件；要排在 Capacitor 自动登记的同名部件之后才能盖住它。
+            if (!DhPushPlugin.isAvailable(this)) registerPlugin(DhSafePushNotificationsPlugin.class);
             super.load();
             return;
         }
@@ -57,6 +62,17 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    // 默认通知分组：后台发来的推送没有指定分组时都进这一个。重要程度“高”才会弹横幅。
+    // 分组建好后客户可以在系统设置里改，重复创建不会覆盖客户的设置。
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationChannel channel = new NotificationChannel(
+            getString(R.string.default_notification_channel_id),
+            getString(R.string.default_notification_channel_name),
+            NotificationManager.IMPORTANCE_HIGH);
+        getSystemService(NotificationManager.class).createNotificationChannel(channel);
+    }
+
     @Override
     public void onDestroy() {
         if (legacyView != null) {
@@ -70,6 +86,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // 自己写的原生功能要在 super.onCreate 之前登记（Capacitor 的规矩）
         registerPlugin(XtPrintPlugin.class);
+        registerPlugin(DhPushPlugin.class);
+        createNotificationChannel();
         super.onCreate(savedInstanceState);
         // 旧 WebView 的本地页不创建 Capacitor Bridge，也必须使用白色系统图标。
         getWindow().setStatusBarColor(getColor(R.color.dh_page_bg));

@@ -448,6 +448,29 @@ jobs:
 
       - name: Test mobile notifications page
         run: npm run test:mobile-notifications-page
+      # Double H App 手机推送第 56 轮（2026-12-12）App 页面这一头：浏览器 / 旧版 App / 没有谷歌配置时什么都不做、
+      # 开启卡片和「以后再说」7 天、只申请一次、登记的时机和防刷、退出先注销且不卡住、点开推送的页面地址校验跟后台同一份
+      - name: Test Double H App push page side (source, fake Capacitor)
+        run: npm run test:mobile-push
+      # Double H App 手机推送第 51 轮（2026-12-12）不连库那一半：登记 / 改开关的请求怎么收、四个入口只给客户、
+      # 三个改数据的入口不推实时、上线体检清单跟迁移逐列对得上、入口返回和日志不带推送地址、迁移只建不删
+      - name: Test Double H push devices (source)
+        run: npm run test:push-devices
+      # Double H App 手机推送第 52 轮（2026-12-12）不连库那一半：两家通道的配置（缺哪项说哪项、日志里没有钥匙）、页面地址只许 /m 下面、
+      # 按语言选文字和截短（不劈表情和泰文）、正文不超过 4096 字节；真的发送代码对着本机假的谷歌 / 苹果（HTTP/2）服务跑：
+      # 签出来的令牌能用公钥验签、请求的路径 / 头 / 正文符合文档、只有明确的「地址作废」才算作废、超时和报错不重发；真实地址只有测试能换
+      - name: Test Double H push send (source + local fake FCM / APNs)
+        run: npm run test:push-send
+      # Double H App 手机推送第 53 轮（2026-12-12）货物状态推送不连库那一半：七个步骤的泰语 / 英文叫法只有一份（后台、推送、App 页面共用，
+      # App 词条文件里同名词条一字不差）、推送的文字和页面地址、页面地址的参数里不许夹带网址、开关默认开、
+      # 只有定时检查调发送（推进状态的入口一个没碰）、查询不取备注 / 下一站 / 操作人 / 柜号 / 品名、新表在设计图 / 迁移 / 体检清单三处一致
+      - name: Test Double H shipment status push (source)
+        run: npm run test:push-shipment-status
+      # Double H App 手机推送第 54 轮（2026-12-12）客服回复推送不连库那一半：文字和页面地址跟任务原文一字不差、同一位客户 60 秒只推一次
+      # （59.999 秒不行、60 秒整可以，公司客户各算各的，同一刻进来的只算一次）、内存不会一直涨、
+      # 只有员工发消息成功之后那一处调（客户发送、撤回、浏览器系统通知都没碰），不查库不等不写日志
+      - name: Test Double H chat reply push (source)
+        run: npm run test:push-chat-reply
       - name: Test Double H China warehouse address
         run: npm run test:mobile-china-warehouse
       # Double H 首页宫格（第38轮）：没开放的五个入口变灰、带「Coming soon」、点不了；开放哪个只改 services.ts 的标记
@@ -707,6 +730,27 @@ jobs:
       # 中间插进来的充值会被整行写回盖掉（余额 900、流水 1900）。强制时序复现 + 对照 + 不强制时序多轮，余额必须等于流水合计
       - name: Test wallet first-row race (real DB)
         run: bash .github/scripts/run-db-test.sh test:wallet-first-row-db
+      # Double H App 手机推送第 51 轮（2026-12-12）：迁移连跑两遍零差异、同一个地址只有一行（换人登录改归新客户、并发 10 次只有一条）、
+      # 每位客户最多 10 台、通知开关默认值和只改一项、取发送清单（关掉的 / 改过密码的 / 被封的 / 别家公司的不给）、
+      # 不登录 401 员工管理员代理 403、返回和日志里搜不到推送地址、浏览器系统通知那张表没被动
+      - name: Test Double H push devices (real DB)
+        run: bash .github/scripts/run-db-test.sh test:push-devices-db
+      # Double H App 手机推送第 52 轮（2026-12-12）发推送功能：没配置 / 只配一家、按手机语言选文字、关了这一类 / 改过密码 / 被封不发、
+      # 苹果角标 1、2、3 和重新登记清零、地址作废删登记（刚重新登记过的不删）、超时报错限速不删不重发、非法页面地址不带、
+      # 替身抛异常调用方不受影响、10 台手机同时发不超过上限、超长截短、日志里搜不到推送地址 / 钥匙 / 正文
+      - name: Test Double H push send (real DB)
+        run: bash .github/scripts/run-db-test.sh test:push-send-db
+      # Double H App 手机推送第 53 轮（2026-12-12）货物状态推送的定时检查：第一次上线只记不推、每条状态记录只推一次（重启 / 两个后台重叠也一样）、
+      # 只推七步 / 24 小时内 / 不在未来的、整柜和没审核的不推、子单各推各的父单同一步不推、同一位客户超过 3 条合成一条、
+      # 没登记手机 / 关了这一类 / 用配置关掉期间的不补发、不串客户不串公司、出错不拖累别的接口、500 条跑得完、7 天后清理不影响去重、内容和日志里没有内部信息
+      - name: Test Double H shipment status push (real DB)
+        run: bash .github/scripts/run-db-test.sh test:push-shipment-status-db
+      # Double H App 手机推送第 54 轮（2026-12-12）客服回复推送，真的走员工 / 客户的发消息和撤回接口：泰语 / 英文手机各收到固定文字、
+      # 图片和运单卡片不带原文、60 秒内连发只推一次、客户自己发 / 撤回 / 被拒绝的发送不推、关了这一类不推（货物状态不受影响）、
+      # 不串客户不串公司、两位员工同时发只推一次、推送抛异常 / 不回 / 取清单出错时发消息照常成功不变慢、
+      # 和浏览器系统通知各发各的（一边出错另一边照发）、内容和日志里没有消息原文和员工客户的名字
+      - name: Test Double H chat reply push (real DB)
+        run: bash .github/scripts/run-db-test.sh test:push-chat-reply-db
       # 存原样那份迁移：上线前的库上连跑两遍、跟 schema 零差异、体检清单对上、不回填老数据、删到货通知跟着删 / 删运单不动
       - name: Test arrival notice snapshots migration file (real DB)
         run: bash .github/scripts/run-db-test.sh test:migration-arrival-notice-snapshots-db

@@ -2,4 +2,6 @@
 <resources>
     <!-- 网站页面底色（globals.css 的 bg-page）：状态栏、底部手势条那两条跟页面连成一片 -->
     <color name="dh_page_bg">#24394e</color>
+    <!-- 通知小图标的品牌色（双 H 的铜色） -->
+    <color name="dh_notification">#c8874a</color>
 </resources>

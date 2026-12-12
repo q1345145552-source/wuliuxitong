@@ -5,7 +5,7 @@ import { legalInfo } from "../legal-info";
 import type { MessageKey } from "../i18n";
 import styles from "./page.module.css";
 
-const sections = ["Who", "Collect", "No", "Use", "Share", "Keep", "Rights", "Children", "Changes", "Contact"] as const;
+const sections = ["Who", "Collect", "No", "Use", "Push", "Share", "Keep", "Rights", "Children", "Changes", "Contact"] as const;
 
 export default function PrivacyPage() {
   const { language, t } = useLanguage();

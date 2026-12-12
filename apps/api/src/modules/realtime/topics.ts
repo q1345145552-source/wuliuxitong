@@ -32,7 +32,7 @@ export const CLIENT_TOPICS: ReadonlySet<RealtimeTopic> = new Set<RealtimeTopic>(
 export const AGENT_TOPICS: ReadonlySet<RealtimeTopic> = new Set<RealtimeTopic>(["shipping", "accounts", "config"]);
 
 /**
- * 改了也不用通知任何页面的接口：登录 / 退出 / 改自己密码、通知订阅开关、客户问 AI。
+ * 改了也不用通知任何页面的接口：登录 / 退出 / 改自己密码、通知订阅开关、客户问 AI、手机推送的设备登记和开关。
  * ⚠️ 只放「确定别的页面看不到变化」的。拿不准就别放，多推一次只是多拉一次。
  */
 const SKIP_EXACT: ReadonlySet<string> = new Set([
@@ -48,6 +48,10 @@ const SKIP_EXACT: ReadonlySet<string> = new Set([
   "/client/chat/push/unsubscribe",
   "/staff/chat/push/subscribe",
   "/staff/chat/push/unsubscribe",
+  // Double H App 手机推送（2026-12-12）：登记 / 注销这台手机、改自己的通知开关 —— 别的页面都看不到变化
+  "/client/push/devices/register",
+  "/client/push/devices/unregister",
+  "/client/push/preferences/update",
 ]);
 
 /** 改数据接口 → 分类；返回 null 表示不推 */

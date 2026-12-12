@@ -62,6 +62,15 @@ services:
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      # 2026-12-12 Double H App 手机推送（modules/push-devices/config.ts）：谷歌一项、苹果五项。同上：不在这里透传，改 .env 进不了容器
+      APP_PUSH_FCM_SERVICE_ACCOUNT_B64: ${APP_PUSH_FCM_SERVICE_ACCOUNT_B64:-}
+      APP_PUSH_APNS_TEAM_ID: ${APP_PUSH_APNS_TEAM_ID:-}
+      APP_PUSH_APNS_KEY_ID: ${APP_PUSH_APNS_KEY_ID:-}
+      APP_PUSH_APNS_PRIVATE_KEY_B64: ${APP_PUSH_APNS_PRIVATE_KEY_B64:-}
+      APP_PUSH_APNS_BUNDLE_ID: ${APP_PUSH_APNS_BUNDLE_ID:-}
+      APP_PUSH_APNS_ENVIRONMENT: ${APP_PUSH_APNS_ENVIRONMENT:-}
+      # 货物状态推送的定时检查（modules/push-devices/shipment-status-push.ts）：填 off 整个关掉，不填就是开
+      APP_PUSH_SHIPMENT_STATUS: ${APP_PUSH_SHIPMENT_STATUS:-}
       # 2026-10-12 对接拆派仓（modules/chaipai/config.ts）。同上：不在这里透传，改 .env 进不了容器
       CHAIPAI_ENABLED: ${CHAIPAI_ENABLED:-}
       CHAIPAI_COMPANY_ID: ${CHAIPAI_COMPANY_ID:-}

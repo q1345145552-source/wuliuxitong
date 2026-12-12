@@ -1,0 +1,10 @@
+{
+  "Simulator Target Bundle": "com.doubleh.logistics.dev",
+  "aps": {
+    "alert": { "title": "Double H", "body": "เจ้าหน้าที่ตอบกลับข้อความของคุณแล้ว (ตัวอย่างทดสอบ)" },
+    "badge": 1,
+    "sound": "default"
+  },
+  "category": "chatReply",
+  "path": "/m/messages"
+}
