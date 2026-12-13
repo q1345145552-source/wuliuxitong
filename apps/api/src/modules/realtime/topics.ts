@@ -67,7 +67,8 @@ export function topicForWrite(path: string): RealtimeTopic | null {
   if (/^\/admin\/(users|clients|agents)(\/|$)/.test(path) || path.startsWith("/agent/") || path === "/auth/register") {
     return "accounts";
   }
-  if (/^\/admin\/(shipping|system|customs|lmp)(\/|$)/.test(path)) return "config";
+  // Double H App 首页轮播图（2026-12-13）：别的管理员的管理页、客户 App 首页都看得到变化，跟运费 / 状态名一样算配置（客户也收这一类）
+  if (/^\/admin\/(shipping|system|customs|lmp|app-banners)(\/|$)/.test(path)) return "config";
   if (/^\/(admin|staff|client)\//.test(path)) return "shipping";
   return null;
 }

@@ -471,11 +471,26 @@ jobs:
       # 只有员工发消息成功之后那一处调（客户发送、撤回、浏览器系统通知都没碰），不查库不等不写日志
       - name: Test Double H chat reply push (source)
         run: npm run test:push-chat-reply
+      # Double H App 首页轮播图第 63 轮（2026-12-13）不连库那一半：跳转只认固定清单八个键（网址、清单外的都拒）、
+      # 上传只收 JPG / PNG / WebP 且按文件开头认、和声明对不上 / GIF / 文字 / 空的 / 超过 2MB 都拒、只改带上来的那一项、排序不许重复、
+      # 管理员入口只给管理员、客户入口只给客户（都没碰库就挡回去）、四个改数据的入口归「config」、迁移 / 设计图 / 体检清单逐列一致、排队锁登记了
+      - name: Test Double H app home banners (source)
+        run: npm run test:app-banners
+      # 第 64 轮（2026-12-13）系统后台「App 首页轮播图」管理页：真页面用假 React 跑 —— GIF / 超 2MB 页面里就拦、不发请求；
+      # 上传接在最后默认下架、满 5 张按钮灰；上下架 / 改跳转 / 上移下移失败回原样、连点只发一次；删除先出页面里的确认框；
+      # 菜单只在管理员那组、/admin 只许管理员；页面里没有浏览器自带弹窗
+      - name: Test Double H admin app banners page
+        run: npm run test:admin-app-banners-page
       - name: Test Double H China warehouse address
         run: npm run test:mobile-china-warehouse
       # Double H 首页宫格（第38轮）：没开放的五个入口变灰、带「Coming soon」、点不了；开放哪个只改 services.ts 的标记
       - name: Test Double H home services
         run: npm run test:mobile-home-services
+      # 第 65 轮（2026-12-13）App 首页轮播图：真组件用假 React 跑 —— 没图 / 取图失败 / 很慢 / 返回不对 / 图全打不开都显示原横幅；
+      # 一张不滚不带圆点；多张每 4 秒换一张并循环、左右滑、点圆点、按住 / 切后台 / 减少动态效果时不自动换；
+      # 只能跳七个固定的 /m 页面（乱写的键、外部网址都不是链接），滑动不会误跳；打不开的图拿掉；泰英读屏标签
+      - name: Test Double H home banner
+        run: npm run test:mobile-home-banner
       # 整份拉完的列表（2026-12-01 老板「电脑端也是…很卡顿」+ 全系统审查 A3 / F2）：剩下几页同时拉、按 id 翻页、去重对总数、超上限明说
       - name: Test list loading
         run: npm run test:list-loading
@@ -751,6 +766,12 @@ jobs:
       # 和浏览器系统通知各发各的（一边出错另一边照发）、内容和日志里没有消息原文和员工客户的名字
       - name: Test Double H chat reply push (real DB)
         run: bash .github/scripts/run-db-test.sh test:push-chat-reply-db
+      # Double H App 首页轮播图第 63 轮（2026-12-13）：迁移连跑两遍零差异、体检不报；传 JPG / PNG / WebP 排最后默认下架不跳转、读得出原图；
+      # GIF / 改后缀的文字 / 声明对不上 / 超过 2MB / 空的都拒且表和磁盘不多东西；满 5 张拒、删一张能再传、6 个同时传只进 1 张（真排队锁）；
+      # 只改一项另一项不变、排序少 / 多 / 重复 / 别家公司都拒且不变、删除只标记不删行不删文件、再删不报错；
+      # 员工客户代理碰不了管理员入口、塞别家公司编号无效；客户只拿本公司上架的、只有图片地址和跳转键；每个改动各一条审计
+      - name: Test Double H app home banners (real DB)
+        run: bash .github/scripts/run-db-test.sh test:app-banners-db
       # 存原样那份迁移：上线前的库上连跑两遍、跟 schema 零差异、体检清单对上、不回填老数据、删到货通知跟着删 / 删运单不动
       - name: Test arrival notice snapshots migration file (real DB)
         run: bash .github/scripts/run-db-test.sh test:migration-arrival-notice-snapshots-db

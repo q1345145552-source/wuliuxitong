@@ -24,7 +24,7 @@ assert.deepEqual(legalInfo, {
   addressEn: "44/34 Moo 5, Nong Pa Khrang, Mueang Chiang Mai, Chiang Mai",
   email: "admin@doublehcargo.com",
   website: "https://doublehcargo.com",
-  effectiveDate: "2026-12-01",
+  effectiveDate: "2026-12-14",
 });
 for (const [key, value] of Object.entries(legalInfo)) {
   assert.ok(value.trim(), key);

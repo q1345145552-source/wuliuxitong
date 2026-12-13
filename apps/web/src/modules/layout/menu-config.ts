@@ -117,6 +117,8 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
         { id: "admin-func-shipping", label: "运费配置", href: "/admin#shipping-config" },
         { id: "admin-func-lmp", label: "渠道与价格管理", href: "/admin/lmp" },
         { id: "admin-func-customs", label: "关务监控", href: "/admin/customs" },
+        // App 首页轮播图（2026-12-13，首页轮播图第 64 轮）：只给管理员，员工菜单里没有（老板选 1B）
+        { id: "admin-func-app-banners", label: "App 首页轮播图", href: "/admin/app-banners" },
       ],
     },
   ],
