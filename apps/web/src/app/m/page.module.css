@@ -114,6 +114,8 @@
 
 /* Reuse the native shell's keyboard signal without reserving the hidden tabs' space. */
 :global(.xt-keyboard-open) .bottomNav { display: none; }
+/* The chat page's own keyboard signal (messages/chat-viewport.ts): also covers iPhone and plain browsers. Only set on /m/messages. */
+:global(.dh-chat-keyboard) .bottomNav { display: none; }
 :global(.xt-keyboard-open) .tabContent { padding-bottom: 0; }
 
 .sessionStatus { margin: 28px 16px; padding: 24px 18px; border-radius: 14px; background: #fff; color: #24394e; font-size: 14px; line-height: 1.7; text-align: center; }
