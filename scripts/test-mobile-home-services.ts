@@ -70,6 +70,8 @@ function renderHome(language: "th" | "en", services: unknown = mobileServices): 
       if (name === "./demo-state") return { useDemoState: () => ({ setList() {} }) };
       if (name === "./recent-orders") return { RecentOrders: () => null };
       if (name === "./push-ui") return { PushPromptCard: () => null };
+      // Round 65: the carousel shows the original banner until uploaded images are ready; here (no images) it is the banner.
+      if (name === "./home-banner") return { HomeBanner: ({ fallback }: { fallback: unknown }) => fallback };
       if (name === "./customer-session") return { readCustomerSession: () => ({ userId: "QA001" }) };
       if (name === "./services") return { mobileServices: services };
       if (name === "./home-art") return { FreightArt: () => null, ServiceIcon: ({ name: icon }: { name: string }) => React.createElement("svg", { "data-icon": icon }) };

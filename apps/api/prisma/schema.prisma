@@ -992,6 +992,32 @@ model PushStatusLogMark {
   @@map("push_status_log_marks")
 }
 
+/// Double H App 首页轮播图（2026-12-13 首页轮播图第 63 轮，modules/app-banners）。一张图一行，按公司分开。
+/// 只有管理员（role=admin）能传、改、排序、删；客户只读本公司「上架、没删」的，而且只拿图片地址和跳转键。
+/// 每家公司没删的最多 5 张（接口里在排队锁里数，见 service.ts 的 lockAppBanners）。
+/// 删除只记 deleted_at（标记删除），不删行、不删图片文件。
+model AppBanner {
+  id         String    @id @default(cuid())
+  companyId  String    @map("company_id")
+  /// 图片地址：saveImageToDisk 返回的 /images/<文件名>（每次新文件名，不覆盖写）
+  imagePath  String    @map("image_path")
+  /// 排第几（从 1 起，小的在前）
+  sortOrder  Int       @map("sort_order")
+  /// 上架 true / 下架 false；新传的默认下架
+  published  Boolean   @default(false)
+  /// 点了跳到哪：只存 packages/shared-types/app-banner-links.ts 清单里的键，默认 none（不跳转）
+  linkTarget String    @default("none") @map("link_target")
+  /// 谁传的（管理员账号）
+  createdBy  String    @map("created_by")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  /// 删除时间；空 = 没删
+  deletedAt  DateTime? @map("deleted_at")
+
+  @@index([companyId, sortOrder])
+  @@map("app_banners")
+}
+
 /// 业务单号「已经发到第几号」（2026-09-29 老板选 A）：号只往上加，删掉最新那张单也不回收。
 /// 原来一律按「现有最大号 + 1」发，删掉最新一张，下一张新单就拿回同一个号 ——
 /// 客户余额流水里同一个单号对着两张不同的单（一张删了退了款、一张还在用），对账看不懂。

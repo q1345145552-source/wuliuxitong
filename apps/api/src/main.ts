@@ -6,6 +6,7 @@ import { registerAdminOpsRoutes } from "./modules/admin-ops/routes";
 import { registerAuthRoutes } from "./modules/auth/routes";
 import { registerClientNotificationRoutes } from "./modules/client-notifications/routes";
 import { registerPushDeviceRoutes } from "./modules/push-devices/routes";
+import { registerAppBannerRoutes } from "./modules/app-banners/routes";
 import { logPushChannelStatus } from "./modules/push-devices/config";
 import { startShipmentStatusPushScheduler, stopShipmentStatusPushScheduler } from "./modules/push-devices/shipment-status-push";
 import { registerClientAddressRoutes } from "./modules/client-addresses/routes";
@@ -69,6 +70,8 @@ registerClientAddressRoutes(app);
 registerClientNotificationRoutes(app);
 // Double H App 手机推送（2026-12-12）：登记 / 注销手机的推送地址、读改通知开关
 registerPushDeviceRoutes(app);
+// Double H App 首页轮播图（2026-12-13）：管理员传 / 改 / 排序 / 删，客户取本公司上架的图
+registerAppBannerRoutes(app);
 // 谷歌（安卓）、苹果两家推送通道各记一句：开了没有、没开缺哪几项配置（APP_PUSH_*，见 env.example）。没配不影响别的功能
 logPushChannelStatus();
 // 货物状态推送（第 53 轮）：每分钟检查一次新出现的状态记录，给货主的手机发推送；不碰任何推进状态的入口。

@@ -164,6 +164,12 @@ const LOCK_HELPERS: Record<string, string[]> = {
   lockClientBan: ["advisory_client_ban"],
   /** 挂单那一边拿同一把锁的共享档（函数体里直接是 pg_advisory_xact_lock_shared；第 10 项照样去核实锁在） */
   assertClientNotBanned: ["advisory_client_ban"],
+  /**
+   * 2026-12-13 Double H App 首页轮播图：同一家公司的「传、改、排序、删」排队（咨询锁 83100 + 公司，app-banners/service.ts 的 lockAppBanners）。
+   * 四个事务的第一句、手里没有行锁；拿到后只读写 app_banners 和写一条 audit_logs，不再拿别的锁。
+   * 用排队锁是因为「每家最多 5 张」要在一张都没有时也排得上队（行锁锁不住还不存在的行）。第 10 项会去函数体里核实锁在。
+   */
+  lockAppBanners: ["advisory_app_banners"],
 };
 
 /**

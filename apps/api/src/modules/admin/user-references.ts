@@ -85,6 +85,8 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   // 2026-12-12 Double H App 手机推送：哪位客户的手机、哪位客户的通知开关（只有客户号会有行，员工号不会有）
   ["push_devices", "client_id"],
   ["push_preferences", "client_id"],
+  // 2026-12-13 Double H App 首页轮播图：谁传的这张图（只有管理员号会有行）
+  ["app_banners", "created_by"],
 ];
 
 /** 大段文字 / JSON 里出现过 "号"（带双引号，跟 JSON.stringify 一样）就算用过 */
