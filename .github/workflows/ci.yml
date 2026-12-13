@@ -491,6 +491,15 @@ jobs:
       # 只能跳七个固定的 /m 页面（乱写的键、外部网址都不是链接），滑动不会误跳；打不开的图拿掉；泰英读屏标签
       - name: Test Double H home banner
         run: npm run test:mobile-home-banner
+      # 第 67 轮（2026-12-14）App 消息页：只有消息页去掉品牌栏和语言切换、换成细顶栏；输入框一行起、最多 5 行、框里提示字；
+      # 关联运单 / 拍照 / 相册三个图标一点就开；有内容才出纸飞机发送、点了不收键盘；只有消息页让键盘压缩页面，iPhone 退回按可见区域摆
+      - name: Test Double H chat input bar and keyboard layout
+        run: npm run test:mobile-chat-composer
+      # 第 68 轮（2026-12-14）App 消息列表：按泰国日期分段（今天 / 昨天 / 日期，跨年才写年）、每条只写时:分；客服连发只第一条带头像和名字；
+      # 发送中小转圈、失败红色感叹号点了重发；长按 0.5 秒 / 右键 / 回车和菜单键开页面里的菜单（复制只给文字、撤回只给自己 2 分钟内的），手指一动就不算长按；
+      # 往上翻时客服来新消息出「新消息 ↓」
+      - name: Test Double H chat message list
+        run: npm run test:mobile-chat-list
       # 整份拉完的列表（2026-12-01 老板「电脑端也是…很卡顿」+ 全系统审查 A3 / F2）：剩下几页同时拉、按 id 翻页、去重对总数、超上限明说
       - name: Test list loading
         run: npm run test:list-loading

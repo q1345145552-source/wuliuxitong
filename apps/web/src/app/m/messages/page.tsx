@@ -6,9 +6,18 @@ import { useLanguage } from "../language-provider";
 import { MobileApiError, requestMobileApi } from "../mobile-api";
 import { ChatImageError, prepareChatImage, type ChatImage } from "./chat-image";
 import { ChatDialog, ShipmentCard, ShipmentPicker } from "./attachments";
+import { ChatComposer } from "./composer";
+import { watchChatViewport } from "./chat-viewport";
+import { chatDayLabel, chatMenuActions, chatTimeline } from "./chat-list";
+import { createLongPress, swallowNextClick } from "./long-press";
+import { MessageMenu, type MenuAnchor } from "./message-menu";
+import { bangkokDayKey, notificationClock } from "../notifications-data";
+import { copyWarehouseText } from "../warehouse-clipboard";
 import s from "./messages.module.css";
 
 type Outbox = { id: string; content: string; image?: ChatImage; ref?: ChatRef; createdAt: string; status: "sending" | "failed"; error?: MessageKey };
+type Entry = { key: string; createdAt: string; mine: boolean; message?: ChatMessage; outbox?: Outbox };
+type Menu = { id: string; anchor: MenuAnchor };
 export default function Page() {
   const { t, language } = useLanguage();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -16,7 +25,7 @@ export default function Page() {
   const [input, setInput] = useState("");
   const [image, setImage] = useState<ChatImage>();
   const [shipment, setShipment] = useState<ChatRef>();
-  const [adding, setAdding] = useState(false);
+  const [gif, setGif] = useState(false);
   const [picking, setPicking] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [fullImage, setFullImage] = useState<string | null>(null);
@@ -31,6 +40,11 @@ export default function Page() {
   const [recall, setRecall] = useState<ChatMessage | null>(null);
   const [recalling, setRecalling] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [toast, setToast] = useState<MessageKey | null>(null);
+  const [newBelow, setNewBelow] = useState(false);
+  const [press] = useState(createLongPress);
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const list = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLElement>(null);
@@ -54,7 +68,7 @@ export default function Page() {
     setPreparing(true); setError(null);
     try {
       const prepared = await prepareChatImage(file, fromCamera);
-      if (alive.current) setImage(prepared);
+      if (alive.current) { setImage(prepared); setGif(file.type === "image/gif" || /\.gif$/i.test(file.name)); }
     } catch (cause) {
       if (alive.current) setError(cause instanceof ChatImageError ? cause.key : "chatImageInvalid");
     } finally { if (alive.current) setPreparing(false); }
@@ -102,6 +116,9 @@ export default function Page() {
         if (!alive.current || current !== generation) return;
         serverOffset.current = Date.parse(data.serverTime) - Date.now();
         setNow(Date.now() + serverOffset.current);
+        const known = new Set(latest.current.map(message => message.id));
+        // Support wrote while the customer reads older messages: offer a way down instead of jumping.
+        if (cursor.current && !follow.current && data.messages.some(message => !message.mine && !message.recalled && !known.has(message.id))) setNewBelow(true);
         if (!cursor.current) { setHasMore(data.hasMore); follow.current = true; }
         // A full incremental batch may have more behind it. Do not jump over that backlog.
         cursor.current = data.messages.length >= 500 ? data.messages.at(-1)!.createdAt : data.serverTime;
@@ -137,29 +154,28 @@ export default function Page() {
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now() + serverOffset.current), 1000);
-    const viewport = window.visualViewport;
-    const resize = () => {
-      if (root.current) {
-        const shell = root.current.parentElement?.parentElement;
-        const header = shell?.querySelector("header")?.parentElement;
-        const nav = shell?.querySelector("nav");
-        if (header) root.current.style.setProperty("--chat-head", `${header.getBoundingClientRect().height}px`);
-        if (nav) root.current.style.setProperty("--chat-nav", `${nav.getBoundingClientRect().height}px`);
-      }
-      if (root.current && viewport) {
-        root.current.style.setProperty("--chat-height", `${viewport.height}px`);
-        root.current.style.setProperty("--chat-top", `${viewport.offsetTop}px`);
-      }
-      if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight;
-    };
-    const observer = new ResizeObserver(resize);
-    const shell = root.current?.parentElement?.parentElement;
-    const header = shell?.querySelector("header")?.parentElement;
-    const nav = shell?.querySelector("nav");
-    if (header) observer.observe(header);
+    return () => { clearInterval(timer); clearTimeout(toastTimer.current); press.cancel(); };
+  }, [press]);
+
+  // Layout follows the keyboard by itself (see chat-viewport.ts); this only keeps the newest message in view
+  // and measures the bottom tabs the chat box must leave room for.
+  useEffect(() => {
+    const box = root.current;
+    const log = list.current;
+    if (!box || !log) return;
+    const stick = () => { if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight; };
+    const nav = box.parentElement?.parentElement?.querySelector("nav");
+    const measure = () => { if (nav && nav.getBoundingClientRect().height > 0) box.style.setProperty("--chat-nav", `${nav.getBoundingClientRect().height}px`); };
+    // Resize observers run after layout and before paint: the list is back at the bottom in the same frame.
+    const observer = new ResizeObserver(() => { measure(); stick(); });
+    observer.observe(log);
     if (nav) observer.observe(nav);
-    resize(); viewport?.addEventListener("resize", resize); viewport?.addEventListener("scroll", resize);
-    return () => { observer.disconnect(); clearInterval(timer); viewport?.removeEventListener("resize", resize); viewport?.removeEventListener("scroll", resize); };
+    measure();
+    // A photo finishing (or failing) to load changes the list's content height, not its box: re-stick then too.
+    log.addEventListener("load", stick, true);
+    log.addEventListener("error", stick, true);
+    const stop = watchChatViewport(box, () => document.activeElement === textarea.current, stick);
+    return () => { observer.disconnect(); log.removeEventListener("load", stick, true); log.removeEventListener("error", stick, true); stop(); };
   }, []);
 
   async function older() {
@@ -207,65 +223,133 @@ export default function Page() {
     } catch (cause) { if (alive.current) { setError(chatError(cause)); setRecall(null); } }
     finally { if (alive.current) setRecalling(false); }
   }
-  const time = (at: string) => new Intl.DateTimeFormat(language === "th" ? "th-TH-u-ca-gregory" : "en-GB", { timeZone: "Asia/Bangkok", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(at));
+  function openMenu(message: ChatMessage, bubble: Element | null) {
+    const actions = chatMenuActions(message, canRecall(message, Date.now() + serverOffset.current));
+    if (!bubble || (!actions.copy && !actions.recall)) return false;
+    const { top, bottom, left, right } = bubble.getBoundingClientRect();
+    setMenu({ id: message.id, anchor: { top, bottom, left, right } });
+    return true;
+  }
+  function closeMenu() {
+    if (!menu) return;
+    setMenu(null);
+    list.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(menu.id)}"]`)?.focus({ preventScroll: true });
+  }
+  function showToast(key: MessageKey) {
+    clearTimeout(toastTimer.current);
+    setToast(key);
+    toastTimer.current = setTimeout(() => setToast(null), 1800);
+  }
+  function toBottom() {
+    const node = list.current;
+    follow.current = true; setNewBelow(false);
+    if (node) node.scrollTop = node.scrollHeight;
+    void markRead();
+  }
+  const clock = (at: string) => <time dateTime={at}>{notificationClock(at)}</time>;
+  const today = bangkokDayKey(now);
+  const entries: Entry[] = [
+    ...messages.map(message => ({ key: message.id, createdAt: message.createdAt, mine: message.mine, message })),
+    ...outbox.map(item => ({ key: item.id, createdAt: item.createdAt, mine: true, outbox: item })),
+  ];
+  const menuMessage = menu ? messages.find(message => message.id === menu.id) : undefined;
+  const menuActions = menuMessage ? chatMenuActions(menuMessage, canRecall(menuMessage, now)) : null;
+  // The menu goes away once it has nothing left to offer (recalled by support's poll, recall window over on an image).
+  const menuEmpty = Boolean(menu) && !(menuActions && (menuActions.copy || menuActions.recall));
+  useEffect(() => { if (menuEmpty) setMenu(null); }, [menuEmpty]);
+  function renderMessage(message: ChatMessage, first: boolean, tight: boolean) {
+    const actions = chatMenuActions(message, canRecall(message, now));
+    const hasMenu = actions.copy || actions.recall;
+    return <article key={message.id} data-message-id={message.id} className={`${s.row} ${message.mine ? s.mine : ""} ${tight ? s.tight : ""}`}
+      tabIndex={hasMenu ? 0 : undefined} onKeyDown={event => {
+        if (event.target !== event.currentTarget || !(event.key === "Enter" || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
+        event.preventDefault();
+        openMenu(message, event.currentTarget.querySelector("[data-bubble]"));
+      }}>
+      {!message.mine && (first ? <span className={`${s.logo} ${s.avatar}`} aria-hidden="true">H</span> : <span className={s.avatarSpace} aria-hidden="true" />)}
+      <div className={s.body}>
+        {!message.mine && first && <span className={s.sender}>{t("support")}</span>}
+        <div className={s.line}>
+          <div data-bubble className={s.bubble}
+            onPointerDown={event => { const bubble = event.currentTarget; if (hasMenu) press.start(event, () => { if (openMenu(message, bubble)) swallowNextClick(window); }); }}
+            onPointerMove={event => press.move(event)} onPointerUp={() => press.cancel()} onPointerCancel={() => press.cancel()}
+            onContextMenu={event => {
+              if (!hasMenu) return;
+              event.preventDefault();
+              const touching = press.cancel();
+              if (openMenu(message, event.currentTarget) && touching) swallowNextClick(window);
+            }}>{message.recalled ? <em>{t("chatRecalled")}</em> : attachmentContent(message.content, message.imageUrl, message.ref)}</div>
+          <div className={s.meta}>
+            {message.mine && !message.recalled && peerReadAt && message.createdAt <= peerReadAt && <span>{t("chatRead")}</span>}
+            {clock(message.createdAt)}
+          </div>
+        </div>
+      </div>
+      {hasMenu && <button type="button" tabIndex={-1} className={s.visuallyHidden} onClick={event => openMenu(message, event.currentTarget.parentElement?.querySelector("[data-bubble]") ?? null)}>{t("chatMore")}</button>}
+    </article>;
+  }
+  function renderOutbox(item: Outbox, tight: boolean) {
+    return <article key={item.id} className={`${s.row} ${s.mine} ${tight ? s.tight : ""}`} data-outbox={item.status}>
+      <div className={s.body}>
+        <div className={s.line}>
+          <div className={s.bubble}>{item.image && <img className={s.preview} src={`data:${item.image.mime};base64,${item.image.base64}`} alt={t("chatCargoPhoto")} />}{item.ref && <ShipmentCard shipment={item.ref} link={false} />}{item.content}</div>
+          <div className={s.meta}>{item.status === "sending"
+            ? <span className={s.spinner} role="img" aria-label={t("chatSending")} />
+            : <button type="button" className={s.retry} aria-label={t("chatFailedResend")} onClick={() => void send(item)}><FailedIcon /></button>}</div>
+        </div>
+        {item.error && <p role="alert" className={s.error}>{t(item.error)}</p>}
+      </div>
+    </article>;
+  }
   return <main ref={root} className={s.chat} aria-label={t("messages")}>
-    <h2>{t("support")}</h2>
+    <header className={s.top}><span className={s.logo} aria-hidden="true">H</span><h1>{t("chatTitle")}</h1></header>
     {(error || syncError) && <p role="alert" className={s.error}>{t((error || syncError)!)}</p>}
+    <div className={s.logWrap}>
     <div ref={list} className={s.log} role="log" aria-label={t("messages")} onScroll={() => {
       const node = list.current!;
       follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 30;
+      if (follow.current) setNewBelow(false);
+      press.cancel();
       if (node.scrollTop <= 8) void older();
       void markRead();
     }}>
       {hasMore && <button type="button" className={s.older} disabled={loadingOlder} onClick={() => void older()}>{t(loadingOlder ? "chatLoading" : "chatEarlier")}</button>}
       {!loaded && <p role="status">{t("chatLoading")}</p>}
-      {loaded && !messages.length && !outbox.length && !error && !syncError && <p className={s.empty}>{t("chatEmpty")}</p>}
-      {messages.map(message => <article key={message.id} data-message-id={message.id} className={`${s.row} ${message.mine ? s.mine : ""}`}>
-        {!message.mine && <span className={s.sender}>{t("support")}</span>}
-        <div className={s.bubble}>{message.recalled ? <em>{t("chatRecalled")}</em> : attachmentContent(message.content, message.imageUrl, message.ref)}</div>
-        <div className={s.meta}><time dateTime={message.createdAt}>{time(message.createdAt)}</time>
-          {message.mine && !message.recalled && peerReadAt && message.createdAt <= peerReadAt && <span>{t("chatRead")}</span>}
-          {canRecall(message, now) && <button type="button" aria-label={t("chatMore")} onClick={() => setRecall(message)}>•••</button>}
-        </div>
-      </article>)}
-      {outbox.map(item => <article key={item.id} className={`${s.row} ${s.mine}`} data-outbox={item.status}>
-        <div className={s.bubble}>{item.image && <img className={s.preview} src={`data:${item.image.mime};base64,${item.image.base64}`} alt={t("chatCargoPhoto")} />}{item.ref && <ShipmentCard shipment={item.ref} link={false} />}{item.content}</div><div className={s.meta}><time dateTime={item.createdAt}>{time(item.createdAt)}</time><span>{t(item.status === "sending" ? "chatSending" : "chatUnsent")}</span>
-        {item.status === "failed" && <button type="button" onClick={() => void send(item)}>{t("chatResend")}</button>}</div>
-        {item.error && <p role="alert" className={s.error}>{t(item.error)}</p>}
-      </article>)}
+      {loaded && !messages.length && !outbox.length && !error && !syncError && <div className={s.empty}><p>{t("chatEmpty")}</p><p className={s.note}>{t("chatPermission")}</p></div>}
+      {chatTimeline(entries, today).map(row => row.type === "day"
+        ? <div key={`day-${row.key}`} className={s.day}><span>{row.kind === "today" ? t("notificationsToday") : row.kind === "yesterday" ? t("notificationsYesterday") : chatDayLabel(row.key, today, language)}</span></div>
+        : row.item.message ? renderMessage(row.item.message, row.first, row.tight) : renderOutbox(row.item.outbox!, row.tight))}
     </div>
-    <form className={s.composer} onSubmit={event => {
-      event.preventDefault();
-      if (preparing) return;
-      if (!input.trim() && !image && !shipment) { setError("chatBlank"); textarea.current?.focus(); return; }
-      if (input.length > 2000) { setError("chatLong"); textarea.current?.focus(); return; }
-      const item: Outbox = { id: `outbox-${++outboxSequence.current}`, content: input, image, ref: shipment, createdAt: new Date().toISOString(), status: "sending" };
-      follow.current = true; setOutbox(value => [...value, item]); setInput(""); setImage(undefined); setShipment(undefined); setError(null); textarea.current?.focus(); void send(item);
-    }}>
-      {preparing && <p role="status">{t("chatPreparing")}</p>}
-      {(image || shipment) && <section className={s.draft} aria-label={t("chatAttachments")}>
-        {image && <div><img className={s.preview} src={`data:${image.mime};base64,${image.base64}`} alt={t("chatCargoPhoto")} /><button type="button" onClick={() => setImage(undefined)}>{t("chatRemoveImage")}</button></div>}
-        {shipment && <div><ShipmentCard shipment={shipment} link={false} /><button type="button" onClick={() => setShipment(undefined)}>{t("chatRemoveRef")}</button></div>}
-      </section>}
-      <label htmlFor="chat-input">{t("chatPlaceholder")}</label>
-      <div><button type="button" disabled={preparing} aria-label={t("chatAdd")} onClick={() => setAdding(true)}>＋</button><textarea id="chat-input" ref={textarea} rows={2} value={input} onChange={event => setInput(event.target.value)} onFocus={() => { follow.current = true; if (list.current) list.current.scrollTop = list.current.scrollHeight; }} />
-        <button type="submit" disabled={preparing} onMouseDown={event => event.preventDefault()}>{t("chatSend")}</button></div>
-    </form>
+    {newBelow && <button type="button" className={s.newBelow} onClick={toBottom}>{t("chatNewMessages")} <span aria-hidden="true">↓</span></button>}
+    <p role="status" className={s.toast}>{toast ? t(toast) : ""}</p>
+    </div>
+    <ChatComposer textarea={textarea} input={input} setInput={setInput} image={image} gif={gif} shipment={shipment} preparing={preparing}
+      linkShipment={() => setPicking(true)} openCamera={() => camera.current?.click()} openGallery={() => gallery.current?.click()}
+      removeImage={() => setImage(undefined)} removeShipment={() => setShipment(undefined)}
+      focused={() => { follow.current = true; if (list.current) list.current.scrollTop = list.current.scrollHeight; }}
+      submit={event => {
+        event.preventDefault();
+        if (preparing) return;
+        if (!input.trim() && !image && !shipment) { setError("chatBlank"); textarea.current?.focus(); return; }
+        if (input.length > 2000) { setError("chatLong"); textarea.current?.focus(); return; }
+        const item: Outbox = { id: `outbox-${++outboxSequence.current}`, content: input, image, ref: shipment, createdAt: new Date(Date.now() + serverOffset.current).toISOString(), status: "sending" };
+        follow.current = true; setOutbox(value => [...value, item]); setInput(""); setImage(undefined); setShipment(undefined); setError(null); textarea.current?.focus(); void send(item);
+      }} />
     <input hidden ref={gallery} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void chooseImage(file, false); }} />
     <input hidden ref={camera} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void chooseImage(file, true); }} />
-    {adding && <ChatDialog title={t("chatAdd")} close={() => setAdding(false)}>
-      <h3>{t("chatAdd")}</h3>
-      <button type="button" onClick={() => { setAdding(false); gallery.current?.click(); }}>{t("chatGallery")}</button>
-      <button type="button" onClick={() => { setAdding(false); camera.current?.click(); }}>{t("chatCamera")}</button>
-      <button type="button" onClick={() => { setAdding(false); setPicking(true); }}>{t("linkShipment")}</button>
-      <p>{t("chatPermission")}</p><p>{t("chatGifStill")}</p>
-    </ChatDialog>}
     {picking && <ShipmentPicker close={() => setPicking(false)} select={value => { setShipment(value); setPicking(false); }} />}
     {fullImage && <ChatDialog title={t("chatViewImage")} full close={() => setFullImage(null)}><img src={fullImage} alt={t("chatCargoPhoto")} /></ChatDialog>}
+    {menu && menuMessage && menuActions && (menuActions.copy || menuActions.recall) && <MessageMenu anchor={menu.anchor} mine={menuMessage.mine} copy={menuActions.copy} recall={menuActions.recall} close={closeMenu}
+      onCopy={() => { const copied = copyWarehouseText(menuMessage.content ?? ""); closeMenu(); void copied.then(ok => { if (alive.current) showToast(ok ? "chatCopied" : "chatCopyFailed"); }); }}
+      onRecall={() => { closeMenu(); setRecall(menuMessage); }} />}
     {recall && <div className={s.overlay}><section role="dialog" aria-modal="true" aria-labelledby="recall-title" className={s.dialog} onKeyDown={event => { if (event.key === "Escape" && !recalling) setRecall(null); }}>
       <h3 id="recall-title">{t("chatConfirmRecall")}</h3><p>{t("chatRecallHint")}</p>
       <button type="button" autoFocus disabled={recalling} onClick={() => setRecall(null)}>{t("cancel")}</button>
       <button type="button" disabled={recalling || !canRecall(recall, now)} onClick={() => void confirmRecall()}>{t("chatRecall")}</button>
     </section></div>}
   </main>;
+}
+
+function FailedIcon() {
+  return <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="10" fill="currentColor" /><path d="M11 5.5v7" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" /><circle cx="11" cy="16" r="1.4" fill="#fff" /></svg>;
 }

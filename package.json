@@ -141,6 +141,8 @@
     "test:client-waybill-sort": "tsx scripts/test-client-waybill-sort.ts",
     "test:mobile-home-services": "tsx scripts/test-mobile-home-services.ts",
     "test:mobile-home-banner": "tsx scripts/test-mobile-home-banner.ts",
+    "test:mobile-chat-composer": "tsx scripts/test-mobile-chat-composer.ts",
+    "test:mobile-chat-list": "tsx scripts/test-mobile-chat-list.ts",
     "test:mobile-notification-unread": "tsx scripts/test-mobile-notification-unread.ts",
     "test:mobile-notifications-page": "tsx scripts/test-mobile-notifications-page.ts",
     "test:mobile-push": "tsx scripts/test-mobile-push.ts",
