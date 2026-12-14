@@ -4,6 +4,7 @@ import { Suspense, useRef, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff, Package } from "lucide-react";
 import { useLanguage } from "../language-provider";
+import { LanguageSwitch } from "../mobile-shell";
 import type { MessageKey } from "../i18n";
 import { clearCustomerSession, safeMobileNext, saveCustomerSession } from "../customer-session";
 import styles from "./page.module.css";
@@ -87,7 +88,8 @@ function MobileLogin() {
   }
 
   return <main className={styles.login}>
-    <div className={styles.mark} aria-hidden="true"><Package /></div>
+    {/* Round 79: the shell no longer has a language bar; the login page keeps its own switch beside the mark. */}
+    <div className={styles.head}><div className={styles.mark} aria-hidden="true"><Package /></div><LanguageSwitch /></div>
     <h2>Double H Cargo</h2>
     <p className={styles.intro}>{t("existingAccount")}</p>
     {params.get("reason") === "password-changed" && <p role="status">{t("passwordChanged")}</p>}

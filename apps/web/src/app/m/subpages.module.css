@@ -1,4 +1,4 @@
- .content { max-width:480px; margin:auto; padding:22px 18px 35px; min-width:0; color:#24394e; overflow-wrap:anywhere; }
+ .content { max-width:480px; margin:auto; padding:14px 18px 35px; min-width:0; color:#24394e; overflow-wrap:anywhere; }
 .content *, .content { box-sizing:border-box; }
 .content h2 { font-size:23px; line-height:1.5; margin:0 0 16px; color:inherit; }
 .content h3 { font-size:15px; margin:0 0 12px; color:inherit; }
@@ -53,3 +53,11 @@
 .switchRow input:checked::after { transform:translateX(20px); }
 .switchRow input:disabled { cursor:default; opacity:.6; }
 .switchRow input:focus-visible { outline:3px solid #9dc9e5; outline-offset:2px; }
+/* Round 79: a title the slim bar already shows stays for screen readers only. */
+.srOnly { position:absolute !important; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0 !important; }
+/* Round 79: the orders page's "+ Pre-alert" entry on its own line, on the right (44px tap height). */
+.topAction { display:flex; justify-content:flex-end; margin:-10px 0 -10px; }
+.topAction a { display:inline-flex; align-items:center; min-height:44px; font-weight:700; }
+/* The first thing under the slim bar sits 14px below it (no extra margin on top of the padding). */
+.content > :first-child:not(.srOnly), .content > .srOnly:first-child + *, .content > .srOnly:first-child + form > :first-child { margin-top:0; }
+.content > .srOnly + .topAction { margin:-10px 0 -10px; }

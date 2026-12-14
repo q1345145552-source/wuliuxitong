@@ -37,7 +37,7 @@ export default function Page() {
     <Link className={s.order} href={`/m/orders/${encodeURIComponent(attempt.result.trackingNo)}`}>{t("viewTrack")}</Link>
     <button className={s.primary} onClick={() => { setAttempt(null); router.replace("/m/prealert"); }}>{t("prealertAnother")}</button>
   </main>;
-  return <main className={s.content}><h2>{t("reviewTitle")}</h2>{!draft || prealertIssues(draft).length ? <><p>{t("noDraft")}</p><Link href="/m/prealert">{t("newPrealert")}</Link></> : <>
+  return <main className={s.content}><h2 className={s.srOnly}>{t("reviewTitle")}</h2>{!draft || prealertIssues(draft).length ? <><p>{t("noDraft")}</p><Link href="/m/prealert">{t("newPrealert")}</Link></> : <>
     <p className={s.hint}>{t("prealertReviewNotice")}</p>
     <div className={s.card}><h3>{t("method")}</h3><dl><dt>{t("warehouse")}</dt><dd>{t(warehouseKeys[draft.warehouse])}</dd><dt>{t("method")}</dt><dd>{t(draft.method === "land" ? "road" : "sea")}</dd><dt>{t("prealertPackageUnit")}</dt><dd>{t(draft.packageUnit === "bag" ? "orderBags" : "boxes")}</dd></dl></div>
     {draft.products.map((p, i) => <div className={s.card} key={p.id}><h3>{t("products")} {i + 1}</h3><dl><dt>{t("itemName")}</dt><dd>{p.itemName}</dd><dt>{t("prealertQuantity")}</dt><dd>{p.quantity} {t(mobileUnitKey(draft.packageUnit, Number(p.quantity)))}</dd><dt>{t("cargoType")}</dt><dd>{t(p.cargo)}</dd><dt>{t("domestic")}</dt><dd>{p.domestic || "—"}</dd></dl></div>)}

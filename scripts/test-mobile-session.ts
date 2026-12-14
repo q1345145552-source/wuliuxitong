@@ -378,6 +378,8 @@ async function testLoginOutcomes() {
           saveCustomerSession: (session: unknown) => { saved = session; },
         };
         if (name === "lucide-react") return {};
+        // Round 79: the login page draws the shared language switch itself (the shell's language bar is gone).
+        if (name === "../mobile-shell") return { LanguageSwitch: () => null };
         if (name.endsWith(".css")) return { default: {} };
         throw new Error(`Unexpected module: ${name}`);
       },

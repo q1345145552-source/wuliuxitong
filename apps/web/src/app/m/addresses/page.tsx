@@ -101,7 +101,7 @@ export default function Page() {
     }
   }
 
-  return <main className={`${s.content} ${a.addresses}`}><h2>{t("addresses")}</h2>
+  return <main className={`${s.content} ${a.addresses}`}><h2 className={s.srOnly}>{t("addresses")}</h2>
 
     {loading ? <p role="status" aria-busy="true">{t("addressLoading")}</p> : loadFailed ? <div className={s.card}><p role="alert">{t("addressLoadFailed")}</p><button onClick={() => setRevision(v => v + 1)}>{t("sessionRetry")}</button></div> : <>
       {notice && <p role="status" className={s.hint}>{t("addressNoDefault")}</p>}

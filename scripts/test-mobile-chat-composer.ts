@@ -181,8 +181,9 @@ stop2();
 
 // ---------- wiring (source) ----------
 const shell = read("mobile-shell.tsx");
-assert.match(shell, /\{pathname !== "\/m\/messages" && <header className=\{styles\.header\}>\s*<h1><span className=\{styles\.brandDot\} aria-hidden="true" \/>Double H Cargo<\/h1>\s*<LanguageSwitch \/>\s*<\/header>\}/, "brand bar hidden on the chat page only");
-assert.equal((shell.match(/<header/g) ?? []).length, 1);
+// Round 79: the brand + language bar is gone from every page; the shell's slim bar skips the chat page, which draws its own.
+assert.match(shell, /: isTab \? pathname !== "\/m\/messages" && <header className=\{styles\.bar\}>/, "shell bar hidden on the chat page");
+assert.doesNotMatch(shell, /styles\.header|brandDot|<LanguageSwitch \/>/);
 assert.match(read("messages/layout.tsx"), /export const viewport: Viewport = \{ interactiveWidget: "resizes-content" \};/);
 assert.doesNotMatch(read("layout.tsx"), /interactive|resizes/i, "other /m pages keep the default keyboard behaviour");
 const page = read("messages/page.tsx");

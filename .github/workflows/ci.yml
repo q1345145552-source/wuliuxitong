@@ -537,6 +537,10 @@ jobs:
       # 关联运单 / 拍照 / 相册三个图标一点就开；有内容才出纸飞机发送、点了不收键盘；只有消息页让键盘压缩页面，iPhone 退回按可见区域摆
       - name: Test Double H chat input bar and keyboard layout
         run: npm run test:mobile-chat-composer
+      # 第 79 轮（2026-12-14）App 细顶栏：所有页面去掉 Double H Cargo + 语言切换那一大条，只留一条 48px 细顶栏（加手机顶部安全区）；
+      # 首页小圆 H + Double H Cargo，通知 / 账户只有标题，子页面返回 + 标题一行；语言切换只在账户页和登录页
+      - name: Test Double H slim top bar
+        run: npm run test:mobile-topbar
       # 第 68 轮（2026-12-14）App 消息列表：按泰国日期分段（今天 / 昨天 / 日期，跨年才写年）、每条只写时:分；客服连发只第一条带头像和名字；
       # 发送中小转圈、失败红色感叹号点了重发；长按 0.5 秒 / 右键 / 回车和菜单键开页面里的菜单（复制只给文字、撤回只给自己 2 分钟内的），手指一动就不算长按；
       # 往上翻时客服来新消息出「新消息 ↓」

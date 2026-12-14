@@ -158,15 +158,15 @@ export function MobileShell({ children }: { children: ReactNode }) {
   return <NotificationProvider allowed={access.state === "allowed" && !isPrivacy && !isLogin && !guest}><div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
     <div className={styles.top}>
       {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && pathname !== "/m/china-warehouse" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && !pathname.startsWith("/m/clearance") && <div className={styles.demo}>{t("demo")}</div>}
-      {/* The chat page draws its own slim bar instead (messages/page.tsx); every other page keeps this one. */}
-      {pathname !== "/m/messages" && <header className={styles.header}>
-        <h1><span className={styles.brandDot} aria-hidden="true" />Double H Cargo</h1>
-        <LanguageSwitch />
-      </header>}
-      {!isTab && !isLogin && <div className={styles.subHeader}>
+      {/* Round 79: one slim bar (same as the chat page's, messages/page.tsx). Home: H mark + brand; other tabs: title only;
+          deeper pages: back + title (the inquiry chat covers it with its own, as before). The chat page draws its own; the login page has none
+          and carries its own language switch. */}
+      {pathname === "/m" ? <header className={styles.bar}><span className={styles.logo} aria-hidden="true">H</span><h1>Double H Cargo</h1></header>
+        : isTab ? pathname !== "/m/messages" && <header className={styles.bar}><h1>{t(tabs.find((tab) => tab.href === pathname)!.key)}</h1></header>
+        : !isLogin && <header className={styles.bar}>
         <button type="button" disabled={!ready} aria-label={t("back")} onClick={goBack}><ArrowLeft aria-hidden="true" /></button>
-        <h2>{t(pathname === "/m/china-warehouse" ? "chinaWarehouseTitle" : pathname === "/m/ledger" ? "ledger" : pathname.startsWith("/m/clearance/bills/") ? "clearanceBillTitle" : pathname.startsWith("/m/clearance/inquiries/") ? "clearanceChatTitle" : pathname.startsWith("/m/clearance/products/") ? "clearanceProductTitle" : pathname.startsWith("/m/clearance") ? "clearance" : mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h2>
-      </div>}
+        <h1>{t(pathname === "/m/china-warehouse" ? "chinaWarehouseTitle" : pathname === "/m/ledger" ? "ledger" : pathname.startsWith("/m/clearance/bills/") ? "clearanceBillTitle" : pathname.startsWith("/m/clearance/inquiries/") ? "clearanceChatTitle" : pathname.startsWith("/m/clearance/products/") ? "clearanceProductTitle" : pathname.startsWith("/m/clearance") ? "clearance" : mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h1>
+      </header>}
     </div>
     {access.state === "error" ? <main className={styles.sessionStatus}>
       <p role="alert">{t("sessionConnection")}</p>
