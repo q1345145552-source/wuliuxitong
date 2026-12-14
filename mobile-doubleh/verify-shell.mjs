@@ -97,7 +97,8 @@ console.log("External links: Capacitor system handoff still in place");
 // 4. 推送（第55轮）：版本号、权限、能力、小图标、没有谷歌配置时的保护。
 const gradle = read("./android/app/build.gradle");
 const pbx = read("./ios/App/App.xcodeproj/project.pbxproj");
-assert(/versionCode 2\n/.test(gradle) && gradle.includes('versionName "1.1"'), "安卓版本应为 1.1 / 2");
+// 第 80b 轮安卓外壳单独升到 1.2 / 3（键盘跟随动画）；苹果外壳没改，仍是 1.1 / 2。
+assert(/versionCode 3\n/.test(gradle) && gradle.includes('versionName "1.2"'), "安卓版本应为 1.2 / 3");
 assert.equal(pbx.match(/MARKETING_VERSION = 1\.1;/g)?.length, 2, "苹果版本应为 1.1（两种构建）");
 assert.equal(pbx.match(/CURRENT_PROJECT_VERSION = 2;/g)?.length, 2, "苹果构建号应为 2（两种构建）");
 assert(config.includes('appendUserAgent: "DoubleHApp/1.1"'), "访问网站的标识应为 DoubleHApp/1.1");
@@ -158,4 +159,4 @@ assert(/CODE_SIGN_ENTITLEMENTS = App\/AppDebug\.entitlements;\s+PRODUCT_BUNDLE_I
 assert(read("./ios/verify-ios-release.py").includes("aps-environment"), "正式版闸门要检查推送环境");
 assert(read(ios + "SceneDelegate.swift").includes("func sceneDidBecomeActive") && read(ios + "SceneDelegate.swift").includes("setBadgeCount(0)"), "回到前台要清桌面数字");
 assert(shell.includes("registerPluginInstance(DhPushPlugin())") && read(ios + "DhPushPlugin.swift").includes('jsName = "DhPush"'), "苹果的 DhPush 没有登记");
-console.log("Push: versions 1.1 / 2, permission, icon, channel, entitlements, no-google-config guard in place");
+console.log("Push: versions Android 1.2 / 3, iOS 1.1 / 2, permission, icon, channel, entitlements, no-google-config guard in place");
