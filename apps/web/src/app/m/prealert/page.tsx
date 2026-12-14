@@ -15,7 +15,7 @@ export default function Page() {
   const router = useRouter();
   useEffect(() => { setDraft(normalizePrealertWarehouse); }, [draft.warehouse, setDraft]);
   function product(id: number, patch: Partial<ProductDraft>) { setDraft(v => ({ ...v, products: v.products.map(p => p.id === id ? { ...p, ...patch } : p) })); }
-  return <main className={s.content}><h2>{t("newPrealertTitle")}</h2><form noValidate onSubmit={e => {
+  return <main className={s.content}><h2 className={s.srOnly}>{t("newPrealertTitle")}</h2><form noValidate onSubmit={e => {
     e.preventDefault();
     const issues = prealertIssues(draft); setErrors(issues);
     if (issues.length || !addressReady) return;

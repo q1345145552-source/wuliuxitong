@@ -326,14 +326,14 @@ export default function Page() {
     <ChatComposer textarea={textarea} input={input} setInput={setInput} image={image} gif={gif} shipment={shipment} preparing={preparing}
       linkShipment={() => setPicking(true)} openCamera={() => camera.current?.click()} openGallery={() => gallery.current?.click()}
       removeImage={() => setImage(undefined)} removeShipment={() => setShipment(undefined)}
-      focused={() => { follow.current = true; if (list.current) list.current.scrollTop = list.current.scrollHeight; }}
+      focused={() => { if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight; }}
       submit={event => {
         event.preventDefault();
         if (preparing) return;
-        if (!input.trim() && !image && !shipment) { setError("chatBlank"); textarea.current?.focus(); return; }
-        if (input.length > 2000) { setError("chatLong"); textarea.current?.focus(); return; }
+        if (!input.trim() && !image && !shipment) { setError("chatBlank"); textarea.current?.focus({ preventScroll: true }); return; }
+        if (input.length > 2000) { setError("chatLong"); textarea.current?.focus({ preventScroll: true }); return; }
         const item: Outbox = { id: `outbox-${++outboxSequence.current}`, content: input, image, ref: shipment, createdAt: new Date(Date.now() + serverOffset.current).toISOString(), status: "sending" };
-        follow.current = true; setOutbox(value => [...value, item]); setInput(""); setImage(undefined); setShipment(undefined); setError(null); textarea.current?.focus(); void send(item);
+        follow.current = true; setOutbox(value => [...value, item]); setInput(""); setImage(undefined); setShipment(undefined); setError(null); textarea.current?.focus({ preventScroll: true }); void send(item);
       }} />
     <input hidden ref={gallery} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void chooseImage(file, false); }} />
     <input hidden ref={camera} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void chooseImage(file, true); }} />

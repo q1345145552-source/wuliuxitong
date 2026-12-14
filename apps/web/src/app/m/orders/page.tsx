@@ -94,7 +94,9 @@ function Orders() {
     setList(value => ({ ...value, filter: next, scroll: 0 }));
   }
   return <main className={s.content}>
-    <div className={s.row}><h2>{t("myCargo")}</h2><Link href="/m/prealert">{t("newPrealert")}</Link></div>
+    <h2 className={s.srOnly}>{t("myCargo")}</h2>
+    {/* Round 79: the slim bar carries the title; the pre-alert entry keeps its own line, on the right. */}
+    <div className={s.topAction}><Link href="/m/prealert">{t("newPrealert")}</Link></div>
     <label className={s.field}>{t("trackPlaceholder")}<input type="search" value={query} aria-invalid={tooShort} aria-describedby={tooShort ? "orders-search-hint" : undefined} onChange={event => setList(value => ({ ...value, query: event.target.value, scroll: 0 }))} /></label>
     {tooShort && <p className={s.hint} id="orders-search-hint" role="status">{t("searchMinimum")}</p>}
     <label className={s.field}>{t("warehouse")}<select value={warehouse} onChange={event => setList(value => ({ ...value, warehouse: event.target.value, scroll: 0 }))}><option value="">{t("all")}</option>{warehouses.map(w => <option key={w} value={w}>{t(warehouseKeys[w])}</option>)}</select></label>

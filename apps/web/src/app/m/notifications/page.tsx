@@ -23,7 +23,7 @@ export default function Page() {
   useEffect(() => { if (items !== null) markSeen(items); }, [items, markSeen]);
 
   return <main className={s.content}>
-    <h2>{t("notifications")}</h2>
+    <h2 className={s.srOnly}>{t("notifications")}</h2>
     {items === null && !failed ? <p role="status" aria-busy="true">{t("notificationsLoading")}</p>
       : items === null ? <div className={s.empty} role="alert"><p>{t("notificationsFailed")}</p><button type="button" onClick={() => retry()}>{t("sessionRetry")}</button></div>
       : !items.length ? <div className={s.empty}><Bell aria-hidden="true" size={36} /><p>{t("notificationsEmpty")}</p><p className={s.hint}>{t("notificationsEmptyHint")}</p></div>

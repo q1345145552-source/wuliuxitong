@@ -1,5 +1,8 @@
 .login { max-width: 420px; margin: auto; padding: 32px 20px 40px; color: #24394e; }
-.mark { width: 54px; height: 54px; display: grid; place-items: center; background: #24394e; color: #fff; border-radius: 17px; margin: 14px 0 26px; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0 26px; }
+.mark { flex-shrink: 0; width: 54px; height: 54px; display: grid; place-items: center; background: #24394e; color: #fff; border-radius: 17px; }
+/* The shared switch (mobile-shell.tsx LanguageSwitch) is drawn for a dark bar: give it a dark pill on this light page. */
+.head [role="group"] { flex-shrink: 0; background: #24394e; border-color: #24394e; }
 .mark svg { width: 32px; height: 32px; }
 .login h2 { font-size: 25px; line-height: 1.5; margin: 0 0 8px; color: #24394e; }
 .intro { color: #607786; font-size: 14px; margin: 0 0 28px; }
