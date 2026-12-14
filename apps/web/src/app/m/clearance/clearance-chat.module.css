@@ -1,0 +1,28 @@
+/* Round 76 inquiry chat: only what the Messages page (messages/messages.module.css) does not already have. */
+.root { padding-bottom: var(--chat-nav, 0px); }
+.root .back { flex-shrink: 0; display: grid; place-items: center; width: 40px; height: 40px; min-height: 40px; margin-left: -10px; padding: 0; border: 0; border-radius: 50%; background: transparent !important; color: #fff !important; }
+.root .back:focus-visible { outline: 3px solid #9dc9e5; }
+.strip { --mobile-link-color: #24394e; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 8px max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px)); background: #fff; border-bottom: 1px solid #dbe2e7; color: var(--mobile-link-color) !important; text-decoration: none; min-width: 0; }
+.strip:focus-visible { outline: 3px solid #9dc9e5; outline-offset: -3px; }
+.stripThumb { position: relative; flex: none; width: 48px; height: 48px; border-radius: 8px; overflow: hidden; background: #edf2f5; }
+.stripThumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.stripText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.stripText strong { font-size: 14px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stripMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; color: #607786; font-size: 12px; line-height: 1.5; }
+.chevron { flex: none; display: grid; place-items: center; color: #8a9aa6; }
+.system { display: flex; justify-content: center; margin: 12px 0 0; }
+.system p { max-width: 86%; margin: 0; padding: 4px 12px; border-radius: 12px; background: #e9eef2; color: #607786; font-size: 12px; line-height: 1.6; text-align: center; overflow-wrap: anywhere; }
+.system time { margin-left: 6px; color: #8a9aa6; font-size: 10px; }
+.bill { display: flex; flex-direction: column; gap: 4px; width: 230px; max-width: 100%; white-space: normal; }
+.bill strong { font-size: 13px; color: #8a5525; }
+.billNo { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.billFacts { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: #4b6274; }
+.billTotal { color: #a2622a; font-weight: 700; }
+.closed { flex-shrink: 0; margin: 0; padding: 12px max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px)); border-top: 1px solid #dbe2e7; background: #fff; color: #607786; font-size: 13px; line-height: 1.6; text-align: center; }
+.missing { padding: 30px 16px; text-align: center; color: #607786; }
+.billLink { display: grid; place-items: center; min-height: 40px; margin-top: 4px; border: 1px solid #d8c09f; border-radius: 9px; background: #ead9c3; color: #24394e !important; font-weight: 600; text-decoration: none; }
+.billLink:focus-visible { outline: 3px solid #9dc9e5; outline-offset: 2px; }
+/* After the long-press menu closes, focus goes back to that message (for keyboard / screen readers). Its ring
+   only shows for a moment, so a finger user is not left with a blue frame around the message. */
+.root [data-message-id]:focus-visible { animation: ringFade .3s ease-out 1.2s forwards; }
+@keyframes ringFade { to { outline-color: transparent; } }

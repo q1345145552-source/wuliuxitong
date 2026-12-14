@@ -14,6 +14,9 @@ import { usePhoneTables } from "./usePhoneTables";
 import { CHAT_MENU_IDS, useChatUnread } from "../cs-chat/useChatUnread";
 import { currentChatPushEndpoint, syncChatPushOnLoad, unsubscribeChatPushInBrowser } from "../cs-chat/chat-push";
 import { isSamePageHashLink, navigateToHash } from "./navigate-to-hash";
+// 尾货清仓那一组（2026-12-14 第 71 轮）：按尾货权限藏项、「审核」旁边挂待审核数量
+import { useClearanceMenu } from "../clearance-admin/useClearanceMenu";
+import { CLEARANCE_INQUIRY_MENU_IDS, CLEARANCE_REVIEW_MENU_IDS, clearanceHiddenMenuIds } from "../clearance-admin/rules";
 // 分组展开的默认值和记忆（代理单独一个键、默认展开「我的客户」，原因见该文件）
 import { defaultExpandedGroups, initialExpandedGroups, saveExpandedGroups } from "./sidebar-expanded-groups";
 
@@ -129,6 +132,9 @@ export default function RoleShell(props: {
     CHAT_MENU_IDS.some((id) => brand?.hiddenMenuIds.includes(id)),
     currentPath + currentHash,
   );
+  // 「尾货清仓」：员工按两项尾货权限藏菜单（询单工作台、账单所有员工都有）；有审核权限的「审核」旁边挂待审核数量，
+  // 「询单工作台」旁边挂「待接单 + 有未读」的询单数（第 74 轮）
+  const clearanceMenu = useClearanceMenu(session, currentPath + currentHash);
   /* 浏览器系统通知（2026-10-02）：订阅属于这个浏览器、不属于某个账号 —— 进来先核一下是不是现在这个人开的，
      不是就退掉（换人登录了），是就再交给后端一次（chat-push.ts）。一个身份只核一次 */
   useEffect(() => {
@@ -431,7 +437,7 @@ export default function RoleShell(props: {
   const closeSidebar = () => setSidebarOpen(false);
 
   // 品牌钩子（B4 接）：藏哪些菜单、改哪些名字。为 null 时全部照旧
-  const hiddenMenuIds = new Set(brand?.hiddenMenuIds ?? []);
+  const hiddenMenuIds = new Set([...(brand?.hiddenMenuIds ?? []), ...clearanceHiddenMenuIds(session.role, clearanceMenu.perms)]);
   const visibleItems = <T extends MenuItem>(items: T[]) => items.filter((item) => !hiddenMenuIds.has(item.id));
   const menuLabel = (item: MenuItem) => brand?.labelOverrides[item.id] ?? item.label;
 
@@ -463,6 +469,22 @@ export default function RoleShell(props: {
           style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
         >
           {chatUnread > 99 ? "99+" : chatUnread}
+        </span>
+      ) : null}
+      {CLEARANCE_REVIEW_MENU_IDS.includes(item.id) && clearanceMenu.pending > 0 ? (
+        <span
+          aria-label={`${clearanceMenu.pending} 件待审核`}
+          style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
+        >
+          {clearanceMenu.pending > 99 ? "99+" : clearanceMenu.pending}
+        </span>
+      ) : null}
+      {CLEARANCE_INQUIRY_MENU_IDS.includes(item.id) && clearanceMenu.inquiries > 0 ? (
+        <span
+          aria-label={`${clearanceMenu.inquiries} 张询单待接单或有未读`}
+          style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
+        >
+          {clearanceMenu.inquiries > 99 ? "99+" : clearanceMenu.inquiries}
         </span>
       ) : null}
     </Link>
@@ -561,6 +583,12 @@ export default function RoleShell(props: {
                 {/* 组收起来时，组名旁边也冒个红点，免得未读消息藏在收起的组里 */}
                 {!isExpanded && chatUnread > 0 && items.some((it) => CHAT_MENU_IDS.includes(it.id)) ? (
                   <span aria-label="有未读消息" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
+                ) : null}
+                {!isExpanded && clearanceMenu.pending > 0 && items.some((it) => CLEARANCE_REVIEW_MENU_IDS.includes(it.id)) ? (
+                  <span aria-label="有待审核的尾货商品" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
+                ) : null}
+                {!isExpanded && clearanceMenu.inquiries > 0 && items.some((it) => CLEARANCE_INQUIRY_MENU_IDS.includes(it.id)) ? (
+                  <span aria-label="有待接单或未读的尾货询单" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
                 ) : null}
               </button>
               {/* 收起时不摘节点，只把外层高度收到 0：摘掉就没法放收起动画了 */}

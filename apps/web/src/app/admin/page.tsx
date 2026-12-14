@@ -109,6 +109,8 @@ import {
 } from "../../services/business-api";
 import { beijingDate, beijingToday } from "../../modules/shared/beijing-date";
 import { waybillArrivalComparator } from "../../modules/shipment/waybill-sort";
+// 员工管理里每个员工的两个尾货勾选（2026-12-14，Double H App 尾货清仓第 71 轮）
+import { StaffClearancePermissionChecks, useStaffClearancePermissions } from "../../components/admin/StaffClearancePermissions";
 import {
   createKnowledgeItem,
   deleteKnowledgeItem,
@@ -562,6 +564,9 @@ export default function AdminHomePage() {
     const hashId = typeof window === "undefined" ? "" : window.location.hash.replace(/^#/, "");
     return (SECTION_IDS as readonly string[]).includes(hashId) ? (hashId as (typeof SECTION_IDS)[number]) : "overview";
   });
+
+  // 员工管理：「尾货发布」「尾货审核」两个勾选（打开这一栏、员工名单变了时拉一次）
+  const clearancePerms = useStaffClearancePermissions(staffList.map((u) => u.id).join(","), activeSection === "staff");
 
   // 复用 staff/utils 中的状态/运输方式/仓库标签函数
   const shipmentStatusLabel = shipmentStatusZh;
@@ -1757,6 +1762,9 @@ export default function AdminHomePage() {
           </button>
           <span style={{ marginLeft: 8, fontSize: 12, color: "var(--t-strong)" }}>需使用管理员身份登录</span>
         </div>
+        {clearancePerms.loadError ? (
+          <div role="alert" style={{ marginBottom: 8, padding: "6px 10px", background: "var(--c-red-bg)", color: "var(--c-red-deep)", borderRadius: 8, fontSize: 13 }}>{clearancePerms.loadError}</div>
+        ) : null}
         {staffList.length === 0 ? (
           <EmptyStateCard title="暂无员工" description="请在上方添加员工账号。" />
         ) : (
@@ -1807,6 +1815,7 @@ export default function AdminHomePage() {
                     </button>
                   </div>
                 </div>
+                <StaffClearancePermissionChecks userId={u.id} state={clearancePerms} />
                 {convertError?.id === u.id ? (
                   <div role="alert" style={{ marginTop: 10, padding: "6px 10px", background: "var(--c-red-bg)", color: "var(--c-red-deep)", borderRadius: 8, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{convertError.text}</div>
                 ) : null}

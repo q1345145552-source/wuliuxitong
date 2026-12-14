@@ -57,8 +57,8 @@ async function main(): Promise<void> {
   const { agentGateRejection } = await import("../apps/api/src/modules/core/agent-scope");
   const refs = await import("../apps/api/src/modules/admin/user-references");
 
-  await check("B1 跳转清单正好八个键（不跳转、运单查询、中国仓库地址、收件地址、预报、客服消息、通知、账户）；清单外的一律不认", () => {
-    assert.deepEqual([...links.APP_BANNER_LINK_TARGETS], ["none", "orders", "chinaWarehouse", "addresses", "prealert", "chat", "notifications", "account"]);
+  await check("B1 跳转清单正好九个键（不跳转、运单查询、中国仓库地址、收件地址、预报、客服消息、通知、账户，第 75 轮加尾货清仓）；清单外的一律不认", () => {
+    assert.deepEqual([...links.APP_BANNER_LINK_TARGETS], ["none", "orders", "chinaWarehouse", "addresses", "prealert", "chat", "notifications", "account", "clearance"]);
     assert.equal(links.APP_BANNER_DEFAULT_LINK, "none");
     for (const k of links.APP_BANNER_LINK_TARGETS) assert.ok(links.isAppBannerLinkTarget(k));
     for (const bad of ["", "None", "ORDERS", " orders", "orders ", "bills", "recharge", "/m/orders", "https://evil.com", "http://a.b", "javascript:alert(1)", "//evil.com", 1, null, undefined, true, ["orders"], {}]) {

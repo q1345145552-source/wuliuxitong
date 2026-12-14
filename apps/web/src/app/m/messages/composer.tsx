@@ -49,7 +49,8 @@ type Props = {
   shipment?: ChatRef;
   preparing: boolean;
   submit: (event: FormEvent<HTMLFormElement>) => void;
-  linkShipment: () => void;
+  /** Leave out where no shipment can be linked (clearance inquiry chats, round 76): the button is not shown. */
+  linkShipment?: () => void;
   openCamera: () => void;
   openGallery: () => void;
   removeImage: () => void;
@@ -69,7 +70,7 @@ export function ChatComposer({ textarea, input, setInput, image, gif, shipment, 
       {shipment && <div><ShipmentCard shipment={shipment} link={false} /><button type="button" onClick={removeShipment}>{t("chatRemoveRef")}</button></div>}
     </section>}
     <div className={s.bar}>
-      <button type="button" className={s.tool} disabled={preparing} aria-label={t("linkShipment")} onClick={linkShipment}><ShipmentIcon /></button>
+      {linkShipment && <button type="button" className={s.tool} disabled={preparing} aria-label={t("linkShipment")} onClick={linkShipment}><ShipmentIcon /></button>}
       <button type="button" className={s.tool} disabled={preparing} aria-label={t("chatCamera")} onClick={openCamera}><CameraIcon /></button>
       <button type="button" className={s.tool} disabled={preparing} aria-label={t("chatGallery")} onClick={openGallery}><GalleryIcon /></button>
       <label htmlFor="chat-input" className={s.visuallyHidden}>{t("chatPlaceholder")}</label>

@@ -69,7 +69,7 @@ async function main(): Promise<void> {
       "ai_audit_logs.answer_summary", "ai_audit_logs.question", "ai_knowledge_gaps.answer_summary",
       "ai_knowledge_gaps.question", "ai_knowledge_items.content", "arrival_notice_snapshots.data",
       "audit_logs.user_agent", "chaipai_callback_events.payload", "chaipai_shipment_states.released_routes",
-      "client_documents.content_base64", "consolidation_prealert_products.product_image_base64", "consolidation_prealerts.received_proof_base64",
+      "clearance_bills.pay_account_no", "clearance_inquiry_messages.content", "clearance_payment_accounts.account_no", "client_documents.content_base64", "consolidation_prealert_products.product_image_base64", "consolidation_prealerts.received_proof_base64",
       "consolidation_tasks.destination_th", "consolidation_tasks.payment_proof_base64", "consolidation_tasks.payment_reject_reason",
       "credit_histories.evaluator", "credit_histories.metrics", "credit_histories.reason",
       "cs_messages.content", "cs_push_subscriptions.user_id", "fcl_inquiries.address",

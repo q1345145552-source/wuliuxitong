@@ -87,6 +87,22 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   ["push_preferences", "client_id"],
   // 2026-12-13 Double H App 首页轮播图：谁传的这张图（只有管理员号会有行）
   ["app_banners", "created_by"],
+  // 2026-12-14 Double H App 尾货清仓（第 70 轮）：谁发布的、谁审的商品；给了哪个员工权限、谁给的
+  ["clearance_products", "created_by"],
+  ["clearance_products", "reviewed_by"],
+  ["staff_permissions", "user_id"],
+  ["staff_permissions", "granted_by"],
+  // 2026-12-14 Double H App 尾货清仓（第 72 轮）：询单是哪个客户的、谁接的单、谁取消的；询单消息谁发的（超时扫描写的是 system，不是账号）
+  ["clearance_inquiries", "client_id"],
+  ["clearance_inquiries", "claimed_by"],
+  ["clearance_inquiries", "cancelled_by"],
+  ["clearance_inquiry_messages", "sender_id"],
+  // 2026-12-14 Double H App 尾货清仓（第 73 轮）：采购账单是哪个客户的、谁出的、谁作废的、谁记的收款；收款账户最后谁改的
+  ["clearance_bills", "client_id"],
+  ["clearance_bills", "created_by"],
+  ["clearance_bills", "voided_by"],
+  ["clearance_bills", "paid_by"],
+  ["clearance_payment_accounts", "updated_by"],
 ];
 
 /** 大段文字 / JSON 里出现过 "号"（带双引号，跟 JSON.stringify 一样）就算用过 */
@@ -121,6 +137,9 @@ export const USER_REFERENCE_EXCLUDED: ReadonlyArray<readonly [table: string, col
   ["credit_histories", "reason", "信用评估说明"],
   ["credit_histories", "metrics", "信用评估指标"],
   ["cs_messages", "content", "聊天内容（谁发的记在 sender_id）"],
+  ["clearance_inquiry_messages", "content", "尾货询单的聊天内容 / 系统提示的事件键（谁发的记在 sender_id）"],
+  ["clearance_bills", "pay_account_no", "出单时抄下来的公司银行收款账号，不是系统账号"],
+  ["clearance_payment_accounts", "account_no", "公司的银行收款账号，不是系统账号（谁改的记在 updated_by）"],
   ["fcl_inquiries", "product_name", "品名"],
   ["fcl_inquiries", "address", "地址"],
   ["fcl_inquiries", "cert_file_base64", "认证文件"],

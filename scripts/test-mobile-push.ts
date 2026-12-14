@@ -334,8 +334,9 @@ async function main() {
   // 9. Preferences: only the changed switch is sent; malformed answers are errors.
   {
     const app = world({ receive: "granted" });
-    assert.deepEqual({ ...await app.push.fetchPushPreferences() }, { shipmentStatus: true, chatReply: true });
-    assert.deepEqual({ ...await app.push.savePushPreference("chatReply", false) }, { shipmentStatus: true, chatReply: false });
+    // Round 77 adds the third switch (new arrivals): the page now reads all three.
+    assert.deepEqual({ ...await app.push.fetchPushPreferences() }, { shipmentStatus: true, chatReply: true, newArrivals: true });
+    assert.deepEqual({ ...await app.push.savePushPreference("chatReply", false) }, { shipmentStatus: true, chatReply: false, newArrivals: true });
     assert.deepEqual(app.api.calls[1], { path: "/client/push/preferences/update", body: { chatReply: false }, signal: undefined });
     (app.api.preferences as Record<string, unknown>).chatReply = "no";
     await assert.rejects(app.push.fetchPushPreferences());
@@ -382,13 +383,13 @@ async function main() {
   // Source guards: where things are wired, and what the push code must never do.
   const source = (file: string) => readFileSync(root + file, "utf8");
   const pushSource = source("push.ts");
-  assert.doesNotMatch(pushSource + source("push-ui.tsx"), /console\.|sessionStorage|document\.cookie|newArrivals/);
+  assert.doesNotMatch(pushSource + source("push-ui.tsx"), /console\.|sessionStorage|document\.cookie/);
   assert.equal((pushSource.match(/localStorage/g) ?? []).length, 2, "Local storage holds the Not-now record only");
   assert.doesNotMatch(pushSource, /from "@capacitor/);
   assert.match(source("page.tsx"), /<\/section>\n    <PushPromptCard \/>\n    <form className=\{styles\.trackForm\}/);
   assert.match(source("account/page.tsx"), /<PushSettings \/>/);
   assert.match(source("mobile-shell.tsx"), /startPush\(\);/);
-  assert.match(source("mobile-shell.tsx"), /setPushContext\(access\.state === "allowed" && !isPrivacy && !isLogin, language\)/);
+  assert.match(source("mobile-shell.tsx"), /setPushContext\(access\.state === "allowed" && !isPrivacy && !isLogin && !guest, language\)/);
   assert.match(source("notification-provider.tsx"), /addEventListener\(PUSH_RECEIVED, received\)/);
   console.log("✓ Mobile push: browser/old shell/no Google config untouched; card and 7-day Not now; single permission request; registration triggers and throttling; sign-out unregisters within 3s; opened-page validation shared with the backend; foreground refresh events; preferences; Thai/English wording");
 }

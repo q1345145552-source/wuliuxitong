@@ -22,7 +22,7 @@ type Bridge = { isNativePlatform?: () => boolean; Plugins?: { DhPush?: Partial<A
 /** off: browser, old shell, push unavailable on this phone, or not known yet. */
 export type PushStatus = "off" | "prompt" | "granted" | "denied";
 export type PushSnapshot = { status: PushStatus; asking: boolean; card: boolean };
-export type PushPreferences = { shipmentStatus: boolean; chatReply: boolean };
+export type PushPreferences = { shipmentStatus: boolean; chatReply: boolean; newArrivals: boolean };
 
 export const PUSH_OPENED = "double-h:push-opened";
 export const PUSH_RECEIVED = "double-h:push-received";
@@ -257,18 +257,32 @@ export function setPushContext(active: boolean, next: Language): void {
   if (languageChanged || registeredSession !== readCustomerSession()?.token) request();
 }
 
-/** Only this user action opens the system question. Repeated taps share one request. */
-export function enablePush(): void {
+let asking: Promise<PushStatus> | null = null;
+
+/**
+ * Only a user action opens the system question. Repeated taps share one request.
+ * Resolves with the status after the answer ("off" when there is nothing to ask on this phone).
+ */
+export function requestPushPermission(): Promise<PushStatus> {
   const plugins = bridge();
-  if (!plugins || snapshot.asking || snapshot.status !== "prompt") return;
+  if (asking) return asking;
+  if (!plugins || snapshot.status !== "prompt") return Promise.resolve(snapshot.status);
   publish("prompt", true);
-  void (async () => {
+  asking = (async () => {
     let receive: unknown;
     try { receive = (await plugins.push.requestPermissions())?.receive; } catch { /* Treated as not allowed. */ }
     if (receive !== "granted") writePrompt({ declined: true });
     await refresh(true);
     if (receive === "granted") request();
-  })();
+    return snapshot.status;
+  })().finally(() => { asking = null; });
+  return asking;
+}
+
+/** Home card and account button: the same system question, without waiting for the answer. */
+export function enablePush(): void {
+  if (snapshot.asking || snapshot.status !== "prompt") return;
+  void requestPushPermission();
 }
 
 export function dismissPushCard(): void {
@@ -317,8 +331,8 @@ async function release(push: PushPlugin, sessionToken: string): Promise<void> {
 
 function preferences(value: unknown): PushPreferences {
   const row = value as Partial<PushPreferences> | null;
-  if (typeof row?.shipmentStatus !== "boolean" || typeof row.chatReply !== "boolean") throw new Error("Invalid preferences");
-  return { shipmentStatus: row.shipmentStatus, chatReply: row.chatReply };
+  if (typeof row?.shipmentStatus !== "boolean" || typeof row.chatReply !== "boolean" || typeof row.newArrivals !== "boolean") throw new Error("Invalid preferences");
+  return { shipmentStatus: row.shipmentStatus, chatReply: row.chatReply, newArrivals: row.newArrivals };
 }
 export async function fetchPushPreferences(signal?: AbortSignal): Promise<PushPreferences> {
   return preferences(await requestMobileApi("/client/push/preferences", { signal }));

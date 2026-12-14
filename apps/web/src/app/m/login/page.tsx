@@ -103,6 +103,11 @@ function MobileLogin() {
       {error && <p id="mobile-login-error" className={styles.error} role="alert">{t(error)}</p>}
       <button className={styles.submit} type="submit" disabled={busy}>{t(busy ? "loginPending" : "loginSignIn")}</button>
     </form>
+    {/* Round 75: a weaker second button. Signed-out visitors may browse the clearance list; the login flow above is unchanged. */}
+    <button className={styles.browse} type="button" disabled={busy} onClick={() => {
+      try { window.sessionStorage.setItem("double-h.login-account", account); } catch { /* Optional storage. */ }
+      router.push("/m/clearance");
+    }}>{t("clearanceBrowse")}</button>
     <p className={styles.privacy}><a href="/m/privacy" onClick={event => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();

@@ -7,6 +7,8 @@ import { registerAuthRoutes } from "./modules/auth/routes";
 import { registerClientNotificationRoutes } from "./modules/client-notifications/routes";
 import { registerPushDeviceRoutes } from "./modules/push-devices/routes";
 import { registerAppBannerRoutes } from "./modules/app-banners/routes";
+import { registerClearanceRoutes } from "./modules/clearance/routes";
+import { startInquiryExpiryScheduler, stopInquiryExpiryScheduler } from "./modules/clearance/inquiry-expiry";
 import { logPushChannelStatus } from "./modules/push-devices/config";
 import { startShipmentStatusPushScheduler, stopShipmentStatusPushScheduler } from "./modules/push-devices/shipment-status-push";
 import { registerClientAddressRoutes } from "./modules/client-addresses/routes";
@@ -72,6 +74,11 @@ registerClientNotificationRoutes(app);
 registerPushDeviceRoutes(app);
 // Double H App 首页轮播图（2026-12-13）：管理员传 / 改 / 排序 / 删，客户取本公司上架的图
 registerAppBannerRoutes(app);
+// Double H App 尾货清仓（2026-12-14 第 70 轮）：员工发布 / 审核尾货商品、管理员管分类和员工权限、客户看上架的商品
+registerClearanceRoutes(app);
+// 尾货询单超时扫描（2026-12-14 第 72 轮）：每分钟把冻结到期、还在进行中的询单改成已超时、写一条系统提示；读的时候本来就按到期时间算。
+// 开关 CLEARANCE_INQUIRY_EXPIRY=off 整个关掉（默认开）；出任何错都自己接住
+startInquiryExpiryScheduler();
 // 谷歌（安卓）、苹果两家推送通道各记一句：开了没有、没开缺哪几项配置（APP_PUSH_*，见 env.example）。没配不影响别的功能
 logPushChannelStatus();
 // 货物状态推送（第 53 轮）：每分钟检查一次新出现的状态记录，给货主的手机发推送；不碰任何推进状态的入口。
@@ -145,6 +152,7 @@ process.on("uncaughtException", (error) => {
 process.on("SIGINT", async () => {
   logger.info("SIGINT received, closing Prisma...");
   // 先让货物状态推送的定时检查停下来（不再开新的；正在跑的最多等 3 秒），再断数据库
+  await stopInquiryExpiryScheduler();
   await stopShipmentStatusPushScheduler();
   await prisma.$disconnect();
   process.exit(0);
@@ -152,6 +160,7 @@ process.on("SIGINT", async () => {
 process.on("SIGTERM", async () => {
   logger.info("SIGTERM received, closing Prisma...");
   // 先让货物状态推送的定时检查停下来（不再开新的；正在跑的最多等 3 秒），再断数据库
+  await stopInquiryExpiryScheduler();
   await stopShipmentStatusPushScheduler();
   await prisma.$disconnect();
   process.exit(0);

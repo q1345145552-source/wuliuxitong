@@ -1018,6 +1018,345 @@ model AppBanner {
   @@map("app_banners")
 }
 
+/// Double H App 尾货清仓：分类（2026-12-14 尾货清仓第 70 轮，modules/clearance）。按公司分开，泰语名称。
+/// 迁移给当时库里每家公司放好 5 个默认分类；只有管理员能增、改名、调顺序、删。删除只记 deleted_at，还有商品在用的不让删。
+model ClearanceCategory {
+  id        String    @id @default(cuid())
+  companyId String    @map("company_id")
+  /// 泰语名称（1 到 60 个字）
+  name      String
+  /// 排第几（从 1 起，小的在前）
+  sortOrder Int       @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  /// 删除时间；空 = 没删
+  deletedAt DateTime? @map("deleted_at")
+
+  products ClearanceProduct[]
+
+  @@index([companyId, sortOrder])
+  @@map("clearance_categories")
+}
+
+/// Double H App 尾货清仓：商品（2026-12-14 尾货清仓第 70 轮，modules/clearance）。
+/// 员工（有 clearance_publish 权限）发布 → 换人（有 clearance_review 权限）审核 → 上架给客户看。
+/// 金额按萨当存整数（1 泰铢 = 100 萨当）。状态 / 单位 / 仓库 / 下架原因只认固定几个键（迁移里另加了 CHECK）。
+/// 内部备注、谁建的、谁审的、浏览次数一律不给客户（客户入口逐个字段列出）。
+model ClearanceProduct {
+  id              String    @id @default(cuid())
+  companyId       String    @map("company_id")
+  /// 品名（泰语，1 到 120 个字）
+  name            String
+  categoryId      String    @map("category_id")
+  /// 单价，萨当整数（> 0，最多 1000 万泰铢 = 10 亿萨当）
+  unitPriceSatang Int       @map("unit_price_satang")
+  /// 单位：piece | box | kg
+  unit            String
+  /// 起批量（正整数）
+  minOrderQty     Int       @map("min_order_qty")
+  /// 库存 = 还没卖出去的数量（非负整数）；可选数量 = 库存 − 冻结（冻结在询单里算，第 72 轮）
+  stock           Int
+  /// 规格说明（最多 1000 字，可空）
+  specText        String?   @map("spec_text")
+  /// 货在哪个仓：yiwu | guangzhou（跟 /m 中国仓库地址同样的键）
+  warehouse       String
+  /// 内部备注（最多 1000 字，可空）：工厂联系方式等，只在后台显示，客户永远拿不到
+  internalNote    String?   @map("internal_note")
+  /// draft 草稿 | pending 待审核 | listed 上架中 | offline 已下架
+  status          String    @default("draft")
+  /// 下架原因：manual 手动 | sold_out 卖完 | review_rejected 审核退回；不是已下架时为空
+  offlineReason   String?   @map("offline_reason")
+  /// 审核退回的意见（退回时必填）
+  rejectComment   String?   @map("reject_comment")
+  /// 谁建的（员工 / 管理员账号）
+  createdBy       String    @map("created_by")
+  /// 最近一次谁审的
+  reviewedBy      String?   @map("reviewed_by")
+  reviewedAt      DateTime? @map("reviewed_at")
+  /// 最近一次审核通过（上架）的时间；客户列表按它从新到旧排
+  listedAt        DateTime? @map("listed_at")
+  /// 客户打开详情的次数（同一个客户 10 分钟内重复打开不重复加）
+  viewCount       Int       @default(0) @map("view_count")
+  /// 删除时间；空 = 没删
+  deletedAt       DateTime? @map("deleted_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  category  ClearanceCategory       @relation(fields: [categoryId], references: [id])
+  images    ClearanceProductImage[]
+  /// 客户的询单（第 72 轮）。冻结数量 = 这里状态 open / following / billed、冻结没到期的数量之和
+  inquiries ClearanceInquiry[]
+  /// 采购账单明细（第 73 轮）
+  billItems ClearanceBillItem[]
+
+  @@index([companyId, status, listedAt])
+  @@index([companyId, createdBy])
+  @@index([categoryId])
+  @@map("clearance_products")
+}
+
+/// Double H App 尾货清仓：商品图片（2026-12-14 尾货清仓第 70 轮）。一件 1 到 9 张，排第一的是主图。
+/// 图片文件落在 /images（saveImageToDisk，每次新文件名）；删图只删这一行，不删文件（/images 是公开长缓存）。
+model ClearanceProductImage {
+  id        String   @id @default(cuid())
+  productId String   @map("product_id")
+  /// 图片地址：/images/<文件名>
+  imagePath String   @map("image_path")
+  /// 排第几（从 1 起；1 = 主图）
+  sortOrder Int      @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  product ClearanceProduct @relation(fields: [productId], references: [id])
+
+  @@index([productId, sortOrder])
+  @@map("clearance_product_images")
+}
+
+/// 员工功能权限（2026-12-14 尾货清仓第 70 轮，modules/clearance/permissions.ts）。不改用户表，单独一张。
+/// 只认 clearance_publish（尾货发布）、clearance_review（尾货审核）。只有 staff 会有行；admin 默认全有，不用勾。
+/// 关掉 = 删掉这一行（审计里留着谁、什么时候关的）；每次调用现读，关掉以后下一次调用就被拒。
+model StaffPermission {
+  id         String   @id @default(cuid())
+  companyId  String   @map("company_id")
+  /// 哪个员工
+  userId     String   @map("user_id")
+  /// clearance_publish | clearance_review
+  permission String
+  /// 谁给的（管理员账号）
+  grantedBy  String   @map("granted_by")
+  grantedAt  DateTime @default(now()) @map("granted_at")
+
+  @@unique([userId, permission])
+  @@index([companyId])
+  @@map("staff_permissions")
+}
+
+/// Double H App 尾货清仓：询单（2026-12-14 尾货清仓第 72 轮，modules/clearance/inquiries.ts）。
+/// 客户选数量提交 → 这部分数量冻结 24 小时（客服可以延长一次 24 小时）→ 客服接单、在询单对话里谈 → 第 73 轮出账单、客户确认成交。
+/// 状态只认 open 待接单 | following 跟进中 | billed 待客户确认 | done 已成交 | cancelled 已取消 | expired 已超时（迁移里另加了 CHECK）。
+/// 冻结到期时间已过、状态还是 open / following / billed 的：读的时候就当已超时、不算冻结；后台每分钟扫一次真的改成 expired。
+/// 不加到 users 的外键（跟商品表一样，用户表不动）；记账号的三列登记在 admin/user-references.ts。
+model ClearanceInquiry {
+  id            String    @id @default(cuid())
+  companyId     String    @map("company_id")
+  /// 哪个客户（唛头 = 账号）
+  clientId      String    @map("client_id")
+  productId     String    @map("product_id")
+  /// 数量（正整数，按商品的单位）
+  qty           Int
+  /// open | following | billed | done | cancelled | expired
+  status        String    @default("open")
+  /// 冻结到期时间（提交时 = 现在 + 24 小时；延长一次再加 24 小时）
+  frozenUntil   DateTime  @map("frozen_until")
+  /// 是否已经延长过（只能延长一次）
+  extended      Boolean   @default(false)
+  /// 谁接的单（员工 / 管理员账号；别人再接就换成最后接的那个人）。名字只给后台看，客户看到的是「客服」
+  claimedBy     String?   @map("claimed_by")
+  claimedAt     DateTime? @map("claimed_at")
+  /// 取消或超时的时间
+  closedAt      DateTime? @map("closed_at")
+  /// 取消的原因（客服必填）/ 超时写「冻结到期」
+  closeReason   String?   @map("close_reason")
+  /// 谁取消的（员工 / 管理员账号）
+  cancelledBy   String?   @map("cancelled_by")
+  /// 客户最后读到的时间
+  clientReadAt  DateTime? @map("client_read_at")
+  /// 客服最后读到的时间：客服一侧共用一个（任何一个员工 / 管理员看过就算），照客服对话的做法
+  staffReadAt   DateTime? @map("staff_read_at")
+  /// 最近一条消息（含系统提示）的时间：列表按它排
+  lastMessageAt DateTime? @map("last_message_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  product   ClearanceProduct          @relation(fields: [productId], references: [id])
+  messages  ClearanceInquiryMessage[]
+  /// 放进过哪些采购账单（第 73 轮；作废、失效的账单也留着）
+  billItems ClearanceBillItem[]
+
+  @@index([companyId, status, frozenUntil])
+  @@index([productId, status])
+  @@index([companyId, clientId, createdAt])
+  @@map("clearance_inquiries")
+}
+
+/// Double H App 尾货清仓：询单对话里的一条消息（2026-12-14 尾货清仓第 72 轮）。尾货的聊天只在这里，不进 cs_messages。
+/// kind：text 普通消息（文字、图片）| bill 账单卡片（第 73 轮，bill_id 指向账单、content 存账单号）| system 系统提示（content 存事件键：submitted / claimed / extended / cancelled / expired；
+/// 第 73 轮加 bill_confirmed / bill_voided / bill_expired，这三条 bill_id 也指向那张账单）。
+/// sender_role：client | staff | admin；后台每分钟的超时扫描写的系统提示记 system（sender_id 也是 system）。
+model ClearanceInquiryMessage {
+  id         String   @id @default(cuid())
+  companyId  String   @map("company_id")
+  inquiryId  String   @map("inquiry_id")
+  /// 谁发的（账号；超时扫描写的是 system）
+  senderId   String   @map("sender_id")
+  /// client | staff | admin | system
+  senderRole String   @map("sender_role")
+  /// 发送时的名字：员工 / 管理员发的才记，只给后台看，客户永远看不到（照客服对话）
+  senderName String?  @map("sender_name")
+  /// text | bill | system
+  kind       String   @default("text")
+  /// 文字；system 消息存事件键
+  content    String?  @db.Text
+  /// 图片地址 /images/<文件名>（照客服对话发图）
+  imagePath  String?  @map("image_path")
+  /// 关联的账单编号（第 73 轮 bill 卡片用；第 72 轮一律空）
+  billId     String?  @map("bill_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  inquiry ClearanceInquiry @relation(fields: [inquiryId], references: [id])
+
+  @@index([inquiryId, createdAt])
+  @@map("clearance_inquiry_messages")
+}
+
+/// Double H App 尾货清仓：采购账单（2026-12-14 尾货清仓第 73 轮，modules/clearance/bills.ts）。
+/// 客服（staff / admin）带一个客户的一张或多张询单出账单 → 客户在 App 里确认就算成交（扣库存）→ 付款走线下，客服可以记「已收款」（只是记录）。
+/// 状态只认 pending 待确认 | confirmed 已确认 | voided 已作废 | expired 已失效（迁移里另加了 CHECK）。
+/// 确认截止时间过了还是 pending 的：读的时候就当已失效；后台每分钟扫一次真的改成 expired。
+/// 金额按萨当存整数（1 泰铢 = 100 萨当），总价 = 各行小计之和。收款账户出单时抄一份存在这里，以后改账户不影响已出的账单。
+/// 跟钱包、余额、充值、财务、bills 这些表没有任何关系，不扣客户余额。记账号的四列登记在 admin/user-references.ts。
+model ClearanceBill {
+  id              String    @id @default(cuid())
+  companyId       String    @map("company_id")
+  /// 账单号 DHC-年月日-三位流水（按泰国日期，每家公司每天从 001 起；同一家公司里唯一）
+  billNo          String    @map("bill_no")
+  /// 哪个客户（唛头 = 账号）
+  clientId        String    @map("client_id")
+  /// pending | confirmed | voided | expired
+  status          String    @default("pending")
+  /// 总价，萨当整数（= 各行小计之和）
+  totalSatang     Int       @map("total_satang")
+  /// 确认截止时间 = 所含询单里最早的冻结到期时间
+  confirmDeadline DateTime  @map("confirm_deadline")
+  /// 谁出的（员工 / 管理员账号）
+  createdBy       String    @map("created_by")
+  /// 出单时间
+  createdAt       DateTime  @default(now()) @map("created_at")
+  /// 客户确认的时间
+  confirmedAt     DateTime? @map("confirmed_at")
+  /// 作废的时间、原因（必填）、谁作废的
+  voidedAt        DateTime? @map("voided_at")
+  voidReason      String?   @map("void_reason")
+  voidedBy        String?   @map("voided_by")
+  /// 失效的时间（截止时间过了还没确认，扫描改成 expired 的那一刻）
+  expiredAt       DateTime? @map("expired_at")
+  /// 是否已收款（只是一条记录，系统不经手钱）；谁记的、什么时候记的（撤销后三项都清空，审计里留着）
+  paid            Boolean   @default(false)
+  paidBy          String?   @map("paid_by")
+  paidAt          DateTime? @map("paid_at")
+  /// 出单时抄下来的收款账户：银行名、户名、账号
+  payBankName     String    @map("pay_bank_name")
+  payAccountName  String    @map("pay_account_name")
+  payAccountNo    String    @map("pay_account_no")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  items ClearanceBillItem[]
+
+  @@unique([companyId, billNo])
+  @@index([companyId, clientId, createdAt])
+  @@index([companyId, status, confirmDeadline])
+  @@map("clearance_bills")
+}
+
+/// Double H App 尾货清仓：采购账单的一行（2026-12-14 尾货清仓第 73 轮）。一张询单一行。
+/// 品名、主图地址出单时抄下来存着，商品以后改了也不影响账单。小计 = 数量 × 单价（萨当整数，迁移里 CHECK 核过）。
+model ClearanceBillItem {
+  id              String   @id @default(cuid())
+  billId          String   @map("bill_id")
+  inquiryId       String   @map("inquiry_id")
+  productId       String   @map("product_id")
+  /// 数量（正整数，按单位）
+  qty             Int
+  /// 单价，萨当整数（> 0；默认是出单时商品的标价，客服可以改）
+  unitPriceSatang Int      @map("unit_price_satang")
+  /// 单位：piece | box | kg（出单时抄下来）
+  unit            String
+  /// 小计 = 数量 × 单价，萨当整数
+  subtotalSatang  Int      @map("subtotal_satang")
+  /// 出单时的品名
+  productName     String   @map("product_name")
+  /// 出单时的主图地址 /images/<文件名>（没有图时为空）
+  mainImageUrl    String?  @map("main_image_url")
+  /// 排第几（从 1 起，照出单时的顺序）
+  sortOrder       Int      @map("sort_order")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  bill    ClearanceBill    @relation(fields: [billId], references: [id])
+  inquiry ClearanceInquiry @relation(fields: [inquiryId], references: [id])
+  product ClearanceProduct @relation(fields: [productId], references: [id])
+
+  @@unique([billId, inquiryId])
+  @@index([inquiryId])
+  @@index([productId])
+  @@map("clearance_bill_items")
+}
+
+/// Double H App 尾货清仓：公司收款账户（2026-12-14 尾货清仓第 73 轮）。每家公司一条，只有管理员能改（每次改写审计，记改前改后）。
+/// 出账单时抄一份存进账单，以后改这里不影响已出的账单。没填时不能出账单。
+model ClearancePaymentAccount {
+  id          String   @id @default(cuid())
+  companyId   String   @unique @map("company_id")
+  /// 银行名
+  bankName    String   @map("bank_name")
+  /// 户名
+  accountName String   @map("account_name")
+  /// 账号（只收数字、空格和横线，最多 30 个字符）
+  accountNo   String   @map("account_no")
+  /// 最后谁改的（管理员账号）
+  updatedBy   String   @map("updated_by")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@map("clearance_payment_accounts")
+}
+
+/// Double H App 尾货「上新」推送：待推送的上新记录（2026-12-15 尾货清仓第 77 轮，modules/clearance/push.ts）。
+/// 商品审核通过变成上架中时记一行（products.ts 的 approveProduct，同一个事务）；卖完下架后因账单作废自动重新上架的不记。
+/// batch_id 为空 = 还没推；每分钟扫描时第一行出现满 1 小时、又在泰国时间 9:00–20:00 之间，就把这家公司还没推的全部归进一批（先记再发）。
+/// 跟商品表没有外键（商品被删不影响这里）；只经 push.ts 读写，不删。
+model ClearanceNewArrival {
+  id        String   @id
+  companyId String   @map("company_id")
+  productId String   @map("product_id")
+  /// 审核通过、变成上架中的时刻
+  listedAt  DateTime @map("listed_at")
+  /// 归进了哪一批（clearance_new_arrival_batches.id）；空 = 还没推
+  batchId   String?  @map("batch_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([companyId, batchId])
+  @@map("clearance_new_arrivals")
+}
+
+/// Double H App 尾货「上新」推送的一批（2026-12-15 尾货清仓第 77 轮，modules/clearance/push.ts）。一批 = 发给本公司打开了上新开关的客户的一条推送。
+/// 收件人按客户编号从小到大分几分钟发完：recipient_cursor 记已经交给发送的最后一位客户（先记再发，重启、两个后台同时扫都不重复）。
+/// finished_at 有值 = 这一批发完了（或者这一批里的商品都已经不在上架中、没东西可推）。只经 push.ts 读写，不删。
+model ClearanceNewArrivalBatch {
+  id              String    @id
+  companyId       String    @map("company_id")
+  /// 这一批里还在上架中的商品件数（0 = 不推）
+  productCount    Int       @map("product_count")
+  /// 只有 1 件时：这件商品的编号和品名（推送写「上新：品名」，点开进详情）
+  productId       String?   @map("product_id")
+  productName     String?   @map("product_name")
+  /// 已经交给发送的最后一位客户编号；空 = 还没开始
+  recipientCursor String?   @map("recipient_cursor")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  finishedAt      DateTime? @map("finished_at")
+
+  @@index([finishedAt, createdAt])
+  @@map("clearance_new_arrival_batches")
+}
+
+/// Double H App 尾货提醒推送「已经提醒过」的记号（2026-12-15 尾货清仓第 77 轮，modules/clearance/push.ts）。
+/// 冻结还剩 2 小时的提醒每张询单只发一次：inq2h:询单编号、bill2h:账单编号。靠主键唯一保证只发一次（先占位、占到了才发）。只经 push.ts 读写，不删。
+model ClearancePushMark {
+  markKey   String   @id @map("mark_key")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("clearance_push_marks")
+}
+
 /// 业务单号「已经发到第几号」（2026-09-29 老板选 A）：号只往上加，删掉最新那张单也不回收。
 /// 原来一律按「现有最大号 + 1」发，删掉最新一张，下一张新单就拿回同一个号 ——
 /// 客户余额流水里同一个单号对着两张不同的单（一张删了退了款、一张还在用），对账看不懂。

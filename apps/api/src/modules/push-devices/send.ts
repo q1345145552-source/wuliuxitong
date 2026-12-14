@@ -244,3 +244,25 @@ export async function waitForPushSendsForTest(): Promise<void> {
   assertPushTestOnly("waitForPushSendsForTest");
   while (pending.size > 0) await Promise.allSettled([...pending]);
 }
+
+/**
+ * 【内部功能，不对外开放】同一条推送发给一家公司的几位客户（第 77 轮尾货推送用：上新一次发给好几位，询单 / 账单提醒发给一位）。
+ * 就是对每位客户各调一次上面那个发送入口：每位客户自己排队、开关和手机清单各自现查，同样**不等、不抛错**。
+ */
+export function pushToClients(input: Omit<PushSendRequest, "clientId"> & { clientIds: readonly string[] }): void {
+  try {
+    for (const clientId of input.clientIds) {
+      sendPushToClient({ companyId: input.companyId, clientId, category: input.category, th: input.th, en: input.en, path: input.path });
+    }
+  } catch (e) {
+    try { logger.warn("手机推送出错", { module: "push", error: errorCode(e) }); } catch { /* 连日志都记不下也不能往外抛 */ }
+  }
+}
+
+/**
+ * 排队里还能再放几条（第 77 轮尾货上新推送用）：一次要发给很多位客户时，先看一眼还有多少空位，只发放得下的那么多，剩下的下一分钟接着发 ——
+ * 不然超过 PUSH_QUEUE_MAX 的会被直接丢掉。只读，不改任何东西。
+ */
+export function pushQueueRoom(): number {
+  return Math.max(0, PUSH_QUEUE_MAX - pending.size);
+}

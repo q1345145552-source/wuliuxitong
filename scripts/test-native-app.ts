@@ -96,7 +96,7 @@ async function main(): Promise<void> {
     const share = fnSource(src, "shareFile");
     assert.ok(share.indexOf('"DOCUMENTS"') > 0 && share.indexOf('"DOCUMENTS"') < share.indexOf('"CACHE"'));
     assert.match(share, /callNative\("Share", "share"/);
-    assert.match(share, /else showToast\(`这台手机存不进文件夹/, "退回 app 缓存时也要告诉人（文件管理里翻不到）");
+    assert.match(share, /else showToast\(texts\.notSaved\(name\)/, "退回 app 缓存时也要告诉人（文件管理里翻不到）；文字见 test-native-app-share-texts");
     const writeAll = fnSource(src, "writeAll");
     assert.match(writeAll, /"writeFile"/);
     assert.match(writeAll, /"appendFile"/);

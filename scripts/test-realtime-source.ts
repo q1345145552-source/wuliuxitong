@@ -106,6 +106,25 @@ async function main(): Promise<void> {
       "/client/ai/chat": "ai",
       "/admin/ai/knowledge": "ai",
       "/admin/ai/knowledge-gaps/resolve": "ai",
+      // Double H App 尾货清仓（2026-12-14 第 70 轮）：员工发布 / 审核、管理员管分类和员工尾货权限，都归 clearance（员工、客户都收）
+      "/staff/clearance-products/create": "clearance",
+      "/staff/clearance-products/images/upload": "clearance",
+      "/staff/clearance-review/approve": "clearance",
+      "/admin/clearance-categories/delete": "clearance",
+      "/admin/clearance-permissions/set": "clearance",
+      // 第 72 轮询单：提交、发消息、接单、延长、取消都归 clearance（每分钟超时扫描另外自己推）
+      "/client/clearance-inquiries/create": "clearance",
+      "/client/clearance-inquiries/send": "clearance",
+      "/staff/clearance-inquiries/claim": "clearance",
+      "/staff/clearance-inquiries/extend": "clearance",
+      "/staff/clearance-inquiries/cancel": "clearance",
+      // 第 73 轮采购账单：出单、确认、作废、记收款 / 撤销、改收款账户都归 clearance（每分钟失效扫描另外自己推）
+      "/staff/clearance-bills/create": "clearance",
+      "/client/clearance-bills/confirm": "clearance",
+      "/staff/clearance-bills/void": "clearance",
+      "/staff/clearance-bills/mark-paid": "clearance",
+      "/staff/clearance-bills/unmark-paid": "clearance",
+      "/admin/clearance-payment-account/update": "clearance",
     };
     for (const [p, t] of Object.entries(expect)) {
       assert.ok(writeRoutes.has(p), `源码里没有 ${p} 了，测试要跟着改`);

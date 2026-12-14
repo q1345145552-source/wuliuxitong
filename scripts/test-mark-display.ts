@@ -113,6 +113,10 @@ const WEB_NOT_CLIENT: NotClient[] = [
   { file: /\/app\/admin\/page\.tsx$/, recv: /^(?:a|agentId\))$/, why: "开客户时选代理（代理名）" },
   { file: /\/services\/business-api\.ts$/, recv: /^a$/, why: "代理下拉（fetchAgentOptions）" },
   { file: /\/app\/client\/consolidation\/page\.tsx$/, recv: /^s$/, why: "品名汇总" },
+  { file: /\/modules\/clearance-admin\//, recv: /^(?:c|r|p|item|form|detail|target|editing|confirmDelete|viewing|offlineTarget)$/, why: "尾货品名 / 分类名（商品内容，不是客户名字；只在后台尾货清仓页面）" },
+  // 2026-12-14 第 74 轮询单工作台：handler = 跟进这张询单的员工（「跟进人：xx」「接手 xx 的询单」），不是客户；客户在这里只显示唛头 clientMark
+  { file: /\/app\/m\/(?:clearance\/|clearance-data\.ts$)/, recv: /^(?:item|product|category|c|r)$/, why: "第 75 轮 App 尾货栏目：尾货品名 / 分类名（商品内容，不是客户名字）" },
+  { file: /\/modules\/clearance-admin\//, recv: /^handler$/, why: "询单跟进人（员工名字，只在后台尾货清仓页面）" },
 ];
 
 const WEB_GENERIC: Array<{ re: RegExp; why: string }> = [
@@ -191,6 +195,9 @@ const API_NOT_CLIENT: NotClient[] = [
   { file: /\/modules\/shipments\/unload-item\.ts$/, recv: /^operator$/, why: "卸柜操作人（员工）" },
   // 2026-10-06 从 /staff/orders 抽出来的建单拼装：operator 是调用方传进来的当前登录员工（auth），写轨迹「操作人」用
   { file: /\/modules\/orders\/new-order-rows\.ts$/, recv: /^operator$/, why: "建单 / 到货通知转运单的员工（轨迹操作人）" },
+  // 2026-12-14 Double H App 尾货清仓（第 70 轮）：品名、分类名（商品 / 分类那一行、读请求的 body），
+  // 以及员工权限列表 / 发布人的员工名字（u = 员工账号，只给后台）。客户的名字这个模块一处都不读
+  { file: /\/modules\/clearance\//, recv: /^(?:r|row|p|s|b|u|out|before|after|category)$/, why: "尾货品名 / 分类名、员工名（发布人、权限列表，只给后台）" },
 ];
 /**
  * 接口里允许出现客户名字的只有这些：都是**员工 / 超管**的列表接口，给上面那些「按名字也能搜」和老板保留的两处用。

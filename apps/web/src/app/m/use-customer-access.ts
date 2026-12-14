@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { MOBILE_CUSTOMER_CHANGED, isCustomerSessionExpired, mobileLoginPath, readCustomerSession } from "./customer-session";
+import { MOBILE_CUSTOMER_CHANGED, isCustomerSessionExpired, isGuestBrowsePath, mobileLoginPath, readCustomerSession } from "./customer-session";
 import { MOBILE_SESSION_INVALID, MobileApiError, requestMobileApi } from "./mobile-api";
 
 type AccessState = "checking" | "allowed" | "error" | "guest";
@@ -31,7 +31,8 @@ export function useCustomerAccess(pathname: string) {
     if (!session) {
       admittedToken.current = null;
       setState("guest");
-      if (pathname !== "/m/login") router.replace(mobileLoginPath());
+      // The clearance list stays open to signed-out visitors (they browse it as a guest).
+      if (pathname !== "/m/login" && !isGuestBrowsePath(pathname)) router.replace(mobileLoginPath());
     } else if (isCustomerSessionExpired(session)) {
       // The shared entry rejects expired tokens before sending any request.
       void requestMobileApi("/client/brand").catch(error => {
@@ -58,7 +59,7 @@ export function useCustomerAccess(pathname: string) {
     function redirect(expired: boolean) {
       admittedToken.current = null;
       setState("guest");
-      if (window.location.pathname !== "/m/privacy") router.replace(mobileLoginPath(expired));
+      if (window.location.pathname !== "/m/privacy" && !isGuestBrowsePath(window.location.pathname)) router.replace(mobileLoginPath(expired));
     }
     async function check() {
       if (window.location.pathname === "/m/privacy") return;
@@ -161,5 +162,9 @@ export function useCustomerAccess(pathname: string) {
 
   // Never paint a restored protected route while waiting for navigation effects.
   const localGuest = typeof window !== "undefined" && !readCustomerSession();
-  return { state: pathname === "/m/privacy" ? "allowed" : localGuest ? pathname === "/m/login" ? "allowed" : "checking" : state === "guest" ? pathname === "/m/login" ? "allowed" : "checking" : state, retry: () => setAttempt(value => value + 1) };
+  const guestBrowse = isGuestBrowsePath(pathname);
+  const signedOut = localGuest || state === "guest";
+  // guest: a signed-out visitor is browsing the clearance list (the page shows the public version).
+  return { state: pathname === "/m/privacy" ? "allowed" : signedOut ? pathname === "/m/login" || guestBrowse ? "allowed" : "checking" : state,
+    guest: guestBrowse && signedOut, retry: () => setAttempt(value => value + 1) };
 }

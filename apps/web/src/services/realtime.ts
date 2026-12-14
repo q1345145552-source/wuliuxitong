@@ -19,7 +19,8 @@ import { getOptionalSession, AUTH_SESSION_STORAGE_KEY } from "../auth/auth-sessi
  *   马上重连的话它会回头挤掉别人，几个页面轮着每秒互挤（dsh 实测复现过）。
  */
 
-export type RealtimeTopic = "shipping" | "consolidation" | "whr" | "fcl" | "chat" | "wallet" | "accounts" | "config" | "ai";
+// clearance：Double H App 尾货清仓（后端第 70 轮已推，第 71 轮后台页面开始收）
+export type RealtimeTopic = "shipping" | "consolidation" | "whr" | "fcl" | "chat" | "wallet" | "accounts" | "config" | "ai" | "clearance";
 
 /** 后端那条连接的地址（Next 已经把 /auth/* 转给接口） */
 export const REALTIME_PATH = "/auth/events";

@@ -39,6 +39,12 @@ export function isCustomerSessionExpired(session: AuthSession): boolean {
   }
 }
 
+// Round 75: the clearance product list is the one page a signed-out visitor may browse (besides the privacy policy).
+// Only the list itself: product details, "My inquiries" and "My bills" still require sign-in.
+export function isGuestBrowsePath(pathname: string): boolean {
+  return pathname === "/m/clearance";
+}
+
 export function safeMobileNext(value: string | null): string {
   if (!value || !value.startsWith("/m") || /[\\\s\u0000-\u001f\u007f]/.test(value)) return "/m";
   try {

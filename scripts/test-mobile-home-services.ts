@@ -11,17 +11,19 @@ import { mobileServices } from "../apps/web/src/app/m/services";
 const root = "apps/web/src/app/m/";
 const closed = ["bills", "recharge", "consolidation", "containers"];
 const placeholders = [...closed, "ledger"];
-const open = ["orders", "china-warehouse", "addresses", "prealert"];
+const open = ["orders", "china-warehouse", "clearance", "addresses", "prealert"];
 
-// Eight services: insert the warehouse second, remove ledger, preserve every other entry.
-assert.deepEqual(mobileServices.map(service => service.path), ["orders", "china-warehouse", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
-assert.deepEqual(mobileServices.map(service => service.key), ["tracking", "chinaWarehouseEntry", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
-assert.deepEqual(mobileServices.map(service => service.icon), ["tracking", "warehouse", "bills", "addresses", "prealert", "recharge", "consolidation", "road"]);
+// Nine services: insert the warehouse second, clearance third (round 75), remove ledger, preserve every other entry.
+assert.deepEqual(mobileServices.map(service => service.path), ["orders", "china-warehouse", "clearance", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
+assert.deepEqual(mobileServices.map(service => service.key), ["tracking", "chinaWarehouseEntry", "clearance", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
+assert.deepEqual(mobileServices.map(service => service.icon), ["tracking", "warehouse", "clearance", "bills", "addresses", "prealert", "recharge", "consolidation", "road"]);
 assert.deepEqual(mobileServices.filter(service => !service.open).map(service => service.path), closed);
 assert.deepEqual(mobileServices.filter(service => service.open).map(service => service.path), open);
 
 assert.equal(messages.th.chinaWarehouseEntry, "ที่อยู่โกดังจีน");
 assert.equal(messages.en.chinaWarehouseEntry, "China warehouse");
+assert.equal(messages.th.clearance, "สินค้าโละสต็อก");
+assert.equal(messages.en.clearance, "Clearance");
 assert.equal(messages.th.comingSoon, "เร็วๆ นี้");
 assert.equal(messages.en.comingSoon, "Coming soon");
 
@@ -36,7 +38,7 @@ assert.match(readFileSync(root + "mobile-shell.tsx", "utf8"), /mobileServices\.f
 const shell = readFileSync(root + "mobile-shell.tsx", "utf8");
 assert.match(shell, /pathname === "\/m\/ledger" \? "ledger"/);
 assert.match(shell, /pathname === "\/m\/china-warehouse" \? "chinaWarehouseTitle"/);
-assert.deepEqual(mobileServices.map(service => service.tone), ["gold", "blue", "blue", "green", "gold", "blue", "gold", "blue"]);
+assert.deepEqual(mobileServices.map(service => service.tone), ["gold", "blue", "green", "blue", "green", "gold", "blue", "gold", "blue"]);
 
 // Render the real home page in both languages.
 const webRequire = createRequire(resolve("apps/web/package.json"));
@@ -57,6 +59,11 @@ const addressIcon = renderToStaticMarkup(React.createElement(iconExports.Service
 assert.match(warehouseIcon, /<path /);
 assert.notEqual(warehouseIcon, addressIcon);
 assert.ok(warehouseIcon.includes('stroke-width="1.5"') && warehouseIcon.includes('stroke="currentColor"'));
+// Round 75: the clearance icon (a box with a price tag) is drawn the same way and differs from every other icon.
+const clearanceIcon = renderToStaticMarkup(React.createElement(iconExports.ServiceIcon, { name: "clearance" }));
+assert.match(clearanceIcon, /<path /);
+assert.ok(clearanceIcon.includes('stroke-width="1.5"') && clearanceIcon.includes('stroke="currentColor"'));
+for (const other of mobileServices.filter(service => service.icon !== "clearance")) assert.notEqual(clearanceIcon, renderToStaticMarkup(React.createElement(iconExports.ServiceIcon, { name: other.icon })));
 
 function renderHome(language: "th" | "en", services: unknown = mobileServices): string {
   const pageExports: Record<string, () => unknown> = {};
@@ -91,7 +98,7 @@ for (const language of ["th", "en"] as const) {
   const html = renderHome(language);
   const items = gridItems(html);
   assert.ok(!items.join("").includes(messages[language].ledger), "Ledger has no home entry");
-  assert.equal(items.length, 8, "All eight services stay on the home page");
+  assert.equal(items.length, 9, "All nine services stay on the home page");
   mobileServices.forEach((service, index) => {
     const item = items[index];
     const label = `<span>${messages[language][service.key]}</span>`;

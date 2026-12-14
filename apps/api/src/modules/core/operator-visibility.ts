@@ -65,6 +65,15 @@ export const OPERATOR_IDENTITY_FIELDS = [
   // WalletAdjustment 管理员调整客户余额：谁冲掉的（2026-11-27）。谁加 / 减的走上面的 operatorId / operatorName。接口逐字段下发，这里登记兜底
   "reversedById",
   "reversedByName",
+  // StaffPermission 员工功能权限：谁给开的（2026-12-14 尾货清仓第 70 轮）。接口不下发，这里登记兜底
+  "grantedBy",
+  // ClearanceInquiry 尾货询单：谁接的单、谁取消的（2026-12-14 尾货清仓第 72 轮）。客户接口一律不给；
+  // 员工 / 管理员的询单工作台逐字段下发「谁在跟进」（同客服对话 2026-10-02 的放开：看得出是哪个同事在跟），这里登记兜底
+  "claimedBy",
+  "cancelledBy",
+  // ClearanceBill 尾货采购账单：谁作废的（2026-12-14 尾货清仓第 73 轮）。谁出的、谁记的收款走上面的 createdBy / paidBy；
+  // 收款账户谁改的走上面的 updatedBy。接口逐字段下发、只给超管（员工只拿到「是不是我」），这里登记兜底
+  "voidedBy",
 ] as const;
 
 export type OperatorIdentityField = (typeof OPERATOR_IDENTITY_FIELDS)[number];
