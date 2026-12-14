@@ -341,6 +341,12 @@ async function main() {
     assert.equal(messages.en.clearancePushBanner, "Turn on new arrival alerts to see new stock first");
   });
 
+  await check("docker-compose 把尾货两个设置透传进 api 容器（不透传线上改 .env 不生效）", () => {
+    const compose = read("docker-compose.yml");
+    assert.ok(compose.includes("      CLEARANCE_PUBLIC_COMPANY_ID: ${CLEARANCE_PUBLIC_COMPANY_ID:-}"), "缺 CLEARANCE_PUBLIC_COMPANY_ID");
+    assert.ok(compose.includes("      CLEARANCE_INQUIRY_EXPIRY: ${CLEARANCE_INQUIRY_EXPIRY:-}"), "缺 CLEARANCE_INQUIRY_EXPIRY");
+  });
+
   console.log(`\n通过 ${passed}`);
 }
 
