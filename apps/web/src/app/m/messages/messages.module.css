@@ -9,7 +9,11 @@
    page is scrolled, the box must follow in the same frame. */
 .chat[data-glide] { transition: height .25s cubic-bezier(.2, .8, .2, 1), padding-bottom .25s cubic-bezier(.2, .8, .2, 1); }
 @media (prefers-reduced-motion: reduce) { .chat[data-glide] { transition: none; } }
-:global(.xt-keyboard-open) .chat, :global(.dh-chat-keyboard) .chat { padding-bottom: 0; }
+/* Keyboard: no room for the tabs. Android app 1.2 shrinks the page frame by frame; until the app shell's
+   xt-keyboard-open arrives, the tabs' room shrinks with the page (--chat-shrink, chat-viewport.ts) so the bar
+   never jumps when the tabs go or come back. */
+:global(.xt-keyboard-open) .chat { padding-bottom: 0; }
+:global(.dh-chat-keyboard) .chat { padding-bottom: max(0px, calc(var(--chat-nav, calc(71px + env(safe-area-inset-bottom, 0px))) - var(--chat-shrink, 9999px))); }
 .top { flex-shrink: 0; display: flex; align-items: center; gap: 10px; min-height: calc(48px + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); background: #24394e; color: #fff; }
 .top h1 { margin: 0; min-width: 0; font-size: 16px; font-weight: 700; line-height: 1.3; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .logo { flex-shrink: 0; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #c68a4c; color: #fff; font: 800 15px/1 Arial, sans-serif; box-shadow: 0 0 0 2px #ead9c3; }

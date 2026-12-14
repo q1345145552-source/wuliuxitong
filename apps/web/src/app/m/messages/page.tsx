@@ -7,7 +7,7 @@ import { MobileApiError, requestMobileApi } from "../mobile-api";
 import { ChatImageError, prepareChatImage, type ChatImage } from "./chat-image";
 import { ChatDialog, ShipmentCard, ShipmentPicker } from "./attachments";
 import { ChatComposer } from "./composer";
-import { watchChatViewport } from "./chat-viewport";
+import { followAfterScroll, watchChatViewport } from "./chat-viewport";
 import { chatDayLabel, chatMenuActions, chatTimeline } from "./chat-list";
 import { createLongPress, swallowNextClick } from "./long-press";
 import { MessageMenu, type MenuAnchor } from "./message-menu";
@@ -53,6 +53,7 @@ export default function Page() {
   const cursor = useRef<string | null>(null);
   const serverOffset = useRef(0);
   const follow = useRef(true);
+  const followAnchor = useRef(0);
   const preserve = useRef<{ height: number; top: number } | null>(null);
   const olderBusy = useRef(false);
   const pending = useRef(new Set<string>());
@@ -307,7 +308,9 @@ export default function Page() {
     <div className={s.logWrap}>
     <div ref={list} className={s.log} role="log" aria-label={t("messages")} onScroll={() => {
       const node = list.current!;
-      follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 30;
+      // Only a scroll up stops following the newest message (the page may shrink frame by frame, see chat-viewport.ts).
+      const next = followAfterScroll({ follow: follow.current, top: node.scrollTop, anchor: followAnchor.current, distance: node.scrollHeight - node.scrollTop - node.clientHeight });
+      follow.current = next.follow; followAnchor.current = next.anchor;
       if (follow.current) setNewBelow(false);
       press.cancel();
       if (node.scrollTop <= 8) void older();

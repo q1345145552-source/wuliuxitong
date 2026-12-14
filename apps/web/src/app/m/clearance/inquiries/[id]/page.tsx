@@ -17,7 +17,7 @@ import {
 import { ChatImageError, prepareChatImage, type ChatImage } from "../../../messages/chat-image";
 import { ChatDialog } from "../../../messages/attachments";
 import { ChatComposer } from "../../../messages/composer";
-import { watchChatViewport } from "../../../messages/chat-viewport";
+import { followAfterScroll, watchChatViewport } from "../../../messages/chat-viewport";
 import { chatDayLabel, chatMenuActions } from "../../../messages/chat-list";
 import { createLongPress, swallowNextClick } from "../../../messages/long-press";
 import { MessageMenu, type MenuAnchor } from "../../../messages/message-menu";
@@ -85,6 +85,7 @@ export default function ClearanceInquiryChatPage() {
   const cursor = useRef<string | null>(null);
   const serverOffset = useRef(0);
   const follow = useRef(true);
+  const followAnchor = useRef(0);
   const preserve = useRef<{ height: number; top: number } | null>(null);
   const olderBusy = useRef(false);
   const pending = useRef(new Set<string>());
@@ -370,7 +371,9 @@ export default function ClearanceInquiryChatPage() {
     <div className={s.logWrap}>
     <div ref={list} className={s.log} role="log" aria-label={t("clearanceChatTitle")} onScroll={() => {
       const node = list.current!;
-      follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 30;
+      // Only a scroll up stops following the newest message (the page may shrink frame by frame, see chat-viewport.ts).
+      const next = followAfterScroll({ follow: follow.current, top: node.scrollTop, anchor: followAnchor.current, distance: node.scrollHeight - node.scrollTop - node.clientHeight });
+      follow.current = next.follow; followAnchor.current = next.anchor;
       if (follow.current) setNewBelow(false);
       press.cancel();
       if (node.scrollTop <= 8) void older();

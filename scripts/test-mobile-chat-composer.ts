@@ -174,16 +174,19 @@ const before = changed; visual.offsetTop = 60; visual.fire("scroll"); assert.equ
 typing = false; visual.height = 800; visual.offsetTop = 0; doc.fire("focusout"); flush(); visual.fire("resize");
 assert.equal(classes.size, 0); assert.equal(props.size, 0); assert.ok(!("pinned" in box.dataset));
 // Android: the page itself resizes (no pinning); tabs hidden while typing.
+// Round 80b changed this check: it used to be props.size == 0. The only style written now is --chat-shrink (how far
+// the page is shrunk, for the tabs' room in CSS); still no script position (--chat-vh / --chat-top).
 typing = true; win.innerHeight = 500; visual.height = 500; win.fire("resize");
-assert.ok(classes.has(KEYBOARD_CLASS)); assert.equal(props.size, 0, "browser-handled resize needs no script position");
+assert.ok(classes.has(KEYBOARD_CLASS)); assert.deepEqual([...props], [["--chat-shrink", "300px"]], "browser-handled resize needs no script position");
 stop();
-assert.equal(classes.size, 0, "leaving the chat page always restores the tabs");
+assert.equal(classes.size, 0, "leaving the chat page always restores the tabs"); assert.ok(!props.has("--chat-shrink"));
 assert.equal(win.count() + visual.count() + doc.count(), 0, "all listeners removed");
 // Without visualViewport (very old WebView) it still works from innerHeight alone.
 win.innerHeight = 800; win.visualViewport = undefined; typing = true;
 const stop2 = watchChatViewport(box, () => typing, () => undefined);
-win.innerHeight = 450; win.fire("resize"); assert.ok(classes.has(KEYBOARD_CLASS)); assert.equal(props.size, 0);
+win.innerHeight = 450; win.fire("resize"); assert.ok(classes.has(KEYBOARD_CLASS)); assert.deepEqual([...props], [["--chat-shrink", "350px"]], "round 80b: was props.size == 0");
 stop2();
+assert.equal(props.size, 0, "stop() clears --chat-shrink");
 
 // ---------- round 80: iPhone "glide" (one mover only) ----------
 const { isAppleTouch, focusChatInput, chatInputTouchStart, chatInputTouchEnd, chatInputTouchCancel } = viewportModule;
@@ -242,6 +245,53 @@ if (nav) Object.defineProperty(globalThis, "navigator", nav); else delete (globa
 if (docActive) Object.defineProperty(doc, "activeElement", docActive); else delete (doc as Row).activeElement;
 (globalThis as Row).setTimeout = realSetTimeout;
 
+// ---------- round 80b: Android app 1.2 resizes the page frame by frame ----------
+const { chatKeyboardRoom, followAfterScroll } = viewportModule;
+const room = { innerHeight: 800, tallest: 800, typing: true, keyboard: false, held: false };
+assert.deepEqual(chatKeyboardRoom(room), { hidden: false, shrink: 0 }, "nothing shrunk: tabs stay");
+assert.deepEqual(chatKeyboardRoom({ ...room, innerHeight: 760 }), { hidden: true, shrink: 40 }, "first shrunk frame while typing: tabs go, their room shrinks by 40");
+assert.deepEqual(chatKeyboardRoom({ ...room, innerHeight: 799 }), { hidden: false, shrink: 0 }, "1px rounding is not a keyboard");
+assert.deepEqual(chatKeyboardRoom({ ...room, innerHeight: 760, typing: false }), { hidden: false, shrink: 0 }, "shrunk without typing (split screen): tabs stay");
+assert.deepEqual(chatKeyboardRoom({ ...room, innerHeight: 760, typing: false, held: true }), { hidden: true, shrink: 40 }, "blurred, keyboard still going down: tabs wait");
+assert.deepEqual(chatKeyboardRoom({ ...room, innerHeight: 800, typing: false, held: true }), { hidden: false, shrink: 0 }, "grown back: tabs return");
+assert.deepEqual(chatKeyboardRoom({ ...room, innerHeight: 799, typing: false, held: true }), { hidden: true, shrink: 1 }, "last frame 1px short: tabs still wait");
+assert.deepEqual(chatKeyboardRoom({ ...room, visual: { height: 700, scale: 1 } }), { hidden: true, shrink: 100 }, "visual viewport counts");
+assert.deepEqual(chatKeyboardRoom({ ...room, visual: { height: 400, scale: 2 } }), { hidden: false, shrink: 0 }, "pinch zoom ignored");
+assert.deepEqual(chatKeyboardRoom({ ...room, innerHeight: 400, keyboard: true }), { hidden: true, shrink: 400 });
+assert.deepEqual(chatKeyboardRoom({ ...room, tallest: 815.43, innerHeight: 744.86 }), { hidden: true, shrink: 70.57 }, "fractional px kept, so the bar lands exactly");
+// Watcher: frame by frame down, blur, frame by frame up; the tabs never come back before the page is full height.
+{
+  win.innerHeight = 800; win.visualViewport = undefined; typing = false; props.clear(); classes.clear();
+  const realNow = Date.now; let clock = 1000; Date.now = () => clock;
+  (globalThis as Row).setTimeout = (fn: () => void) => { pending.push(fn); return 0; };
+  const stop4 = watchChatViewport(box, () => typing, () => undefined, false);
+  typing = true; doc.fire("focusin"); flush();
+  const seen: string[] = [];
+  for (const h of [790, 740, 600, 450, 300]) { win.innerHeight = h; win.fire("resize"); seen.push(`${classes.has(KEYBOARD_CLASS)}:${props.get("--chat-shrink")}`); }
+  assert.deepEqual(seen, ["true:10px", "true:60px", "true:200px", "true:350px", "true:500px"]);
+  typing = false; doc.fire("focusout"); flush();
+  assert.ok(classes.has(KEYBOARD_CLASS), "blur before the keyboard goes down: tabs still hidden");
+  for (const h of [500, 700, 795]) { win.innerHeight = h; win.fire("resize"); assert.ok(classes.has(KEYBOARD_CLASS), `still hidden at ${h}`); }
+  win.innerHeight = 800; win.fire("resize");
+  assert.ok(!classes.has(KEYBOARD_CLASS)); assert.ok(!props.has("--chat-shrink"));
+  // A page that never grows back (a few px lost for good): the hold ends after KEYBOARD_HOLD_MS anyway.
+  typing = true; doc.fire("focusin"); flush(); win.innerHeight = 795; win.fire("resize"); assert.ok(classes.has(KEYBOARD_CLASS));
+  typing = false; doc.fire("focusout"); flush(); assert.ok(classes.has(KEYBOARD_CLASS));
+  clock += 1100; win.fire("resize"); assert.ok(!classes.has(KEYBOARD_CLASS), "hold expires");
+  stop4(); Date.now = realNow; (globalThis as Row).setTimeout = realSetTimeout; pending.length = 0; win.visualViewport = visual;
+}
+// The list keeps following the newest message unless the person scrolls up (also slowly, 0.5px per event).
+assert.deepEqual(followAfterScroll({ follow: true, top: 500, anchor: 480, distance: 10 }), { follow: true, anchor: 500 });
+assert.deepEqual(followAfterScroll({ follow: true, top: 500, anchor: 500, distance: 120 }), { follow: true, anchor: 500 }, "page shrank under a list at the bottom: still following");
+assert.deepEqual(followAfterScroll({ follow: true, top: 450, anchor: 500, distance: 170 }), { follow: false, anchor: 450 }, "scrolled up");
+{
+  let state = { follow: true, anchor: 500 };
+  for (let top = 499.5; top >= 497; top -= 0.5) state = followAfterScroll({ follow: state.follow, top, anchor: state.anchor, distance: 30 + 500 - top });
+  assert.equal(state.follow, false, "a slow drag up still stops following");
+}
+assert.deepEqual(followAfterScroll({ follow: false, top: 600, anchor: 450, distance: 200 }), { follow: false, anchor: 600 }, "scrolling down without reaching the bottom does not re-follow");
+assert.deepEqual(followAfterScroll({ follow: false, top: 780, anchor: 600, distance: 5 }), { follow: true, anchor: 780 }, "back at the bottom: follows again");
+
 // ---------- wiring (source) ----------
 const shell = read("mobile-shell.tsx");
 // Round 79: the brand + language bar is gone from every page; the shell's slim bar skips the chat page, which draws its own.
@@ -262,6 +312,8 @@ for (const file of ["messages/page.tsx", "clearance/inquiries/[id]/page.tsx"]) {
   const source = read(file);
   assert.match(source, /focused=\{\(\) => \{ if \(follow\.current && list\.current\) list\.current\.scrollTop = list\.current\.scrollHeight; \}\}/, `${file}: focus does not jump to the bottom`);
   assert.doesNotMatch(source, /textarea\.current\?\.focus\(\)/, `${file}: focus with preventScroll`);
+  assert.match(source, /followAfterScroll\(\{ follow: follow\.current, top: node\.scrollTop, anchor: followAnchor\.current, distance: node\.scrollHeight - node\.scrollTop - node\.clientHeight \}\)/, `${file}: round 80b scroll-follow rule`);
+  assert.doesNotMatch(source, /follow\.current = node\.scrollHeight - node\.scrollTop - node\.clientHeight < 30;/, `${file}: old distance-only rule gone`);
 }
 assert.equal(dictionary.th.chatTitle, "เจ้าหน้าที่ Double H"); assert.equal(dictionary.en.chatTitle, "Double H Support");
 const css = read("messages/messages.module.css");
@@ -272,7 +324,10 @@ assert.match(css, /\.input \{[^}]*font-size: 16px;[^}]*line-height: 22px;/, "16p
 assert.match(css, /\.input \{[^}]*max-height: 128px;[^}]*border-radius: 20px;/);
 assert.match(css, /\.chat \.tool, \.chat \.send \{[^}]*width: 40px; height: 40px;/, "40x40 tap targets");
 assert.match(css, /\.chat \{ position: fixed; inset: 0;/);
-assert.match(css, /:global\(\.xt-keyboard-open\) \.chat, :global\(\.dh-chat-keyboard\) \.chat \{ padding-bottom: 0; \}/);
+// Round 80b changed this check: the tabs' room used to drop to 0 at once on dh-chat-keyboard; it now shrinks with the
+// page (--chat-shrink) so the bar does not jump on Android app 1.2. The app shell's xt-keyboard-open still means 0.
+assert.match(css, /:global\(\.xt-keyboard-open\) \.chat \{ padding-bottom: 0; \}/);
+assert.match(css, /:global\(\.dh-chat-keyboard\) \.chat \{ padding-bottom: max\(0px, calc\(var\(--chat-nav, calc\(71px \+ env\(safe-area-inset-bottom, 0px\)\)\) - var\(--chat-shrink, 9999px\)\)\); \}/, "tabs' room shrinks with the page");
 assert.match(read("page.module.css"), /:global\(\.xt-keyboard-open\) \.bottomNav \{ display: none; \}\n[^\n]*\n:global\(\.dh-chat-keyboard\) \.bottomNav \{ display: none; \}/);
 
-console.log("PASS: chat-only slim bar and brand bar removal, one-line auto-growing input (5 lines max), placeholder + hidden label, three direct icon buttons (th/en labels), send only with content and keeps the keyboard, chat-only resizes-content, iPhone visual-viewport pinning, zoom ignored, tabs hidden while typing and restored on leave");
+console.log("PASS: chat-only slim bar and brand bar removal, one-line auto-growing input (5 lines max), placeholder + hidden label, three direct icon buttons (th/en labels), send only with content and keeps the keyboard, chat-only resizes-content, iPhone visual-viewport pinning, zoom ignored, tabs hidden while typing and restored on leave, frame-by-frame tab room and scroll-up-only unfollow (80b)");
