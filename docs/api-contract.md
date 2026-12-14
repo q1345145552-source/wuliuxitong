@@ -1180,3 +1180,19 @@
 - 湘泰客户网页「我的运单」不传它：拿全量后在页面上用员工页同一个比较函数（`compareWaybillsByArrival`）排；表格「物流状态」后面加「到仓日期」一列；手机宽度灰字「发货」改叫「到仓」。「导出 Excel」（重新拉全量、按弹窗条件筛）2026-12-11 起筛完也用同一个比较函数排，跟页面先后一样（老板「改到仓日期」；员工 / 管理员的导出本来就跟着各自排好的列表走）。
 - Double H 运单列表传 `sort=arrival`；卡片上原来的「Last updated / อัปเดตล่าสุด」换成到中国仓的日期（`orderArrivedCN`：「Arrived at China warehouse / วันที่เข้าคลังจีน」，YYYY-MM-DD 不转时区，不存在的日子照原样，空的写「—」）。首页「最近运单」不传（它读录入顺序的最后几张）。
 - 测试：`test:client-waybill-sort`（新，进 CI build 组）、`test:mobile-orders`（改）、`test-list-loading` S7（改成两种先后都要有 id 兜底）。
+
+## 33. 装柜管理按客户导出派送单（2026-12-14，老板「要」「确认没问题就改」）
+
+- 为什么：每个客户一份的派送单原来只有尾端派送建了派送单（WD）才能导，而尾端派送只收已到泰国仓的货（`LASTMILE_DISPATCHABLE_STATUSES`）。客服想在货到仓、派送之前先准备，只能先把柜子推到「已到仓」，客户轨迹跟着变。
+- **`GET /staff/loading-manifests/customer-export-data?id=<柜 id>&clientId=<唛头>`**（员工、管理员；只认本公司的柜）：回 `LastmileExportData`，`scope: "customer"`，只有这个柜里这个客户的货。
+  - 件数、重量、产品展开、已知方数同整柜清单（本柜实际装的数）。运单方数未知且装柜量为占位 0 时，客户单该票 `volumeM3: null`，整份都未知时 `totalVolumeM3: null`；实际填了 0 则保留 0。表格按地址分别合计，整页未知印空。
+  - 每票收货人、电话、地址分别用本订单泰国收货信息 → 客户默认地址，电话还可退到账号电话；绝不退到客户名字。多票时客户层仅提供默认信息，不让第一票覆盖其他票；单票时客户层与本票一致。
+  - 给客户签字的单：`containerId / containerNo / containerType / origin / destination / carrierInfo` 置空、`containerNos: []`（每票的也置空）。备注由 `sanitizeReceiptRemark` 按公司柜号清单遮盖，另覆盖分段空格、全角空格和「柜号：」标注；客户自己的运单号仍作为运单号展示。备注不是内部便签，不能填不应给客户看的内容。
+  - 已登记的 1–3 位纯数字短号只在整条备注为该号或有柜号语境时遮盖，包括「123号柜」「柜号是123」「柜号为123、12」。长短柜号重叠时先遮完整长号；「柜号是12 3件」中的数量不拼进柜号。保留「123件」「共123柜」「电话 08 123」「123号柜台」等说明。只处理客户单，不改原备注和内部整柜清单。
+  - `deliveryNo / carrierName / driverName / licensePlate / phoneNumber / deliveryDate / status` 置空，`signedCount: 0`：这时还没定，现场手写，或货到仓后在尾端派送建派送单再导正式的。
+  - 只读：不改货的状态、不写轨迹、不建派送单；柜子什么状态都能导。
+  - 400：`id` 或 `clientId` 没传 / 空白；`clientId` 是「未关联客户」（没挂客户的货不能按客户导）。404：柜不存在或不是本公司的（「装柜任务不存在」）；柜里没有这个客户的货（「这个柜里没有这个客户的货」）。
+- `GET /staff/loading-manifests/export-data`（整柜清单）不变：查询和算数挪进共用的 `loadContainerForExport` / `buildContainerExportPayload`，新旧两版在同一批数据上输出逐字比过一样。
+- 页面：装柜管理打开一个柜，「导出整柜派送清单」旁边加「按客户导出派送单」（空柜点不了），点开列出这个柜里的客户（唛头、几票、几件，按「已装运单」算；没挂唛头的那几票灰掉），每个客户「导出派送单」→ 用尾端派送「导出该客户派送单」同一个模板（`customer-receipt-template.xlsx`）生成，文件名「唛头_客户派送签收单_北京日期.xlsx」，不带柜号。后台回来的不是这个客户的客户单（`scope` 不是 customer、带柜号、客户不止一个或对不上）就报错不导。换了柜子客户列表自动收起。
+- 切柜或离开页面会取消本次客户导出，切回原柜也不会下载旧文件；失败后可重新导出。
+- 测试：`test:container-customer-export`（构建组，页面接线、下载函数、真模板生成、模板本身不印柜号）、`test:container-customer-export-db`（连库组，只给这个客户、抹柜号、收货人、拦截、只读、整柜清单照旧）。

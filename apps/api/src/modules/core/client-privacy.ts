@@ -108,3 +108,107 @@ export function maskLabeledContainerNo(text: string): string {
 export function maskFreeTextForClient(text: string, containerNos: readonly string[] = []): string {
   return sanitizeRemarkForClient(maskLabeledContainerNo(text), true, containerNos);
 }
+
+// 同一次导出共用一份名单，避免每票都扫一遍全公司柜号。其他客户端接口不启用短号匹配。
+const receiptMatcherCache = new WeakMap<readonly string[], { known: string[]; short: RegExp | null }>();
+function receiptMatchers(list: readonly string[]) {
+  const cached = receiptMatcherCache.get(list);
+  if (cached) return cached;
+  // companyContainerNosForMasking 已含去空白的写法，且排除了客户自己的运单号。
+  const known = list.map((no) => no.replace(/\p{Cf}/gu, "").trim()).filter(Boolean);
+  const tokens = [...new Set(known.filter((no) => no.length < 4 && !/\s/.test(no)))]
+    .sort((a, b) => b.length - a.length)
+    .map((no) => [...no].map(escapeForRegExp).join("\\s*"));
+  // 同时取出「柜号是/为」和「号柜/柜」，替换整段称呼，不留下「柜号是柜号已隐藏」。
+  const short = tokens.length ? new RegExp(
+    String.raw`(柜号\s*[是为]\s*(?:[:：]\s*)?)?` +
+    String.raw`(?<![a-z0-9])(${tokens.join("|")})(?![a-z0-9])` +
+    String.raw`(\s*号\s*柜(?![台号])|\s*柜(?![号台型子]))?`, "gi",
+  ) : null;
+  const matchers = { known, short };
+  receiptMatcherCache.set(list, matchers);
+  return matchers;
+}
+
+// 先识别“这是柜号列表”的语境，再查每个号码是否登记。未登记的数字不打断列表，数量和说明会打断。
+const receiptLabel = String.raw`(?:柜号(?:\s*[是为])?|柜子|随柜|装柜|货柜)\s*(?:[:：]\s*)?`;
+const afterReceiptLabel = new RegExp(receiptLabel + "$");
+const afterReceiptList = new RegExp(
+  String.raw`${receiptLabel}(?:(?:柜号已隐藏|(?:[a-z.-]\s*)*\d(?:\s*[-.a-z0-9])*)\s*、\s*)+$`, "i",
+);
+// 订单支持箱、袋；备注里也会用件、个等。列表终点和分段匹配必须使用同一组量词。
+const receiptQuantityUnits = "箱袋件包托个台套盒捆板";
+// 号码右侧若接的是数量，不把「123 - 3件」当作运单号 123-3。
+const receiptIdContinuation = new RegExp(
+  String.raw`^[^\S\r\n]*[._/-][^\S\r\n]*(?!\d+\s*[${receiptQuantityUnits}])[a-z0-9]`, "i",
+);
+const receiptListItemEnd = new RegExp(String.raw`^(?:\s*(?:[、，,。；;]|$)|\s+(?=[^\s\d号${receiptQuantityUnits}]))`);
+// 不论 12 是否登记，都不能把「柜号是12 3件」拼成 123。只在数量前断开，保留原空格。
+const receiptQuantityBoundary = new RegExp(
+  String.raw`(?<=(?:${receiptLabel}|、\s*)\d(?:\s*\d){0,2})(?=\s+\d+\s*[${receiptQuantityUnits}])`,
+);
+
+/**
+ * 装柜管理的客户签收单：备注常把一个号码分成几段写。只在匹配时忽略间隔，
+ * 按原文位置替换，不能把电话、地址和其他派送说明里的空格也删掉。
+ * 沿用公司名单、长号优先和运单号排除规则；不改变整柜清单、正式派送和轨迹的处理。
+ */
+export function sanitizeReceiptRemark(remark: string, containerNos: readonly string[]): string {
+  if (!remark) return "";
+  const { known, short } = receiptMatchers(containerNos);
+  const matcher = containerNosMatcher(known);
+  const parts = remark.replace(/\p{Cf}/gu, "").split(receiptQuantityBoundary);
+  const masked = parts.map((part) => maskReceiptCodes(part, matcher, short)).join("");
+  const text = sanitizeRemarkForClient(masked, true, known);
+  return maskLabeledContainerNo(text.replace(/柜号\s*[:：]\s*柜号已隐藏/g, "柜号已隐藏"));
+}
+
+function maskReceiptCodes(text: string, matcher: RegExp | null, short: RegExp | null): string {
+  if (matcher && /\s/.test(text)) {
+    const offsets: number[] = [];
+    let compact = "";
+    for (let i = 0; i < text.length; i++) {
+      if (/\s/.test(text[i])) continue;
+      offsets.push(i);
+      compact += text[i];
+    }
+    let start = 0;
+    let masked = "";
+    for (const match of compact.matchAll(matcher)) {
+      masked += text.slice(start, offsets[match.index]) + "柜号已隐藏";
+      start = offsets[match.index + match[0].length - 1] + 1;
+    }
+    text = masked + text.slice(start);
+  } else if (matcher && short) {
+    // 没有空格也要长号优先，否则「柜号是123-456」会先抹掉短号 123，留下 -456。
+    text = text.replace(matcher, "柜号已隐藏");
+  }
+  // 没有登记的标准海运柜号也可能分段写。先抹已识别的号，保住号后面的说明；
+  // 对仍认不出的「柜号：…」再按标注兜底。
+  text = text.replace(/\b(?:[A-Z]\s*){3}[UJZ](?:\s*\d){7}\b/gi, "柜号已隐藏");
+  // 手填的 A12 等短号只认独立词。纯数字短号只认整条备注或明确的柜号语境，别误抹电话、件数。
+  if (short) {
+    const trimmed = text.trim();
+    text = text.replace(short, (match, prefix: string | undefined, code: string, suffix: string | undefined, offset: number) => {
+      // 字母短号沿用原规则，只替换号码，不吞掉「A12 柜里易碎」中的空格或「柜」。
+      if (/[a-z]/i.test(code)) return (prefix ?? "") + "柜号已隐藏" + (suffix ?? "");
+      // 完整长号已先处理；不截取客户运单号 YW- 123 的尾段或 123 - 1 的首段。
+      // 连接符两侧容许同一行内的空白，只判断边界，不改原文。
+      const start = offset + (prefix?.length ?? 0);
+      const joinedLeft = /[a-z0-9][^\S\r\n]*[._/-][^\S\r\n]*$/i.test(text.slice(0, start));
+      const joinedRight = receiptIdContinuation.test(text.slice(start + code.length));
+      if (joinedLeft || joinedRight) return match;
+      if (suffix?.includes("号") || trimmed === code) return "柜号已隐藏";
+      const before = text.slice(0, offset);
+      const labeled = prefix || afterReceiptLabel.test(before);
+      // 「柜号是123、12」共用标注；「柜号是123、12件」则不能抹掉数量。
+      const listed = afterReceiptList.test(before) && receiptListItemEnd.test(text.slice(offset + match.length));
+      // 已有前置标注时，后面的单个「柜」可能属于下一句话，例如「柜号是123 柜里易碎」。
+      if (labeled || listed) return "柜号已隐藏" + (suffix ?? "");
+      // 「123柜」须在句首、分隔符或指代词后，避免把「共123柜」等数量当作编号。
+      const named = suffix && /(?:^|[，,。；;、随跟第])\s*$/.test(before);
+      return named ? "柜号已隐藏" : match;
+    });
+  }
+  return text;
+}

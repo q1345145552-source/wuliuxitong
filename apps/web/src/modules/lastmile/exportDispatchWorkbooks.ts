@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { apiBaseUrl, authHeaders, parseApiResponse, fetchWithSession as fetch } from "../../services/core-api";
+import { beijingToday } from "../shared/beijing-date";
 
 export type LastmileExportShipment = {
   lastmileOrderId: string;
@@ -75,7 +76,7 @@ export type LastmileExportData = {
   shipmentCount: number;
   signedCount: number;
   totalPackageCount: number;
-  totalVolumeM3: number;
+  totalVolumeM3: number | null; // 装柜客户单整份都没有方数时为 null
   totalWeightKg: number;
   containerNos: string[];
   customers: LastmileExportCustomer[];
@@ -131,6 +132,19 @@ export async function fetchContainerExportData(containerId: string): Promise<Las
 export async function fetchLastmileCustomerExportData(deliveryNo: string, clientId: string): Promise<LastmileExportData> {
   const query = new URLSearchParams({ deliveryNo, clientId });
   const response = await fetch(`${apiBaseUrl()}/admin/lastmile/customer-export-data?${query.toString()}`, {
+    headers: { ...authHeaders() },
+  });
+  return parseApiResponse<LastmileExportData>(response);
+}
+
+/**
+ * 装柜管理「按客户导出派送单」的数据（2026-12-14）：一个柜里一个客户的货。
+ * 后端已经按给客户的单子处理好：柜号一个不给、备注里的柜号抹掉、派送日期司机车牌留空（loading-manifests/routes.ts）。
+ */
+export async function fetchContainerCustomerExportData(containerId: string, clientId: string, signal: AbortSignal): Promise<LastmileExportData> {
+  const query = new URLSearchParams({ id: containerId, clientId });
+  const response = await fetch(`${apiBaseUrl()}/staff/loading-manifests/customer-export-data?${query.toString()}`, {
+    signal,
     headers: { ...authHeaders() },
   });
   return parseApiResponse<LastmileExportData>(response);
@@ -2045,8 +2059,8 @@ function downloadBytes(bytes: Uint8Array, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
-async function fetchTemplate(path: string): Promise<ArrayBuffer> {
-  const templateResponse = await fetch(path);
+async function fetchTemplate(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const templateResponse = await fetch(path, { signal });
   if (!templateResponse.ok) throw new Error(`导出模板加载失败：${templateResponse.status}`);
   return templateResponse.arrayBuffer();
 }
@@ -2061,4 +2075,23 @@ export async function downloadLastmileCustomerWorkbook(deliveryNo: string, clien
   const data = await fetchLastmileCustomerExportData(deliveryNo, clientId);
   const bytes = await buildLastmileTemplateWorkbook(data, await fetchTemplate(TEMPLATE_PATHS.customer));
   downloadBytes(bytes, `${safeFilePart(deliveryNo)}_${safeFilePart(clientId)}_客户派送签收单.xlsx`);
+}
+
+/**
+ * 装柜管理「按客户导出派送单」（2026-12-14 老板「要」）：跟尾端派送「导出该客户派送单」同一个模板，柜子什么状态都能导，
+ * 不改货的状态、不写轨迹。这张单可能直接发给客户：文件名只带唛头和北京日期，不带柜号。
+ * 后台给回来的不是「这个客户的客户单」（比如还没更新的老后台），就不导 —— 免得把带柜号的整柜内部数据印成客户单发出去。
+ * 切柜或离开页面时取消请求，生成表格期间也可能切柜，下载前再查一次。
+ */
+export async function downloadContainerCustomerWorkbook(containerId: string, clientId: string, signal: AbortSignal): Promise<void> {
+  const data = await fetchContainerCustomerExportData(containerId, clientId, signal);
+  const customer = data.customers?.[0];
+  if (data.scope !== "customer" || data.containerId || data.containerNo || data.containerNos?.length !== 0 ||
+      data.customers?.length !== 1 || customer?.clientId !== clientId || !customer.shipments?.length ||
+      customer.shipments.some((s) => s.containerNos?.length !== 0)) {
+    throw new Error("后台给的不是这个客户的派送单数据，请刷新页面再试");
+  }
+  const bytes = await buildLastmileTemplateWorkbook(data, await fetchTemplate(TEMPLATE_PATHS.customer, signal));
+  if (signal.aborted) return;
+  downloadBytes(bytes, `${safeFilePart(clientId)}_客户派送签收单_${beijingToday()}.xlsx`);
 }

@@ -9,7 +9,7 @@ import { useLiveRefresh } from "../../../modules/realtime/useRealtime";
 import { createYieldGuard } from "../../../modules/realtime/yield-guard";
 import { useIsPhone } from "../../../modules/layout/useIsPhone";
 import { shipmentStatusZh } from "../../../modules/shipment/shipment-status";
-import { downloadContainerDispatchWorkbook } from "../../../modules/lastmile/exportDispatchWorkbooks";
+import { downloadContainerCustomerWorkbook, downloadContainerDispatchWorkbook } from "../../../modules/lastmile/exportDispatchWorkbooks";
 import {
   fetchLoadingManifests,
   createLoadingManifest,
@@ -155,6 +155,16 @@ export default function StaffContainerLoadingPage() {
   const [creating, setCreating] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [exportingContainerId, setExportingContainerId] = useState("");
+  /* 按客户导出派送单（2026-12-14 老板「要」）：展开的客户列表、正在导的是哪个柜的哪个客户（`柜id:唛头`） */
+  const [customerExportOpen, setCustomerExportOpen] = useState(false);
+  const [exportingCustomerKey, setExportingCustomerKey] = useState("");
+  const customerExportRef = useRef<AbortController | null>(null);
+  useEffect(() => () => customerExportRef.current?.abort(), []);
+  const cancelCustomerExport = () => {
+    customerExportRef.current?.abort();
+    customerExportRef.current = null;
+    setExportingCustomerKey("");
+  };
   const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState<LoadingManifestDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -365,6 +375,8 @@ export default function StaffContainerLoadingPage() {
       return;
     }
     selectedIdRef.current = id; // 点击处同步认主人，晚到的旧响应立刻失效
+    // 文件名不带柜号。切柜后立即取消旧请求，哪怕 A → B → A，第一次下载也不能再生效。
+    cancelCustomerExport();
     // 2026-09-02 复核整改：切柜当场清空旧 detail——绝不让 A 的详情挂在屏幕上冒充 B。
     // 加载期间显示加载态，失败走「加载失败 + 点击重试」，两条路都不留旧详情。
     setDetail(null);
@@ -674,6 +686,44 @@ export default function StaffContainerLoadingPage() {
     }
   };
 
+  /* 按客户导出派送单（2026-12-14 老板「要」）：每个客户一份，跟尾端派送「导出该客户派送单」同一个模板，
+     柜子什么状态都能导、不改货的状态 —— 客服不用再为了导单子先把柜子推到「已到仓」。
+     这个柜里有哪些客户、每家几票几件，按「已装运单」那张表算；唛头空着的那几票不能按客户导（后端也拦）。 */
+  const exportCustomers = useMemo(() => {
+    const map = new Map<string, { clientId: string; bills: number; pieces: number }>();
+    for (const b of detail?.bills ?? []) {
+      const clientId = b.clientId?.trim() ?? "";
+      const row = map.get(clientId) ?? { clientId, bills: 0, pieces: 0 };
+      row.bills += 1;
+      row.pieces += Number(b.loadedPieces) || 0;
+      map.set(clientId, row);
+    }
+    return [...map.values()].sort((a, b) => (a.clientId ? (b.clientId ? a.clientId.localeCompare(b.clientId) : -1) : 1));
+  }, [detail]);
+  // 换了柜子就把客户列表收起来，免得看着上一个柜的客户点导出
+  useEffect(() => { setCustomerExportOpen(false); }, [detail?.id]);
+
+  const handleExportCustomer = async (clientId: string) => {
+    if (!detail || detail.id !== selectedIdRef.current || !clientId || customerExportRef.current) return;
+    const containerId = detail.id;
+    const task = new AbortController();
+    customerExportRef.current = task;
+    setError("");
+    setToast("");
+    setExportingCustomerKey(`${containerId}:${clientId}`);
+    try {
+      await downloadContainerCustomerWorkbook(containerId, clientId, task.signal);
+      if (!task.signal.aborted) setToast(`${clientId} 的派送单已导出（司机、车牌、派送日期留空）`);
+    } catch (e) {
+      if (!task.signal.aborted) setError(e instanceof Error ? e.message : "按客户导出失败");
+    } finally {
+      if (customerExportRef.current === task && !task.signal.aborted) {
+        customerExportRef.current = null;
+        setExportingCustomerKey("");
+      }
+    }
+  };
+
   const handleBulkAdd = async () => {
     const entries = Object.entries(selectedShipments);
     if (!selectedId || entries.length === 0) return;
@@ -869,7 +919,7 @@ export default function StaffContainerLoadingPage() {
         {/* 右侧详情 + 运单列表 */}
         <div className="cl-detail">
           {isPhone ? (
-            <button type="button" className="phone-back" onClick={() => setPhoneShowDetail(false)}>‹ 返回柜子列表</button>
+            <button type="button" className="phone-back" onClick={() => { cancelCustomerExport(); setPhoneShowDetail(false); }}>‹ 返回柜子列表</button>
           ) : null}
           {/* 柜子详情 */}
           <div style={{ border: "1px solid var(--l-soft)", borderRadius: 10, padding: 16, background: "var(--white)", marginBottom: 12 }}>
@@ -938,6 +988,16 @@ export default function StaffContainerLoadingPage() {
                       style={{ border: "1px solid var(--c-blue)", borderRadius: 6, padding: "8px 16px", background: "var(--white)", color: detail.bills.length === 0 ? "var(--t-faint)" : "var(--c-blue)", fontWeight: 600, fontSize: 13, cursor: detail.bills.length === 0 ? "not-allowed" : "pointer", whiteSpace: "nowrap" }}
                     >
                       {exportingContainerId === detail.id ? "导出中…" : "导出整柜派送清单"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={detail.bills.length === 0}
+                      aria-expanded={customerExportOpen}
+                      onClick={() => setCustomerExportOpen((v) => !v)}
+                      title={detail.bills.length === 0 ? "空柜没有可导出的货物" : "每个客户一份派送单，格式跟尾端派送「导出该客户派送单」一样；什么状态都能导，不改货的状态"}
+                      style={{ border: "1px solid var(--c-blue)", borderRadius: 6, padding: "8px 16px", background: customerExportOpen ? "var(--c-blue-bg, #eef4ff)" : "var(--white)", color: detail.bills.length === 0 ? "var(--t-faint)" : "var(--c-blue)", fontWeight: 600, fontSize: 13, cursor: detail.bills.length === 0 ? "not-allowed" : "pointer", whiteSpace: "nowrap" }}
+                    >
+                      按客户导出派送单
                     </button>
                     <input value={statusRemark} onChange={(e) => { bumpDraft(); setStatusRemark(e.target.value); }} placeholder="备注（选填）" style={{ ...inputStyle, minWidth: 200, flex: 1 }} />
                     {/* 下一站：选了目标状态就自动填上默认值，员工想改可以直接改（2026-08-06） */}
@@ -1047,6 +1107,33 @@ export default function StaffContainerLoadingPage() {
                     )}
                   </div>
                 </div>
+
+                {customerExportOpen && detail.bills.length > 0 && (
+                  <div role="region" aria-label="按客户导出派送单" style={{ border: "1px solid var(--l-soft)", borderRadius: 8, padding: "8px 12px", marginBottom: 12, background: "var(--white)" }}>
+                    <div style={{ fontSize: 12, color: "var(--t-muted)", marginBottom: 4 }}>
+                      每个客户一份，格式跟尾端派送「导出该客户派送单」一样；司机、车牌、派送日期留空。只是导出文件，不改货的状态，客户那边看不到变化。
+                    </div>
+                    {exportCustomers.map((c) => {
+                      const key = `${detail.id}:${c.clientId}`;
+                      const noMark = !c.clientId || c.clientId === "未关联客户";
+                      return (
+                        <div key={key} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, padding: "5px 0", borderTop: "1px solid var(--l-soft)" }}>
+                          <strong style={{ minWidth: 110, whiteSpace: "nowrap", fontFamily: "monospace", color: noMark ? "var(--t-faint)" : "var(--c-navy)" }}>{c.clientId || "没挂客户"}</strong>
+                          <span style={{ fontSize: 12, color: "var(--t-body)", whiteSpace: "nowrap" }}>{c.bills} 票 · {c.pieces} 件</span>
+                          <button
+                            type="button"
+                            disabled={noMark || !!exportingCustomerKey}
+                            onClick={() => void handleExportCustomer(c.clientId)}
+                            title={noMark ? "这些货没有唛头，不能按客户导出" : `导出 ${c.clientId} 在这个柜里的派送单`}
+                            style={{ border: "1px solid var(--c-blue)", borderRadius: 4, padding: "3px 10px", fontSize: 12, background: "var(--white)", color: noMark ? "var(--t-faint)" : "var(--c-blue)", cursor: noMark ? "not-allowed" : "pointer", whiteSpace: "nowrap" }}
+                          >
+                            {exportingCustomerKey === key ? "导出中…" : "导出派送单"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* 已装运单列表 */}
                 <div style={{ fontSize: 13, fontWeight: 500, color: "var(--t-strong)", marginBottom: 8 }}>已装运单（{detail.bills.length}）</div>

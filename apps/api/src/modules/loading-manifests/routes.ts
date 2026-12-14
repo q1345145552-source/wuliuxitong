@@ -8,6 +8,8 @@ import { syncParentStatusFromChildren } from "../shipments/parent-status";
 import { holdsWholeOrder, loadedWeightKg } from "../shipments/split-metrics";
 import type { MinimalHttpApp } from "../../server";
 import { fail, ok, requireRole } from "../core/http-utils";
+import { sanitizeReceiptRemark } from "../core/client-privacy";
+import { companyContainerNosForMasking } from "../core/container-nos";
 import { BusinessError } from "../core/business-error";
 import { requirePositiveInt } from "../core/int-guard";
 import { summarizeOrderProductDims } from "../orders/routes";
@@ -77,6 +79,233 @@ function isDbConflict(e: unknown): boolean {
 /** 撞唯一约束（P2002） */
 function isUniqueClash(e: unknown): boolean {
   return e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
+}
+
+/** 柜里没挂客户的货，清单上唛头那一格写这个（按客户导出不许拿它导） */
+const NO_CLIENT_MARK = "未关联客户";
+
+/**
+ * 整柜派送清单、按客户导出派送单共用。只认本公司的柜，客户导出时只取该客户的装柜明细。
+ */
+async function loadContainerForExport(id: string, companyId: string, clientId?: string) {
+  return prisma.container.findFirst({
+    where: { id, companyId },
+    include: {
+      items: {
+        where: clientId ? { shipment: { companyId, order: { companyId, clientId, client: { companyId } } } } : undefined,
+        orderBy: { createdAt: "asc" },
+        include: {
+          shipment: {
+            select: {
+              id: true,
+              trackingNo: true,
+              parentTrackingNo: true,
+              volumeM3: true,
+              itemName: true,
+              packageCount: true,
+              packageUnit: true,
+              weightKg: true,
+              remark: true,
+              currentStatus: true,
+              order: {
+                select: {
+                  clientId: true,
+                  itemName: true,
+                  packageCount: true,
+                  weightKg: true,
+                  volumeM3: true,
+                  // 产品行：长宽高、品名拼进合并行；整票都在这柜时按产品一行一行展开（2026-10-07）
+                  products: {
+                    where: clientId ? { companyId } : undefined,
+                    orderBy: { sortOrder: "asc" },
+                    select: {
+                      itemName: true,
+                      packageCount: true,
+                      lengthCm: true,
+                      widthCm: true,
+                      heightCm: true,
+                      weightKg: true,
+                      sortOrder: true,
+                    },
+                  },
+                  receiverNameTh: true,
+                  receiverPhoneTh: true,
+                  receiverAddressTh: true,
+                  client: {
+                    select: {
+                      phone: true,
+                      addresses: {
+                        where: clientId ? { companyId } : undefined,
+                        orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+                        take: 1,
+                        select: { contactName: true, contactPhone: true, addressDetail: true, label: true },
+                      },
+                    },
+                  },
+                  shipments: {
+                    where: clientId ? { companyId } : undefined,
+                    select: {
+                      trackingNo: true,
+                      parentTrackingNo: true,
+                      packageCount: true,
+                      weightKg: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+type ContainerForExport = NonNullable<Awaited<ReturnType<typeof loadContainerForExport>>>;
+
+/**
+ * 整柜清单保持原口径。客户单在相同明细上逐票取收货人、区分方数未知和实际零；
+ * 只在客户接口返回前遮柜号、清空派送信息。
+ */
+function buildContainerExportPayload(
+  container: ContainerForExport,
+  items: ContainerForExport["items"],
+  scope: "container" | "customer" = "container",
+) {
+  // 与客户模板的 hasVisibleText 一致：只粘进了不可见字符视同没填，整柜内部清单保持原值。
+  const orderField = (value?: string | null) => {
+    const text = value?.trim() ?? "";
+    return scope === "customer" && !text.replace(/\p{Cf}/gu, "").trim() ? "" : text;
+  };
+  const customerMap = new Map<string, {
+    clientId: string;
+    contactName: string;
+    contactPhone: string;
+    address: string;
+    addressLabel: string;
+    shipments: Array<Record<string, unknown>>;
+  }>();
+
+  for (const item of items) {
+    const shipment = item.shipment;
+    const order = shipment.order;
+    const products = order?.products ?? [];
+    // 长宽高记在「产品行」上，运单本身没有（2026-08-27）；产品行随柜子一起查回来了，这里直接拼
+    const productDims = summarizeOrderProductDims(products);
+    // 长宽高按产品对齐（2026-12-04）：原来三列各自去重，个数对不上，看不出哪个尺寸是哪件货的；品名还是用上面这个
+    const sizes = alignedProductDims(products);
+    const clientId = order?.clientId ?? NO_CLIENT_MARK;
+    const defaultAddress = order?.client?.addresses?.[0];
+    const name = orderField(order?.receiverNameTh);
+    const phone = orderField(order?.receiverPhoneTh);
+    const address = orderField(order?.receiverAddressTh);
+    let customer = customerMap.get(clientId);
+    if (!customer) {
+      // 模板在某票信息为空时会退到客户层。多票客户单不能让第一票的地址、电话成为其他票的默认值。
+      const useOrder = scope === "container" || items.length === 1;
+      customer = {
+        clientId,
+        // 收货人没填就留空，不退到客户名字（签收单要交给收货人，名字只给内部看，2026-09-19）
+        contactName: (useOrder && name) || defaultAddress?.contactName || "",
+        contactPhone: (useOrder && phone) || defaultAddress?.contactPhone || order?.client?.phone || "",
+        address: (useOrder && address) || defaultAddress?.addressDetail || "",
+        addressLabel: defaultAddress?.label || "",
+        shipments: [],
+      };
+      customerMap.set(clientId, customer);
+    }
+    const receiverName = name || customer.contactName;
+    const receiverPhone = phone || customer.contactPhone;
+    const receiverAddress = address || customer.address;
+    // 这一票在本柜里的重量：口径抽到 split-metrics.ts 的 loadedWeightKg，拆派仓拉清单共用（2026-10-12）
+    const loadedWeight = loadedWeightKg({ shipment, order, loadedPieceCount: item.loadedPieceCount });
+    const wholeOrder = holdsWholeOrder(
+      shipment.trackingNo,
+      item.loadedPieceCount,
+      order?.shipments ?? [],
+      products,
+    );
+    customer.shipments.push({
+      lastmileOrderId: item.id,
+      trackingNo: shipment.trackingNo,
+      parentTrackingNo: shipment.parentTrackingNo ?? "",
+      // 不展开产品行时清单一行一票（见下面 products），所以品名这一格必须把全部产品名带上；
+      // 运单的 itemName 只存了第一个产品名（2026-09-10，老板反馈「品类不全」）
+      itemName: productDims?.names || shipment.itemName || order?.itemName || "",
+      packageCount: item.loadedPieceCount,
+      packageUnit: shipment.packageUnit || "",
+      // ⚠️ 同 admin-ops：没填就是没填，不要变成 0（2026-08-26 修）
+      weightKg: loadedWeight ?? null,
+      // 装柜记录方数必填，运单没量过时记录 0 占位；只对客户单还原为未知。
+      volumeM3: scope === "customer" && shipment.volumeM3 == null && Number(item.loadedVolumeM3) === 0
+        ? null : Number(item.loadedVolumeM3),
+      // 长宽高（2026-08-27 加）：来自订单的产品行；
+      // 同一票有多个不同尺寸时是 "60/50" 这样的字符串（2026-12-04 起按产品对齐，见 aligned-product-dims.ts），没填就是 null
+      lengthCm: sizes.lengthCm ?? null,
+      widthCm: sizes.widthCm ?? null,
+      heightCm: sizes.heightCm ?? null,
+      remark: shipment.remark || "",
+      status: shipment.currentStatus,
+      containerNos: [container.containerNo],
+      receiverName,
+      receiverPhone,
+      receiverAddress,
+      /**
+       * 按产品展开（2026-10-07，老板：「导出没有分详细」）。
+       * 柜里都是分柜子单，产品行挂在原订单上：货拆到了几个柜时展开，每个柜都会印出整张订单的件数，
+       * 所以只在「整张订单的货全在这一票」时展开（判断见 holdsWholeOrder），否则照旧一票一行。
+       * 方数、重量仍是上面算好的本柜实际装入数，由前端按产品分摊、合计不变（见 productLinesKeepTotals）。
+       */
+      products: wholeOrder
+        ? products.map((product) => ({
+          itemName: product.itemName,
+          packageCount: product.packageCount,
+          lengthCm: product.lengthCm,
+          widthCm: product.widthCm,
+          heightCm: product.heightCm,
+          weightKg: product.weightKg,
+        }))
+        : [],
+      productLinesKeepTotals: wholeOrder,
+    });
+  }
+
+  const customers = [...customerMap.values()];
+  const shipments = customers.flatMap((customer) => customer.shipments) as Array<Record<string, any>>;
+  const warehouseName: Record<string, string> = {
+    wh_yiwu_01: "义乌",
+    wh_guangzhou_01: "广州",
+    wh_dongguan_01: "东莞",
+    wh_shenzhen_01: "深圳",
+  };
+  return {
+    containerId: container.id,
+    containerNo: container.containerNo,
+    containerType: container.containerType,
+    origin: warehouseName[container.warehouseId ?? ""] ?? (container.warehouseId || ""),
+    destination: container.transportMode === "land"
+      ? "泰国仓库"
+      : (container.transportMode === "sea" ? "林查班" : ""),
+    carrierInfo: container.carrierName ?? "",
+    deliveryNo: "",
+    scope: "container",
+    carrierName: "",
+    driverName: "",
+    licensePlate: "",
+    phoneNumber: "",
+    deliveryDate: "",
+    status: container.currentStatus,
+    customerCount: customers.length,
+    shipmentCount: shipments.length,
+    signedCount: 0,
+    totalPackageCount: shipments.reduce((sum, shipment) => sum + Number(shipment.packageCount || 0), 0),
+    totalVolumeM3: scope === "customer" && shipments.every((s) => s.volumeM3 == null)
+      ? null : Number(shipments.reduce((sum, shipment) => sum + Number(shipment.volumeM3 || 0), 0).toFixed(3)),
+    totalWeightKg: Number(shipments.reduce((sum, shipment) => sum + Number(shipment.weightKg || 0), 0).toFixed(2)),
+    containerNos: [container.containerNo],
+    customers,
+    generatedAt: new Date().toISOString(),
+  };
 }
 
 /**
@@ -460,195 +689,69 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     const id = req.query.id?.trim();
     if (!id) { fail(res, 400, "BAD_REQUEST", "id is required"); return; }
 
-    const container = await prisma.container.findFirst({
-      where: { id, companyId: auth.companyId },
-      include: {
-        items: {
-          orderBy: { createdAt: "asc" },
-          include: {
-            shipment: {
-              select: {
-                id: true,
-                trackingNo: true,
-                parentTrackingNo: true,
-                itemName: true,
-                packageCount: true,
-                packageUnit: true,
-                weightKg: true,
-                remark: true,
-                currentStatus: true,
-                order: {
-                  select: {
-                    clientId: true,
-                    itemName: true,
-                    packageCount: true,
-                    weightKg: true,
-                    volumeM3: true,
-                    // 产品行：长宽高、品名拼进合并行；整票都在这柜时按产品一行一行展开（2026-10-07）
-                    products: {
-                      orderBy: { sortOrder: "asc" },
-                      select: {
-                        itemName: true,
-                        packageCount: true,
-                        lengthCm: true,
-                        widthCm: true,
-                        heightCm: true,
-                        weightKg: true,
-                        sortOrder: true,
-                      },
-                    },
-                    receiverNameTh: true,
-                    receiverPhoneTh: true,
-                    receiverAddressTh: true,
-                    client: {
-                      select: {
-                        phone: true,
-                        addresses: {
-                          orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
-                          take: 1,
-                          select: { contactName: true, contactPhone: true, addressDetail: true, label: true },
-                        },
-                      },
-                    },
-                    shipments: {
-                      select: {
-                        trackingNo: true,
-                        parentTrackingNo: true,
-                        packageCount: true,
-                        weightKg: true,
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
+    const container = await loadContainerForExport(id, auth.companyId);
     if (!container) { fail(res, 404, "NOT_FOUND", "装柜任务不存在"); return; }
     if (container.items.length === 0) { fail(res, 400, "VALIDATION_ERROR", "空柜没有可导出的货物"); return; }
 
-    const customerMap = new Map<string, {
-      clientId: string;
-      contactName: string;
-      contactPhone: string;
-      address: string;
-      addressLabel: string;
-      shipments: Array<Record<string, unknown>>;
-    }>();
+    ok(res, buildContainerExportPayload(container, container.items));
+  });
 
-    for (const item of container.items) {
-      const shipment = item.shipment;
-      const order = shipment.order;
-      const products = order?.products ?? [];
-      // 长宽高记在「产品行」上，运单本身没有（2026-08-27）；产品行随柜子一起查回来了，这里直接拼
-      const productDims = summarizeOrderProductDims(products);
-      // 长宽高按产品对齐（2026-12-04）：原来三列各自去重，个数对不上，看不出哪个尺寸是哪件货的；品名还是用上面这个
-      const sizes = alignedProductDims(products);
-      const clientId = order?.clientId ?? "未关联客户";
-      const defaultAddress = order?.client?.addresses?.[0];
-      let customer = customerMap.get(clientId);
-      if (!customer) {
-        customer = {
-          clientId,
-          // 收货人没填就留空，不退到客户名字（签收单要交给收货人，名字只给内部看，2026-09-19）
-          contactName: order?.receiverNameTh?.trim() || defaultAddress?.contactName || "",
-          contactPhone: order?.receiverPhoneTh?.trim() || defaultAddress?.contactPhone || order?.client?.phone || "",
-          address: order?.receiverAddressTh?.trim() || defaultAddress?.addressDetail || "",
-          addressLabel: defaultAddress?.label || "",
-          shipments: [],
-        };
-        customerMap.set(clientId, customer);
-      }
-      const receiverName = order?.receiverNameTh?.trim() || customer.contactName;
-      const receiverPhone = order?.receiverPhoneTh?.trim() || customer.contactPhone;
-      const receiverAddress = order?.receiverAddressTh?.trim() || customer.address;
-      // 这一票在本柜里的重量：口径抽到 split-metrics.ts 的 loadedWeightKg，拆派仓拉清单共用（2026-10-12）
-      const loadedWeight = loadedWeightKg({ shipment, order, loadedPieceCount: item.loadedPieceCount });
-      const wholeOrder = holdsWholeOrder(
-        shipment.trackingNo,
-        item.loadedPieceCount,
-        order?.shipments ?? [],
-        products,
-      );
-      customer.shipments.push({
-        lastmileOrderId: item.id,
-        trackingNo: shipment.trackingNo,
-        parentTrackingNo: shipment.parentTrackingNo ?? "",
-        // 不展开产品行时清单一行一票（见下面 products），所以品名这一格必须把全部产品名带上；
-        // 运单的 itemName 只存了第一个产品名（2026-09-10，老板反馈「品类不全」）
-        itemName: productDims?.names || shipment.itemName || order?.itemName || "",
-        packageCount: item.loadedPieceCount,
-        packageUnit: shipment.packageUnit || "",
-        // ⚠️ 同 admin-ops：没填就是没填，不要变成 0（2026-08-26 修）
-        weightKg: loadedWeight ?? null,
-        volumeM3: Number(item.loadedVolumeM3),
-        // 长宽高（2026-08-27 加）：来自订单的产品行；
-        // 同一票有多个不同尺寸时是 "60/50" 这样的字符串（2026-12-04 起按产品对齐，见 aligned-product-dims.ts），没填就是 null
-        lengthCm: sizes.lengthCm ?? null,
-        widthCm: sizes.widthCm ?? null,
-        heightCm: sizes.heightCm ?? null,
-        remark: shipment.remark || "",
-        status: shipment.currentStatus,
-        containerNos: [container.containerNo],
-        receiverName,
-        receiverPhone,
-        receiverAddress,
-        /**
-         * 按产品展开（2026-10-07，老板：「导出没有分详细」）。
-         * 柜里都是分柜子单，产品行挂在原订单上：货拆到了几个柜时展开，每个柜都会印出整张订单的件数，
-         * 所以只在「整张订单的货全在这一票」时展开（判断见 holdsWholeOrder），否则照旧一票一行。
-         * 方数、重量仍是上面算好的本柜实际装入数，由前端按产品分摊、合计不变（见 productLinesKeepTotals）。
-         */
-        products: wholeOrder
-          ? products.map((product) => ({
-            itemName: product.itemName,
-            packageCount: product.packageCount,
-            lengthCm: product.lengthCm,
-            widthCm: product.widthCm,
-            heightCm: product.heightCm,
-            weightKg: product.weightKg,
-          }))
-          : [],
-        productLinesKeepTotals: wholeOrder,
-      });
-    }
+  /**
+   * 按客户导出派送单（2026-12-14 老板「要」「确认没问题就改」）：装柜管理里一个柜、一个客户，
+   * 给前端用尾端派送「导出该客户派送单」同一个模板（customer-receipt-template）生成表。
+   *
+   * 为什么：每个客户一份的派送单原来只有尾端派送建了派送单（WD）才能导，而尾端派送只收已到泰国仓的货 ——
+   * 客服想在货到仓、派送之前先准备，只能先把柜子推到「已到仓」，客户轨迹跟着变。
+   *
+   * 只读：不改货的状态、不写轨迹、不建派送单；柜子什么状态都能导。
+   * 件数、方数、重量按本柜实际装入量，方数未知留空；收货人逐票回退到客户默认地址，不退到客户名字。
+   * 这张单是给客户签字的：柜号一个不给（containerNo / containerNos 置空、仓库航线也不给），
+   * 备注里按公司柜号清单抹掉手写柜号（含分段写法）；
+   * 派送日期、司机、车牌、电话留空 —— 这时还没定，现场手写，或货到仓后在尾端派送建派送单再导正式的。
+   */
+  app.get("/staff/loading-manifests/customer-export-data", async (req, res) => {
+    const auth = requireRole(req, res, ["staff", "admin"]);
+    if (!auth) return;
+    const id = req.query.id?.trim();
+    const clientId = req.query.clientId?.trim();
+    if (!id || !clientId) { fail(res, 400, "BAD_REQUEST", "id 和 clientId 为必填"); return; }
+    if (clientId === NO_CLIENT_MARK) { fail(res, 400, "VALIDATION_ERROR", "这些货没有唛头，不能按客户导出"); return; }
 
-    const customers = [...customerMap.values()];
-    const shipments = customers.flatMap((customer) => customer.shipments) as Array<Record<string, any>>;
-    const warehouseName: Record<string, string> = {
-      wh_yiwu_01: "义乌",
-      wh_guangzhou_01: "广州",
-      wh_dongguan_01: "东莞",
-      wh_shenzhen_01: "深圳",
-    };
+    const container = await loadContainerForExport(id, auth.companyId, clientId);
+    if (!container) { fail(res, 404, "NOT_FOUND", "装柜任务不存在"); return; }
+    // 关联查询可能分多次读取。按返回的订单再核一次，避免其间改唛头后发错客户。
+    const items = container.items.filter((item) => item.shipment.order?.clientId === clientId);
+    if (items.length === 0) { fail(res, 404, "NOT_FOUND", "这个柜里没有这个客户的货"); return; }
+
+    const base = buildContainerExportPayload(container, items, "customer");
+    const maskContainerNos = await companyContainerNosForMasking(auth.companyId, [clientId], [container.containerNo]);
+    const customers = base.customers.map((customer) => ({
+      ...customer,
+      shipments: customer.shipments.map((shipment) => ({
+        ...shipment,
+        remark: sanitizeReceiptRemark(String(shipment.remark ?? ""), maskContainerNos),
+        containerNos: [],
+      })),
+    }));
     ok(res, {
-      containerId: container.id,
-      containerNo: container.containerNo,
-      containerType: container.containerType,
-      origin: warehouseName[container.warehouseId ?? ""] ?? (container.warehouseId || ""),
-      destination: container.transportMode === "land"
-        ? "泰国仓库"
-        : (container.transportMode === "sea" ? "林查班" : ""),
-      carrierInfo: container.carrierName ?? "",
+      ...base,
+      containerId: "",
+      containerNo: "",
+      containerType: "",
+      origin: "",
+      destination: "",
+      carrierInfo: "",
       deliveryNo: "",
-      scope: "container",
+      scope: "customer",
       carrierName: "",
       driverName: "",
       licensePlate: "",
       phoneNumber: "",
       deliveryDate: "",
-      status: container.currentStatus,
-      customerCount: customers.length,
-      shipmentCount: shipments.length,
+      status: "",
       signedCount: 0,
-      totalPackageCount: shipments.reduce((sum, shipment) => sum + Number(shipment.packageCount || 0), 0),
-      totalVolumeM3: Number(shipments.reduce((sum, shipment) => sum + Number(shipment.volumeM3 || 0), 0).toFixed(3)),
-      totalWeightKg: Number(shipments.reduce((sum, shipment) => sum + Number(shipment.weightKg || 0), 0).toFixed(2)),
-      containerNos: [container.containerNo],
+      containerNos: [],
       customers,
-      generatedAt: new Date().toISOString(),
     });
   });
 

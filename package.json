@@ -70,6 +70,8 @@
     "test:agent-domain-display": "tsx scripts/test-agent-domain-display.ts",
     "test:sidebar-expanded-groups": "tsx scripts/test-sidebar-expanded-groups.ts",
     "test:shipment-export": "tsx scripts/test-shipment-export.ts",
+    "test:container-customer-export": "tsx scripts/test-container-customer-export.ts",
+    "test:container-customer-export-db": "tsx scripts/test-container-customer-export-db.ts",
     "test:fcl-containers": "tsx scripts/test-fcl-containers.ts",
     "test:fcl-update-db": "tsx scripts/test-fcl-update-db.ts",
     "test:audit-0927-source": "tsx scripts/test-audit-0927-source.ts",
