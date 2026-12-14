@@ -8,6 +8,7 @@ import { displayArrivalDay, fetchMobileOrders, mobileArrivalDate, mobileStatusKe
 import { emptyOrdersCache, useOrdersState } from "../orders-state";
 import { warehouses, warehouseKeys } from "../prealert-data";
 import s from "../subpages.module.css";
+import { restorePageScroll } from "../mobile-shell";
 
 function Orders() {
   const { t, language } = useLanguage();
@@ -33,7 +34,7 @@ function Orders() {
   }, [incoming, list.source, setList]);
 
   useLayoutEffect(() => {
-    const frame = requestAnimationFrame(() => window.scrollTo(0, list.scroll));
+    const frame = requestAnimationFrame(() => restorePageScroll(list.scroll));
     return () => cancelAnimationFrame(frame);
     // Restore once after cached cards have rendered on re-entry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -106,8 +107,16 @@ function Orders() {
       <p>{order.itemName}</p><p>{order.packageCount ?? "—"} {t(mobileUnitKey(order.packageUnit, order.packageCount))} · {t(order.transportMode === "land" ? "road" : "sea")}{warehouseKeys[order.warehouseId] ? <> · {t(warehouseKeys[order.warehouseId])}</> : null}</p>
       <div className={s.row}><span>{t("orderArrivedCN")} {displayArrivalDay(order.shipDate) ? <time dateTime={displayArrivalDay(order.shipDate)}>{mobileArrivalDate(order.shipDate, language)}</time> : <span>{mobileArrivalDate(order.shipDate, language)}</span>}</span><span>{t("viewTrack")}</span></div>
     </Link>)}</div>
+    {/* Round 82: first page on its way: grey cards the size of real ones (screen readers still hear "loading"). */}
+    {!tooShort && !visible.error && !visible.items.length && (loading || visible.page === 0) && <div className={`${s.stack} ${s.skeleton}`} data-skeleton="" aria-hidden="true">
+      {[0, 1, 2, 3].map(n => <div key={n} className={s.order}>
+        <div className={s.row}><strong><i className={s.bone} style={{ width: "8.5em" }} /></strong><span className={s.pill}><i className={s.bone} style={{ width: "4em" }} /></span></div>
+        <p><i className={s.bone} style={{ width: "60%" }} /></p><p><i className={s.bone} style={{ width: "45%" }} /></p>
+        <div className={s.row}><span><i className={s.bone} style={{ width: "9em" }} /></span><span><i className={s.bone} style={{ width: "4em" }} /></span></div>
+      </div>)}
+    </div>}
     {tooShort ? null : visible.error ? <div className={s.empty} role="alert"><p>{t("ordersFailed")}</p><button onClick={() => loadMore.current?.()}>{t("sessionRetry")}</button></div>
-      : loading || visible.page === 0 ? <p className={s.hint} role="status" aria-busy="true">{t("ordersLoading")}</p>
+      : loading || visible.page === 0 ? <p className={visible.items.length ? s.hint : s.srOnly} role="status" aria-busy="true">{t("ordersLoading")}</p>
       : !visible.items.length && !hasMore ? <div className={s.empty}><h3>{t(query.trim() || filter !== "all" || warehouse ? "noResults" : "ordersEmpty")}</h3>{(query.trim() || filter !== "all" || warehouse) && <><p>{t("checkNumber")}</p><button onClick={() => setList(value => ({ ...value, query: "", filter: "all", warehouse: "", scroll: 0 }))}>{t("clear")}</button></>}</div> : null}
     {!tooShort && !hasMore && !loading && !visible.error && <p className={s.hint} role="status">{t("ordersEnd")}</p>}
     <div ref={sentinel} aria-hidden="true" />

@@ -7,6 +7,7 @@ import { MobileApiError, requestMobileApi } from "../mobile-api";
 import { ChatImageError, prepareChatImage, type ChatImage } from "./chat-image";
 import { ChatDialog, ShipmentCard, ShipmentPicker } from "./attachments";
 import { ChatComposer } from "./composer";
+import { ChatSkeleton } from "./chat-skeleton";
 import { followAfterScroll, watchChatViewport } from "./chat-viewport";
 import { chatDayLabel, chatMenuActions, chatTimeline } from "./chat-list";
 import { createLongPress, swallowNextClick } from "./long-press";
@@ -317,7 +318,7 @@ export default function Page() {
       void markRead();
     }}>
       {hasMore && <button type="button" className={s.older} disabled={loadingOlder} onClick={() => void older()}>{t(loadingOlder ? "chatLoading" : "chatEarlier")}</button>}
-      {!loaded && <p role="status">{t("chatLoading")}</p>}
+      {!loaded && <ChatSkeleton />}
       {loaded && !messages.length && !outbox.length && !error && !syncError && <div className={s.empty}><p>{t("chatEmpty")}</p><p className={s.note}>{t("chatPermission")}</p></div>}
       {chatTimeline(entries, today).map(row => row.type === "day"
         ? <div key={`day-${row.key}`} className={s.day}><span>{row.kind === "today" ? t("notificationsToday") : row.kind === "yesterday" ? t("notificationsYesterday") : chatDayLabel(row.key, today, language)}</span></div>

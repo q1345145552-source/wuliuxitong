@@ -103,7 +103,12 @@ export default function Page() {
 
   return <main className={`${s.content} ${a.addresses}`}><h2 className={s.srOnly}>{t("addresses")}</h2>
 
-    {loading ? <p role="status" aria-busy="true">{t("addressLoading")}</p> : loadFailed ? <div className={s.card}><p role="alert">{t("addressLoadFailed")}</p><button onClick={() => setRevision(v => v + 1)}>{t("sessionRetry")}</button></div> : <>
+    {loading ? <><p className={s.srOnly} role="status" aria-busy="true">{t("addressLoading")}</p>
+      {/* Round 82: an address card in grey until the list arrives. */}
+      <div className={`${s.card} ${s.skeleton}`} data-skeleton="" aria-hidden="true">
+        <div className={s.row}><strong><i className={s.bone} style={{ width: "7em" }} /></strong></div>
+        <p><i className={s.bone} style={{ width: "8em" }} /></p><p><i className={s.bone} style={{ width: "80%" }} /></p>
+      </div></> : loadFailed ? <div className={s.card}><p role="alert">{t("addressLoadFailed")}</p><button onClick={() => setRevision(v => v + 1)}>{t("sessionRetry")}</button></div> : <>
       {notice && <p role="status" className={s.hint}>{t("addressNoDefault")}</p>}
       {addresses.length === 0 && <p className={s.empty}>{t("addressEmpty")}</p>}
       {addresses.map(row => <article className={s.card} key={row.id}>

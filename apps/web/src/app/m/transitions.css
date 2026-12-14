@@ -1,0 +1,37 @@
+/*
+ * Round 82 (2026-12-15): page transitions for the Double H App pages (/m). mobile-shell.tsx sets html[data-dh-nav] to
+ * forward / back / tab only while one of its own view transitions runs, so nothing here applies anywhere else.
+ * forward: the new page slides in from the right over the old one, which drifts a little to the left.
+ * back:    the current page slides out to the right and uncovers the previous one.
+ * tab:     a short cross-fade, no slide.
+ * The slim bar (mobile-shell.tsx, data-dh-bar) does not move: it shows the new title at once.
+ */
+[data-dh-bar] { view-transition-name: dh-top; }
+html[data-dh-nav]::view-transition { pointer-events: none; }
+html[data-dh-nav="forward"]::view-transition-old(root),
+html[data-dh-nav="forward"]::view-transition-new(root),
+html[data-dh-nav="back"]::view-transition-old(root),
+html[data-dh-nav="back"]::view-transition-new(root) {
+  mix-blend-mode: normal;
+  animation-duration: 200ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation-fill-mode: both;
+}
+html[data-dh-nav="forward"]::view-transition-old(root) { animation-name: dh-page-out-left; }
+html[data-dh-nav="forward"]::view-transition-new(root) { animation-name: dh-page-in-right; }
+html[data-dh-nav="back"]::view-transition-old(root) { animation-name: dh-page-out-right; z-index: 1; }
+html[data-dh-nav="back"]::view-transition-new(root) { animation-name: dh-page-in-left; }
+html[data-dh-nav="tab"]::view-transition-old(root),
+html[data-dh-nav="tab"]::view-transition-new(root) { animation-duration: 120ms; }
+html[data-dh-nav]::view-transition-group(dh-top) { animation: none; z-index: 2; }
+html[data-dh-nav]::view-transition-old(dh-top) { display: none; }
+html[data-dh-nav]::view-transition-new(dh-top) { animation: none; }
+@keyframes dh-page-in-right { from { transform: translateX(100%); } to { transform: none; } }
+@keyframes dh-page-out-left { from { transform: none; } to { transform: translateX(-25%); filter: brightness(0.92); } }
+@keyframes dh-page-out-right { from { transform: none; } to { transform: translateX(100%); } }
+@keyframes dh-page-in-left { from { transform: translateX(-25%); filter: brightness(0.92); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  html[data-dh-nav]::view-transition-group(*),
+  html[data-dh-nav]::view-transition-old(*),
+  html[data-dh-nav]::view-transition-new(*) { animation: none !important; }
+}

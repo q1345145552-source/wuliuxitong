@@ -8,7 +8,7 @@ import { CLEARANCE_INQUIRIES_PATH, clearanceUnitKey, fill, formatQty } from "../
 import {
   INQUIRY_PAGE_SIZE, clearanceInquiryPath, fetchInquiryPage, isInquiryActive, type ClearanceInquiry,
 } from "../../clearance-orders-data";
-import { ClearanceTabs, ClearanceThumb } from "../clearance-ui";
+import { ClearanceTabs, ClearanceThumb, ListSkeleton } from "../clearance-ui";
 import { Countdown, InquiryStatusChip } from "../clearance-parts";
 import s from "../clearance.module.css";
 
@@ -64,7 +64,7 @@ export default function ClearanceInquiriesPage() {
     <ClearanceTabs current={CLEARANCE_INQUIRIES_PATH} />
     {items === null ? (failed
       ? <div className={s.empty} role="alert"><p>{t("clearanceInquiriesFailed")}</p><button type="button" className={s.secondaryButton} onClick={() => void load(1)}>{t("sessionRetry")}</button></div>
-      : <p className={s.status} role="status" aria-busy="true">{t("clearanceInquiriesLoading")}</p>)
+      : <ListSkeleton label={t("clearanceInquiriesLoading")} />)
       : !items.length ? <section className={s.empty}><h2>{t("clearanceInquiriesEmpty")}</h2><p>{t("clearanceInquiriesEmptyHint")}</p></section>
       : <>
         {failed && <p className={s.buyNote} role="alert">{t("clearanceInquiriesFailed")}</p>}

@@ -24,7 +24,16 @@ export default function Page() {
 
   return <main className={s.content}>
     <h2 className={s.srOnly}>{t("notifications")}</h2>
-    {items === null && !failed ? <p role="status" aria-busy="true">{t("notificationsLoading")}</p>
+    {/* Round 82: the first load shows grey rows the size of real ones; they are replaced in place. */}
+    {items === null && !failed ? <><p className={s.srOnly} role="status" aria-busy="true">{t("notificationsLoading")}</p>
+      <div className={`${styles.group} ${s.skeleton}`} data-skeleton="" aria-hidden="true">
+        <h3 className={styles.groupTitle}><i className={s.bone} style={{ width: "5em" }} /></h3>
+        <ul className={styles.list}>{[0, 1, 2, 3, 4, 5].map(n => <li key={n}><span className={styles.notification}>
+          <strong><i className={s.bone} style={{ width: "7.5em" }} /></strong>
+          <span className={styles.meta}><span className={styles.status}><i className={s.bone} style={{ width: "5em" }} /></span><time><i className={s.bone} style={{ width: "2.6em" }} /></time></span>
+          <span className={styles.itemName}><i className={s.bone} style={{ width: n % 2 ? "35%" : "55%" }} /></span>
+        </span></li>)}</ul>
+      </div></>
       : items === null ? <div className={s.empty} role="alert"><p>{t("notificationsFailed")}</p><button type="button" onClick={() => retry()}>{t("sessionRetry")}</button></div>
       : !items.length ? <div className={s.empty}><Bell aria-hidden="true" size={36} /><p>{t("notificationsEmpty")}</p><p className={s.hint}>{t("notificationsEmptyHint")}</p></div>
       : today ? groupNotificationsByDay(items, today).map(group => <div key={group.key} className={styles.group}>

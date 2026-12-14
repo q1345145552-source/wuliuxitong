@@ -26,3 +26,11 @@
    only shows for a moment, so a finger user is not left with a blue frame around the message. */
 .root [data-message-id]:focus-visible { animation: ringFade .3s ease-out 1.2s forwards; }
 @keyframes ringFade { to { outline-color: transparent; } }
+/* Round 82 follow-up: placeholders while the inquiry and its bills load (same boxes as the real strip / bill card lines). */
+.stripSkeleton { pointer-events: none; }
+.stripSkeleton .stripText { gap: 10px; }
+.bone { display: inline-block; height: 12px; max-width: 100%; border-radius: 5px; background: #e3e9ee; vertical-align: middle; }
+.billFacts .bone { margin: 5px 0; }
+.boneChip { width: 6em; height: 23px; border-radius: 10px; }
+@media (prefers-reduced-motion: no-preference) { .bone { animation: inquiryBonePulse 1.2s ease-in-out infinite; } }
+@keyframes inquiryBonePulse { 50% { opacity: .55; } }

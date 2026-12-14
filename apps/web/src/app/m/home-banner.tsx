@@ -21,6 +21,14 @@ const SWIPE_SHARE = 0.18;
 
 type Gesture = { id: number; x: number; y: number; width: number; mode: "pending" | "swipe" | "scroll" };
 type LoadState = "loaded" | "failed";
+/**
+ * Round 82: what the carousel had last time, kept for the session by HomeQueryProvider. Coming back home shows the pictures
+ * at once instead of the original banner first (which then jumped to the carousel's size). `expected` is how many pictures
+ * the App had when it was last open: while the first list of a launch is on its way, an empty frame of the carousel's size
+ * stands in instead of the original banner. Without it (tests, a first install) everything works as before.
+ */
+export type HomeBannerMemory = { slides: HomeBannerSlide[] | null; loads: Record<number, LoadState>; expected: number; remember: (count: number) => void };
+const sameSlides = (a: HomeBannerSlide[], b: HomeBannerSlide[]) => a.length === b.length && a.every((slide, i) => slide.imageUrl === b[i].imageUrl && slide.href === b[i].href);
 
 function useReducedMotion(): boolean {
   const [reduce, setReduce] = useState(false);
@@ -40,10 +48,14 @@ function useReducedMotion(): boolean {
   return reduce;
 }
 
-export function HomeBanner({ fallback }: { fallback: ReactNode }) {
+export function HomeBanner({ fallback, memory }: { fallback: ReactNode; memory?: HomeBannerMemory }) {
   const { t } = useLanguage();
-  const [slides, setSlides] = useState<HomeBannerSlide[]>([]);
-  const [loads, setLoads] = useState<Record<number, LoadState>>({});
+  const [slides, setSlides] = useState<HomeBannerSlide[]>(() => memory?.slides ?? []);
+  const [loads, setLoads] = useState<Record<number, LoadState>>(() => memory?.loads ?? {});
+  // The list has been answered this visit (or was known from earlier): no more waiting frame.
+  const [answered, setAnswered] = useState(() => !memory || memory.slides !== null);
+  const current = useRef(slides);
+  current.current = slides;
   const [currentKey, setCurrentKey] = useState(0);
   const [held, setHeld] = useState(false);
   const [drag, setDrag] = useState(0);
@@ -58,10 +70,24 @@ export function HomeBanner({ fallback }: { fallback: ReactNode }) {
   useEffect(() => {
     const controller = new AbortController();
     fetchHomeBanners(controller.signal).then(list => {
-      if (!controller.signal.aborted) setSlides(list);
-    }, () => undefined);
+      if (controller.signal.aborted) return;
+      // The same pictures as shown already: keep them as they are (no reload, no flicker).
+      if (!sameSlides(current.current, list)) {
+        if (current.current.length) setLoads({});
+        setSlides(list);
+      }
+      setAnswered(true);
+      memory?.remember(list.length);
+    }, () => { if (!controller.signal.aborted) setAnswered(true); });
     return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!memory) return;
+    memory.slides = slides;
+    memory.loads = loads;
+  }, [memory, slides, loads]);
 
   useEffect(() => watchChatForeground(setForeground), []);
 
@@ -95,7 +121,16 @@ export function HomeBanner({ fallback }: { fallback: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [shown, count, held, foreground, reduceMotion, currentKey, nextKey]);
 
-  if (!shown) return fallback;
+  if (!shown) {
+    // Pictures expected (they were there last time) and not answered yet / still loading: the carousel's frame, empty.
+    const waiting = memory && memory.expected > 0 && (!answered || (count > 0 && !loads[visible[0]]));
+    if (!waiting) return fallback;
+    const dots = Math.min(memory.expected, 9);
+    return <div className={styles.banner} aria-hidden="true">
+      <div className={styles.bannerFrame} />
+      {dots > 1 && <div className={styles.bannerDots}>{Array.from({ length: dots }, (_, n) => <span key={n} className={styles.bannerDotSpace}><span /></span>)}</div>}
+    </div>;
+  }
 
   const slideLabel = (index: number) => t("bannerSlide").replace("{n}", String(index + 1)).replace("{total}", String(count));
   const show = (index: number) => { if (count > 1) setCurrentKey(visible[((index % count) + count) % count]); };
@@ -156,7 +191,8 @@ export function HomeBanner({ fallback }: { fallback: ReactNode }) {
         {visible.map((key, index) => {
           const slide = slides[key];
           const current = index === position;
-          const image = <img src={slide.imageUrl} alt={slide.href ? "" : slideLabel(index)} draggable={false}
+          // Round 82: decoded with the page (the pictures are preloaded), so coming back home never shows the frame empty.
+          const image = <img src={slide.imageUrl} alt={slide.href ? "" : slideLabel(index)} draggable={false} decoding="sync"
             onLoad={() => mark(key, "loaded")} onError={() => mark(key, "failed")} />;
           return <div key={key} className={styles.bannerSlide} aria-hidden={current ? undefined : true}>
             {slide.href

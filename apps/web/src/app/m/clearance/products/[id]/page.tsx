@@ -10,7 +10,8 @@ import {
 } from "../../../clearance-data";
 import { clearanceInquiryPath } from "../../../clearance-orders-data";
 import { useClearanceState } from "../../clearance-state";
-import { ClearanceDialog } from "../../clearance-ui";
+import { ClearanceDialog, showIfLoaded, showLoaded } from "../../clearance-ui";
+import { navigateWithTransition } from "../../../mobile-shell";
 import s from "../../clearance.module.css";
 
 type Loaded = { id: string; data?: ClearanceDetail; error?: "offline" | "failed" };
@@ -20,7 +21,7 @@ export default function ClearanceProductPage() {
   const { id } = useParams<{ id: string }>();
   const { t } = useLanguage();
   const router = useRouter();
-  const { openedFromList, setCache } = useClearanceState();
+  const { openedFromList, cache, setCache } = useClearanceState();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<Loaded | null>(null);
   const [qty, setQty] = useState("");
@@ -46,12 +47,28 @@ export default function ClearanceProductPage() {
 
   // Back to the section's product list: the list is right underneath when the product was opened from it.
   function backToList() {
-    if (openedFromList) router.back();
-    else router.replace(CLEARANCE_PATH);
+    if (openedFromList) navigateWithTransition("back", () => router.back());
+    else navigateWithTransition("back", () => router.replace(CLEARANCE_PATH));
   }
 
   const current = result?.id === id ? result : null;
-  if (!current) return <main className={s.content}><p className={s.status} role="status" aria-busy="true">{t("clearanceDetailLoading")}</p></main>;
+  // Round 82: the page's own blocks in grey (square picture, name, price, facts, the bottom bar) until the product arrives.
+  // Round 82 follow-up: opened from the list, the list already has its main picture, name and price: show them at once
+  // (a long name wraps to the same lines as on the real page, so the facts below do not move down when it arrives).
+  const item = current ? undefined : cache.items.find(entry => entry.id === id);
+  if (!current) return <main className={`${s.content} ${s.detail}`}>
+    <p className={s.visuallyHidden} role="status" aria-busy="true">{t("clearanceDetailLoading")}</p>
+    <div className={`${s.skeleton} ${s.detailSkeleton}`} data-skeleton="" aria-hidden="true">
+      <div className={s.galleryEmpty}>{item?.mainImageUrl && <img className={s.galleryCached} src={item.mainImageUrl} alt="" decoding="async" ref={showIfLoaded} onLoad={showLoaded} />}</div>
+      <h2 className={s.detailName}>{item ? item.name : <i className={s.bone} style={{ width: "75%" }} />}</h2>
+      <p className={s.detailPrice}>{item ? <>{formatBaht(item.unitPriceSatang)} <small>/ {t(clearanceUnitKey(item.unit))}</small></> : <i className={s.bone} style={{ width: "6em" }} />}</p>
+      <dl className={s.facts}>{[0, 1, 2, 3].map(n => <div key={n}><dt><i className={s.bone} style={{ width: "5em" }} /></dt><dd><i className={s.bone} style={{ width: "4em" }} /></dd></div>)}</dl>
+      <div className={s.buyBar}><div className={s.buyRow}>
+        <div className={s.stepper}><button type="button" disabled tabIndex={-1}>−</button><input disabled tabIndex={-1} value="" readOnly /><button type="button" disabled tabIndex={-1}>+</button></div>
+        <button type="button" className={s.submit} disabled tabIndex={-1}>{t("clearanceSubmit")}</button>
+      </div></div>
+    </div>
+  </main>;
   if (current.error === "offline") return <Offline back={backToList} />;
   if (!current.data) return <main className={s.content}><div className={s.empty} role="alert">
     <p>{t("clearanceDetailFailed")}</p>
@@ -113,7 +130,7 @@ export default function ClearanceProductPage() {
     <div className={s.buyBar}>
       {submitted ? <div className={s.buyDone}>
         <p role="status">{t("clearanceSubmitted")}</p>
-        <button type="button" className={s.primaryButton} onClick={() => router.push(inquiryId ? clearanceInquiryPath(inquiryId) : CLEARANCE_INQUIRIES_PATH)}>{t("clearanceOpenInquiryChat")}</button>
+        <button type="button" className={s.primaryButton} onClick={() => navigateWithTransition("forward", () => router.push(inquiryId ? clearanceInquiryPath(inquiryId) : CLEARANCE_INQUIRIES_PATH))}>{t("clearanceOpenInquiryChat")}</button>
       </div> : <>
         {(locked || issue || failure) && <p className={s.buyNote} id="clearance-qty-note" role={failure ? "alert" : undefined} aria-live="polite">
           {failure?.kind === "reason" ? issueText(failure) : issue ? issueText(issue) : t("clearanceQtyLockedNote")}
@@ -159,7 +176,7 @@ function Gallery({ images }: { images: string[] }) {
   if (!total) return <div className={s.galleryEmpty}>{t("clearanceNoImage")}</div>;
   return <section className={s.gallery} aria-label={t("clearanceImages")}>
     <Slides images={images} start={index} onIndex={setIndex} render={(src, n) => <button type="button" className={s.slideButton} aria-haspopup="dialog" aria-label={fill(t("clearanceOpenImage"), { n: n + 1, total })} onClick={() => setViewer(n)}>
-      <img src={src} alt="" decoding="async" />
+      <img src={src} alt="" decoding="async" ref={showIfLoaded} onLoad={showLoaded} />
     </button>} />
     {viewer !== null && <ClearanceDialog labelId="clearance-viewer-title" className={s.viewer} close={() => setViewer(null)}>
       <h2 id="clearance-viewer-title" className={s.visuallyHidden}>{t("clearanceImages")}</h2>

@@ -173,3 +173,27 @@
 .actionRow button { flex: 1 1 0; min-width: 0; }
 .actionError { margin: 0 0 8px; color: #a03925; font-size: 13px; line-height: 1.6; }
 .toastLine { margin: 0 0 8px; color: #2f6a4c; font-size: 13px; line-height: 1.6; }
+
+/* ─────────── Round 82: placeholders of the real size, pictures fade in ─────────── */
+.bone { display: inline-block; vertical-align: middle; height: .9em; max-width: 100%; border-radius: 4px; background: #e3e9ee; }
+.skeleton { pointer-events: none; }
+.content .card.skeleton { border-color: #e9eef2; }
+.thumb img, .slideButton img, .smallThumb img { opacity: 0; transition: opacity .2s ease-out; }
+.thumb img[data-loaded], .slideButton img[data-loaded], .smallThumb img[data-loaded] { opacity: 1; }
+.detailSkeleton .facts dd, .detailSkeleton .facts dt { min-height: 1.5em; }
+@media (prefers-reduced-motion: no-preference) { .bone { animation: dhBonePulse 1.2s ease-in-out infinite; } }
+@media (prefers-reduced-motion: reduce) { .thumb img, .slideButton img, .smallThumb img { transition: none; } }
+@keyframes dhBonePulse { 50% { opacity: .55; } }
+/* Round 82 follow-up: with several pictures, "‹ 2 / 5 ›" sits on the picture (bottom centre) instead of in a row under it.
+   The page does not know how many pictures a product has until it arrives, so a row below pushed the name, price and
+   facts 48px down after the square placeholder. The full-screen viewer keeps its row (.slidesFull). */
+.slides > .slideNav { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); gap: 10px; padding: 3px; border-radius: 22px; background: #ffffffd9; box-shadow: 0 1px 6px #17283826; }
+.slides > .slideNav button { width: 40px; height: 32px; border: 0; background: transparent !important; }
+.slides > .slideNav > span { min-width: 3em; text-align: center; font-variant-numeric: tabular-nums; }
+.chipBone { width: 6em; height: 23px; border-radius: 10px; }
+.groups small.countSkeleton { display: inline-block; width: .6em; height: 12px; border-radius: 4px; background: currentColor; opacity: .18; }
+.skeleton .rowMeta { min-height: 18px; }
+.galleryEmpty { position: relative; overflow: hidden; }
+.galleryCached { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #edf2f5; opacity: 0; transition: opacity .2s ease-out; }
+.galleryCached[data-loaded] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .galleryCached { transition: none; } }

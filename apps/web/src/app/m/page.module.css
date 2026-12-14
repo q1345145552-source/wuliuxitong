@@ -16,7 +16,7 @@
 .bar h1 { flex: 1; margin: 0; min-width: 0; font-size: 16px; font-weight: 700; line-height: 1.3; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 /* The chat page's round H mark, drawn the same way. */
 .logo { flex-shrink: 0; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #c68a4c; color: #fff; font: 800 15px/1 Arial, sans-serif; box-shadow: 0 0 0 2px #ead9c3; }
-.bar button { flex-shrink: 0; display: grid; place-items: center; width: 40px; height: 40px; min-width: 40px; min-height: 40px; margin-left: -10px; padding: 0; border: 0; border-radius: 50%; background: transparent !important; color: #fff !important; cursor: pointer; }
+.bar button { -webkit-tap-highlight-color: transparent; flex-shrink: 0; display: grid; place-items: center; width: 40px; height: 40px; min-width: 40px; min-height: 40px; margin-left: -10px; padding: 0; border: 0; border-radius: 50%; background: transparent !important; color: #fff !important; cursor: pointer; }
 .bar button svg { width: 22px; height: 22px; }
 .languages { display: flex; gap: 4px; padding: 3px; border: 1px solid #60768a; border-radius: 10px; }
 /* Override the existing site's high-specificity global button colors, only here. */
@@ -138,3 +138,20 @@
 
 /* Round 79: a title the slim bar already shows stays for screen readers only (placeholder pages). */
 .srOnly { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0 !important; }
+
+/* ─────────── Round 82: page changes without blank frames or jumps ─────────── */
+/* The site-wide "main { animation: pageFadeIn }" (globals.css) faded every /m page in from nothing on each change.
+   Pages here appear at once; the slide between pages comes from transitions.css. */
+.page main { animation: none; }
+.bottomNav a { -webkit-tap-highlight-color: transparent; }
+/* A wait after a page has been shown: plain background, no status text. */
+.sessionPending { min-height: 60vh; }
+/* Placeholders the size of the real content, replaced in place when the data arrives. */
+.bone { display: inline-block; vertical-align: middle; height: .9em; border-radius: 4px; background: #e3e9ee; }
+.recentSkeleton { pointer-events: none; }
+/* Home carousel while its list is being checked again (it had pictures last time): the frame at its real size. */
+.bannerDotSpace { display: grid; place-items: center; width: 24px; height: 24px; }
+@media (prefers-reduced-motion: no-preference) {
+  .bone { animation: dhBonePulse 1.2s ease-in-out infinite; }
+}
+@keyframes dhBonePulse { 50% { opacity: .55; } }

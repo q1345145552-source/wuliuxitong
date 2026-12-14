@@ -21,7 +21,12 @@ export function RecentOrders() {
       <small>{t("orderUpdated")} <time dateTime={order.updatedAt || undefined}>{trackingTime(order.updatedAt)}</time></small>
     </Link>)}
     {error ? <div className={styles.recentStatus} role="alert"><p>{t("ordersFailed")}</p><button type="button" onClick={retry}>{t("sessionRetry")}</button></div>
-      : items === null ? <p className={styles.recentStatus} role="status" aria-busy="true">{t("ordersLoading")}</p>
+      : items === null ? <><p className={styles.srOnly} role="status" aria-busy="true">{t("ordersLoading")}</p>
+        {/* Round 82: rows the size of real ones until the list arrives. */}
+        {[0, 1].map(n => <div key={n} className={`${styles.recentOrder} ${styles.recentSkeleton}`} data-skeleton="" aria-hidden="true">
+          <strong><i className={styles.bone} style={{ width: "8.5em" }} /></strong><span><i className={styles.bone} style={{ width: "55%" }} /></span>
+          <span><i className={styles.bone} style={{ width: "5em" }} /></span><small><i className={styles.bone} style={{ width: "10em" }} /></small>
+        </div>)}</>
       : items.length === 0 ? <div className={styles.recentStatus}><p>{t("ordersEmpty")}</p><Link href="/m/prealert">{t("newPrealert")}</Link></div> : null}
   </section>;
 }

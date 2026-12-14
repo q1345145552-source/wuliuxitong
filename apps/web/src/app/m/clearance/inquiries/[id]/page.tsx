@@ -17,6 +17,7 @@ import {
 import { ChatImageError, prepareChatImage, type ChatImage } from "../../../messages/chat-image";
 import { ChatDialog } from "../../../messages/attachments";
 import { ChatComposer } from "../../../messages/composer";
+import { ChatSkeleton } from "../../../messages/chat-skeleton";
 import { followAfterScroll, watchChatViewport } from "../../../messages/chat-viewport";
 import { chatDayLabel, chatMenuActions } from "../../../messages/chat-list";
 import { createLongPress, swallowNextClick } from "../../../messages/long-press";
@@ -292,7 +293,12 @@ export default function ClearanceInquiryChatPage() {
     return <div className={c.bill}>
       <strong>{t("clearanceBillCardTitle")}</strong>
       <span className={c.billNo}>{bill && bill !== "failed" ? bill.billNo : billNo}</span>
-      {bill === "failed" ? <span>{t("clearanceBillCardFailed")}</span> : !bill ? <span role="status">{t("clearanceBillCardLoading")}</span> : <>
+      {bill === "failed" ? <span>{t("clearanceBillCardFailed")}</span> : !bill ? <>
+        {/* Round 82 follow-up: the facts line and the status chip's room in grey, so the card does not grow when the bill arrives. */}
+        <span role="status" className={s.visuallyHidden}>{t("clearanceBillCardLoading")}</span>
+        <span className={c.billFacts} aria-hidden="true"><i className={c.bone} style={{ width: "5em" }} /><i className={c.bone} style={{ width: "4em" }} /></span>
+        <span aria-hidden="true"><i className={`${c.bone} ${c.boneChip}`} /></span>
+      </> : <>
         <span className={c.billFacts}><span>{fill(t(bill.itemCount === 1 ? "clearanceBillItemsOne" : "clearanceBillItemsMany"), { n: bill.itemCount })}</span><span className={c.billTotal}>{formatBaht(bill.totalSatang)}</span></span>
         <span><BillStatusChip status={bill.status} /></span>
       </>}
@@ -367,6 +373,11 @@ export default function ClearanceInquiryChatPage() {
       </span>
       <span className={c.chevron} aria-hidden="true"><ChevronIcon /></span>
     </Link>}
+    {/* Round 82 follow-up: the product strip's room is kept while the inquiry loads, so the conversation does not drop 65px. */}
+    {!inquiry && !loaded && <div className={`${c.strip} ${c.stripSkeleton}`} data-skeleton="" aria-hidden="true">
+      <span className={c.stripThumb} />
+      <span className={c.stripText}><i className={c.bone} style={{ width: "70%" }} /><i className={c.bone} style={{ width: "45%" }} /></span>
+    </div>}
     {(error || syncError) && <p role="alert" className={s.error}>{t((error || syncError)!)}</p>}
     <div className={s.logWrap}>
     <div ref={list} className={s.log} role="log" aria-label={t("clearanceChatTitle")} onScroll={() => {
@@ -381,7 +392,7 @@ export default function ClearanceInquiryChatPage() {
     }}>
       {missing ? <div className={c.missing} role="alert"><p>{t("clearanceInquiryNotFound")}</p></div> : <>
         {hasMore && <button type="button" className={s.older} disabled={loadingOlder} onClick={() => void older()}>{t(loadingOlder ? "chatLoading" : "chatEarlier")}</button>}
-        {!loaded && <p role="status">{t("chatLoading")}</p>}
+        {!loaded && <ChatSkeleton />}
         {inquiryTimeline(entries, today).map(row => row.type === "day"
           ? <div key={`day-${row.key}`} className={s.day}><span>{row.kind === "today" ? t("notificationsToday") : row.kind === "yesterday" ? t("notificationsYesterday") : chatDayLabel(row.key, today, language)}</span></div>
           : row.item.message ? renderMessage(row.item.message, row.first, row.tight) : renderOutbox(row.item.outbox!, row.tight))}

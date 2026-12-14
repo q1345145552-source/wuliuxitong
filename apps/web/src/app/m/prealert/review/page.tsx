@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { navigateWithTransition } from "../../mobile-shell";
 import { useDemoState } from "../../demo-state";
 import { emptyPrealert, normalizePrealertWarehouse, prealertIssues, prealertError, submitPrealert, warehouseKeys } from "../../prealert-data";
 import { emptyOrdersCache, useOrdersState } from "../../orders-state";
@@ -35,7 +36,7 @@ export default function Page() {
   }
   if (attempt?.result) return <main className={s.content}><h2>{t("prealertSuccess")}</h2><div className={s.card} role="status"><p>{t("tracking")}</p><h3>{attempt.result.trackingNo}</h3></div>
     <Link className={s.order} href={`/m/orders/${encodeURIComponent(attempt.result.trackingNo)}`}>{t("viewTrack")}</Link>
-    <button className={s.primary} onClick={() => { setAttempt(null); router.replace("/m/prealert"); }}>{t("prealertAnother")}</button>
+    <button className={s.primary} onClick={() => { navigateWithTransition("forward", () => { setAttempt(null); router.replace("/m/prealert"); }); }}>{t("prealertAnother")}</button>
   </main>;
   return <main className={s.content}><h2 className={s.srOnly}>{t("reviewTitle")}</h2>{!draft || prealertIssues(draft).length ? <><p>{t("noDraft")}</p><Link href="/m/prealert">{t("newPrealert")}</Link></> : <>
     <p className={s.hint}>{t("prealertReviewNotice")}</p>
@@ -45,6 +46,6 @@ export default function Page() {
     {draft.remark.trim() && <div className={s.card}><h3>{t("prealertRemarkLabel")}</h3><p>{draft.remark.trim()}</p></div>}
     {error && <p className={s.error} role="alert">{t(error)}</p>}
     <button className={s.primary} type="button" disabled={busy} aria-busy={busy} onClick={() => void submit()}>{t(busy ? "prealertSubmitting" : error ? "prealertRetry" : "prealertConfirm")}</button>
-    <button className={s.secondary} disabled={busy} onClick={() => router.back()}>{t("edit")}</button>
+    <button className={s.secondary} disabled={busy} onClick={() => navigateWithTransition("back", () => router.back())}>{t("edit")}</button>
   </>}</main>;
 }

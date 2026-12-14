@@ -4,6 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useDemoState } from "../../demo-state";
 import { useLanguage } from "../../language-provider";
+import { navigateWithTransition } from "../../mobile-shell";
 import { MobileApiError } from "../../mobile-api";
 import { mobileUnitKey } from "../../orders-data";
 import { warehouseKeys } from "../../prealert-data";
@@ -29,14 +30,23 @@ export default function Page() {
   }, [id, attempt]);
   const current = result?.id === id ? result : null;
   const order = current?.data;
-  if (!current) return <main className={s.content} role="status" aria-busy="true">{t("trackingLoading")}</main>;
+  // Round 82: while loading, the page's own blocks in grey (same sizes), so the details appear in place.
+  if (!current) return <main className={s.content}>
+    <p className={s.srOnly} role="status" aria-busy="true">{t("trackingLoading")}</p>
+    <div className={`${s.skeleton}`} data-skeleton="" aria-hidden="true">
+      <div className={s.hero}><small><i className={s.bone} style={{ width: "8em" }} /></small><h2><i className={s.bone} style={{ width: "9em" }} /></h2><p><i className={s.bone} style={{ width: "10em" }} /></p></div>
+      <section className={s.card}><h3><i className={s.bone} style={{ width: "7em" }} /></h3><dl>
+        {[0, 1, 2, 3, 4, 5].map(n => <div key={n}><dt><i className={s.bone} style={{ width: "5em" }} /></dt><dd><i className={s.bone} style={{ width: n % 2 ? "40%" : "65%" }} /></dd></div>)}
+      </dl></section>
+    </div>
+  </main>;
   if (!order) return <main className={s.content}><div className={s.empty} role="alert"><p>{t(current.error === "missing" ? "trackingMissing" : "trackingFailed")}</p>{current.error === "failed" && <button onClick={() => setAttempt(value => value + 1)}>{t("sessionRetry")}</button>}</div></main>;
   return <main className={s.content}>
     <div className={s.hero}><small>{order.trackingNo}</small><h2>{t(trackingStatus(order.currentStatus))}</h2><p>{t("method")}: {order.transportMode ? t(order.transportMode === "land" ? "road" : "sea") : "—"}</p>{order.partialAhead && <p>{t("trackingPartial")}</p>}</div>
     {order.parentTrackingNo && <button className={s.secondary} onClick={() => {
       // Parent links push a real route: keep the parent/list history and scroll restoration.
-      if (parentEntry === order.parentTrackingNo) router.back();
-      else router.replace(`/m/orders/${encodeURIComponent(order.parentTrackingNo!)}`);
+      if (parentEntry === order.parentTrackingNo) navigateWithTransition("back", () => router.back());
+      else navigateWithTransition("forward", () => router.replace(`/m/orders/${encodeURIComponent(order.parentTrackingNo!)}`));
     }}>{t("parentShipment")} · {order.parentTrackingNo}</button>}
     <section className={s.card}><h3>{t("shipmentInfo")}</h3><dl>
       <dt>{t("itemName")}</dt><dd>{order.itemName || "—"}</dd>

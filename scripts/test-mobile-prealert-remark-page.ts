@@ -37,6 +37,8 @@ function load(path: string) {
     if (name === "./address-picker") return { AddressPicker };
     if (name.endsWith("/orders-state")) return { useOrdersState: () => ({ setCache() {} }), emptyOrdersCache: () => ({}) };
     if (name.endsWith("/orders-data")) return { mobileUnitKey: () => "boxes" };
+    // Round 82 follow-up: in-code navigations go through the shell's slide animation; here it just navigates.
+    if (name.endsWith("/mobile-shell")) return { navigateWithTransition: (_kind: string, go: () => void) => go() };
     if (name.endsWith(".css")) return new Proxy({}, { get: (_, k) => k });
     throw new Error(`Unexpected import ${name}`);
   }, mod);

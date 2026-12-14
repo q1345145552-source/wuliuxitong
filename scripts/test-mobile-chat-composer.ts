@@ -295,7 +295,10 @@ assert.deepEqual(followAfterScroll({ follow: false, top: 780, anchor: 600, dista
 // ---------- wiring (source) ----------
 const shell = read("mobile-shell.tsx");
 // Round 79: the brand + language bar is gone from every page; the shell's slim bar skips the chat page, which draws its own.
-assert.match(shell, /: isTab \? pathname !== "\/m\/messages" && <header className=\{styles\.bar\}>/, "shell bar hidden on the chat page");
+// Round 82 follow-up: on the chat page the shell keeps only an invisible placeholder of the bar's size (the chat covers it),
+// so the page body behind the chat no longer jumps up when the Messages tab opens; the bar itself is still not drawn there.
+assert.match(shell, /: isTab \? pathname !== "\/m\/messages" \? <header className=\{styles\.bar\}>/, "shell bar not drawn on the chat page");
+assert.match(shell, /: <div className=\{styles\.bar\} aria-hidden="true" style=\{\{ visibility: "hidden" \}\} \/>/, "only an invisible placeholder of the bar's size there");
 assert.doesNotMatch(shell, /styles\.header|brandDot|<LanguageSwitch \/>/);
 assert.match(read("messages/layout.tsx"), /export const viewport: Viewport = \{ interactiveWidget: "resizes-content" \};/);
 assert.doesNotMatch(read("layout.tsx"), /interactive|resizes/i, "other /m pages keep the default keyboard behaviour");

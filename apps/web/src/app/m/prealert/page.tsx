@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { navigateWithTransition } from "../mobile-shell";
 import { useDemoState } from "../demo-state";
 import { createPrealertRequestId, limitPrealertRemark, prealertRemarkLimit, cargoTypes, prealertWarehouses, normalizePrealertWarehouse, warehouseKeys, prealertIssues, type DraftIssue, type ProductDraft } from "../prealert-data";
 import { AddressPicker } from "./address-picker";
@@ -21,7 +22,7 @@ export default function Page() {
     if (issues.length || !addressReady) return;
     // Snapshot both data and ID: retries always submit the exact same request.
     setAttempt({ draft: structuredClone(draft), requestId: createPrealertRequestId() });
-    router.push("/m/prealert/review");
+    navigateWithTransition("forward", () => router.push("/m/prealert/review"));
   }}>
     <fieldset className={s.card}><legend>{t("method")}</legend>
       <label className={s.field}>{t("warehouse")} *<select required value={normalizePrealertWarehouse(draft).warehouse} onChange={e => setDraft(v => ({ ...v, warehouse: e.target.value }))}><option value="">{t("prealertSelect")}</option>{prealertWarehouses.map(w => <option key={w} value={w}>{t(warehouseKeys[w])}</option>)}</select></label>

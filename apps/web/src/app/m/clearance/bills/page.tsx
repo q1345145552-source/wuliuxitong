@@ -8,7 +8,7 @@ import { CLEARANCE_BILLS_PATH, fill, formatBaht } from "../../clearance-data";
 import {
   BILL_GROUPS, BILL_PAGE_SIZE, bangkokDateTime, billGroupKey, clearanceBillPath, fetchBillPage, type BillGroup, type BillSummary,
 } from "../../clearance-orders-data";
-import { ClearanceTabs, ClearanceThumb } from "../clearance-ui";
+import { ClearanceTabs, ClearanceThumb, ListSkeleton } from "../clearance-ui";
 import { BillStatusChip, Countdown } from "../clearance-parts";
 import s from "../clearance.module.css";
 
@@ -71,12 +71,12 @@ export default function ClearanceBillsPage() {
     <ClearanceTabs current={CLEARANCE_BILLS_PATH} />
     <div className={s.groups} role="group" aria-label={t("clearanceBillGroups")}>
       {BILL_GROUPS.map(key => <button key={key} type="button" aria-pressed={group === key} onClick={() => choose(key)}>
-        {t(billGroupKey(key))}{data && <small>{data.counts[key]}</small>}
+        {t(billGroupKey(key))}{data ? <small>{data.counts[key]}</small> : <small className={s.countSkeleton} aria-hidden="true" />}
       </button>)}
     </div>
     {!visible ? (failed
       ? <div className={s.empty} role="alert"><p>{t("clearanceBillsFailed")}</p><button type="button" className={s.secondaryButton} onClick={() => void load(group, 1)}>{t("sessionRetry")}</button></div>
-      : <p className={s.status} role="status" aria-busy="true">{t("clearanceBillsLoading")}</p>)
+      : <ListSkeleton label={t("clearanceBillsLoading")} amount />)
       : !visible.items.length ? <section className={s.empty}><h2>{t("clearanceBillsEmpty")}</h2><p>{t("clearanceBillsEmptyHint")}</p></section>
       : <>
         {failed && <p className={s.buyNote} role="alert">{t("clearanceBillsFailed")}</p>}
