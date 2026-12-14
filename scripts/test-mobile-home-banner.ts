@@ -3,7 +3,7 @@
  * fake React (hooks, timers, images, pointer events); no browser, no server, no database.
  * - No images / failed or malformed request / still loading: the original banner, exactly as passed in.
  * - One image: no dots, never scrolls. Three: every 4 s, loops, swipe, dots, held / background / reduced motion stop it.
- * - Links only to seven fixed /m pages; unknown keys and web addresses are not links; a swipe never opens a link.
+ * - Links only to eight fixed /m pages (round 75 added clearance); unknown keys and web addresses are not links; a swipe never opens a link.
  * - A broken image leaves the carousel; all broken = original banner. Thai and English screen-reader labels.
  */
 import assert from "node:assert/strict";
@@ -157,10 +157,10 @@ async function mount(response: unknown, loadAll = true) {
 }
 
 async function main() {
-  // ---------- links: seven fixed pages, nothing else ----------
+  // ---------- links: eight fixed pages (round 75 added clearance), nothing else ----------
   const expected: Record<string, string> = {
     orders: "/m/orders", chinaWarehouse: "/m/china-warehouse", addresses: "/m/addresses", prealert: "/m/prealert",
-    chat: "/m/messages", notifications: "/m/notifications", account: "/m/account",
+    chat: "/m/messages", notifications: "/m/notifications", account: "/m/account", clearance: "/m/clearance",
   };
   assert.deepEqual(bannerLinks.APP_BANNER_LINK_TARGETS.filter(key => key !== "none"), Object.keys(expected), "every key in the shared list has a page");
   for (const [key, path] of Object.entries(expected)) {
@@ -257,16 +257,18 @@ assert.equal(images.length, 1); assert.equal(images[0].src, "/images/one.jpg");
     ["/images/x.jpg", "none"], ["/images/y.jpg", "https://evil.example"], ["/images/z.jpg", "__proto__"]));
   const links = find(node => node.type === "Link");
   assert.deepEqual(links.map(node => node.props.href), Object.values(expected));
-  assert.deepEqual(links.map(node => node.props["aria-label"]), Object.keys(expected).map((_k, i) => `Slide ${i + 1} of 10`));
-  assert.deepEqual(find(node => node.type === "img").slice(7).map(node => node.props.alt), ["Slide 8 of 10", "Slide 9 of 10", "Slide 10 of 10"]);
-  assert.ok(find(node => node.type === "img").slice(0, 7).every(node => node.props.alt === ""), "linked image is announced through its link");
-  assert.deepEqual(slides().map(node => node.props["aria-hidden"]), [undefined, ...Array(9).fill(true)], "only the current slide is read");
-  assert.deepEqual(links.map(node => node.props.tabIndex), [undefined, ...Array(6).fill(-1)]);
-  assert.deepEqual(dots().map(node => node.props["aria-label"]), Array.from({ length: 10 }, (_v, i) => `Slide ${i + 1} of 10`));
+  // One linked slide per key plus three without a link (none, a web address, an inherited object name).
+  const linked = Object.keys(expected).length, all = linked + 3;
+  assert.deepEqual(links.map(node => node.props["aria-label"]), Object.keys(expected).map((_k, i) => `Slide ${i + 1} of ${all}`));
+  assert.deepEqual(find(node => node.type === "img").slice(linked).map(node => node.props.alt), [1, 2, 3].map(i => `Slide ${linked + i} of ${all}`));
+  assert.ok(find(node => node.type === "img").slice(0, linked).every(node => node.props.alt === ""), "linked image is announced through its link");
+  assert.deepEqual(slides().map(node => node.props["aria-hidden"]), [undefined, ...Array(all - 1).fill(true)], "only the current slide is read");
+  assert.deepEqual(links.map(node => node.props.tabIndex), [undefined, ...Array(linked - 1).fill(-1)]);
+  assert.deepEqual(dots().map(node => node.props["aria-label"]), Array.from({ length: all }, (_v, i) => `Slide ${i + 1} of ${all}`));
   assert.ok(dots().every(node => node.props.type === "button"));
   language = "th"; render();
   assert.equal(tree.props["aria-label"], dictionary.th.bannerSmall);
-  assert.equal(dots()[2].props["aria-label"], "ภาพที่ 3 จาก 10");
+  assert.equal(dots()[2].props["aria-label"], `ภาพที่ 3 จาก ${all}`);
   assert.equal(dictionary.th.bannerSlide, "ภาพที่ {n} จาก {total}"); assert.equal(dictionary.en.bannerSlide, "Slide {n} of {total}");
 
   // ---------- broken images ----------
@@ -314,7 +316,7 @@ assert.equal(images.length, 1); assert.equal(images[0].src, "/images/one.jpg");
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ \.bannerTrack/);
   assert.equal(banner.BANNER_INTERVAL_MS, 4000);
 
-  console.log("mobile home banner: fallback (none / failed / slow / malformed / all broken), 1 image static, 3 images 4s loop + swipe + dots + hold/background/reduced motion, 7 fixed links only, swipe never opens, Thai/English labels");
+  console.log("mobile home banner: fallback (none / failed / slow / malformed / all broken), 1 image static, 3 images 4s loop + swipe + dots + hold/background/reduced motion, 8 fixed links only, swipe never opens, Thai/English labels");
 }
 
 main().catch(error => { console.error("Mobile home banner checks failed:", error); process.exitCode = 1; });

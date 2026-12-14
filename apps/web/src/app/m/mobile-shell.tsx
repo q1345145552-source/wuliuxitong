@@ -46,7 +46,10 @@ export function MobileShell({ children }: { children: ReactNode }) {
   const isPrivacy = pathname === "/m/privacy";
   const lastPath = useRef(pathname);
   const privacyFrom = useRef<string | null>(null);
-  const unread = useChatUnread(pathname, access.state === "allowed" && !isPrivacy);
+  // Round 75: a signed-out visitor browsing the clearance list (the only public page besides privacy).
+  const guest = access.guest;
+  const guestFrom = useRef<string | null>(null);
+  const unread = useChatUnread(pathname, access.state === "allowed" && !isPrivacy && !guest);
   const isTab = tabs.some((tab) => tab.href === pathname);
   const isLogin = pathname === "/m/login";
 
@@ -55,6 +58,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (pathname !== lastPath.current) {
       if (pathname === "/m/privacy") privacyFrom.current = lastPath.current;
+      if (pathname === "/m/clearance") guestFrom.current = lastPath.current;
       lastPath.current = pathname;
     }
     if (pathname === "/m/privacy") { setReady(true); return; }
@@ -65,6 +69,13 @@ export function MobileShell({ children }: { children: ReactNode }) {
       return;
     }
     if (access.state !== "allowed") { setReady(false); return; }
+    // A guest on the clearance list: no home page underneath (home needs sign-in); signing in starts over like the login page.
+    if (guest) {
+      initialized.current = false;
+      pendingEntry.current = null;
+      setReady(true);
+      return;
+    }
     if (!initialized.current) {
       initialized.current = true;
       if (pathname !== "/m") {
@@ -87,7 +98,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
       }
     }
     setReady(true);
-  }, [pathname, router, access.state]);
+  }, [pathname, router, access.state, guest]);
 
   // Push: the listeners attach once for the life of the layout, as early as it mounts.
   useEffect(() => {
@@ -97,12 +108,12 @@ export function MobileShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(PUSH_OPENED, opened);
   }, []);
   useEffect(() => {
-    setPushContext(access.state === "allowed" && !isPrivacy && !isLogin, language);
-  }, [access.state, isPrivacy, isLogin, language]);
+    setPushContext(access.state === "allowed" && !isPrivacy && !isLogin && !guest, language);
+  }, [access.state, isPrivacy, isLogin, guest, language]);
   // An opened push goes to its page with home directly underneath, so Back returns to home.
   // Before sign-in the page waits in memory and is opened here once the customer is admitted.
   useEffect(() => {
-    if (access.state !== "allowed" || !ready || isPrivacy || isLogin || pendingEntry.current) return;
+    if (access.state !== "allowed" || !ready || isPrivacy || isLogin || guest || pendingEntry.current) return;
     const target = takePushOpened();
     if (!target || target === pathname + window.location.search) return;
     if (pathname === "/m") router.push(target);
@@ -120,12 +131,13 @@ export function MobileShell({ children }: { children: ReactNode }) {
       }, 2000);
       router.back();
     }
-  }, [pushOpened, access.state, ready, isPrivacy, isLogin, isTab, pathname, router]);
+  }, [pushOpened, access.state, ready, isPrivacy, isLogin, guest, isTab, pathname, router]);
 
   const goBack = useCallback(() => {
     if (isPrivacy && !privacyFrom.current) router.replace(readCustomerSession() ? "/m" : "/m/login");
+    else if (guest && !guestFrom.current) router.replace("/m/login");
     else router.back();
-  }, [isPrivacy, router]);
+  }, [isPrivacy, guest, router]);
 
   useEffect(() => {
     const back = (event: Event) => {
@@ -143,9 +155,9 @@ export function MobileShell({ children }: { children: ReactNode }) {
     else router.replace(href);
   }
 
-  return <NotificationProvider allowed={access.state === "allowed" && !isPrivacy && !isLogin}><div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
+  return <NotificationProvider allowed={access.state === "allowed" && !isPrivacy && !isLogin && !guest}><div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
     <div className={styles.top}>
-      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && pathname !== "/m/china-warehouse" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && <div className={styles.demo}>{t("demo")}</div>}
+      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && pathname !== "/m/china-warehouse" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && !pathname.startsWith("/m/clearance") && <div className={styles.demo}>{t("demo")}</div>}
       {/* The chat page draws its own slim bar instead (messages/page.tsx); every other page keeps this one. */}
       {pathname !== "/m/messages" && <header className={styles.header}>
         <h1><span className={styles.brandDot} aria-hidden="true" />Double H Cargo</h1>
@@ -153,7 +165,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
       </header>}
       {!isTab && !isLogin && <div className={styles.subHeader}>
         <button type="button" disabled={!ready} aria-label={t("back")} onClick={goBack}><ArrowLeft aria-hidden="true" /></button>
-        <h2>{t(pathname === "/m/china-warehouse" ? "chinaWarehouseTitle" : pathname === "/m/ledger" ? "ledger" : mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h2>
+        <h2>{t(pathname === "/m/china-warehouse" ? "chinaWarehouseTitle" : pathname === "/m/ledger" ? "ledger" : pathname.startsWith("/m/clearance/bills/") ? "clearanceBillTitle" : pathname.startsWith("/m/clearance/inquiries/") ? "clearanceChatTitle" : pathname.startsWith("/m/clearance/products/") ? "clearanceProductTitle" : pathname.startsWith("/m/clearance") ? "clearance" : mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h2>
       </div>}
     </div>
     {access.state === "error" ? <main className={styles.sessionStatus}>

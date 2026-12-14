@@ -14,6 +14,7 @@ export const BANNER_LINK_PATHS: Readonly<Record<Exclude<AppBannerLinkTarget, "no
   chat: "/m/messages",
   notifications: "/m/notifications",
   account: "/m/account",
+  clearance: "/m/clearance",
 };
 
 export type HomeBannerSlide = { imageUrl: string; href: string | null };

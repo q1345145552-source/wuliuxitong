@@ -170,6 +170,31 @@ const LOCK_HELPERS: Record<string, string[]> = {
    * 用排队锁是因为「每家最多 5 张」要在一张都没有时也排得上队（行锁锁不住还不存在的行）。第 10 项会去函数体里核实锁在。
    */
   lockAppBanners: ["advisory_app_banners"],
+  /**
+   * 2026-12-14 Double H App 尾货清仓（第 70 轮，clearance/common.ts）三把排队锁，都是事务第一句、手里没有行锁：
+   *   lockClearanceCategories 83110 + 公司：分类增改删排序；新建、改商品也先拿它（删分类和往这个分类放商品排队）
+   *   lockClearanceProduct    83111 + 商品：一件商品的改、图片、提交审核、审核、下架（第 72 轮冻结、第 73 轮扣库存也用它）
+   *   lockStaffPermission     83112 + 公司:员工：开关员工权限
+   * 先后只有一种：分类 → 商品。第 10 项会去函数体里核实锁在。
+   */
+  lockClearanceCategories: ["advisory_clearance_categories"],
+  lockClearanceProduct: ["advisory_clearance_product"],
+  lockStaffPermission: ["advisory_staff_permission"],
+  /**
+   * 2026-12-14 Double H App 尾货清仓（第 72 轮，clearance/common.ts）询单排队锁 83113 + 询单：发消息只拿它；
+   * 改询单状态 / 冻结（提交、接单、延长、取消、超时）先拿 lockClearanceProduct 再拿它。先后：分类 → 商品 → 询单。第 10 项会去函数体里核实锁在。
+   */
+  lockClearanceInquiry: ["advisory_clearance_inquiry"],
+  /**
+   * 2026-12-14 Double H App 尾货清仓（第 73 轮，clearance/common.ts）三把排队锁：
+   *   lockClearanceBill           83114 + 账单：确认 / 作废 / 失效先按编号排序拿完这张账单的商品锁、询单锁，最后拿它；记收款 / 撤销只拿它
+   *   lockClearanceBillNo         83115 + 公司：出账单在商品锁、询单锁之后拿，拿到再数当天流水发账单号
+   *   lockClearancePaymentAccount 83116 + 公司：改公司收款账户，事务第一句、自己一个事务
+   * 先后：分类 → 商品 → 询单 → 账单 → 账单号。第 10 项会去函数体里核实锁在。
+   */
+  lockClearanceBill: ["advisory_clearance_bill"],
+  lockClearanceBillNo: ["advisory_clearance_bill_no"],
+  lockClearancePaymentAccount: ["advisory_clearance_payment_account"],
 };
 
 /**

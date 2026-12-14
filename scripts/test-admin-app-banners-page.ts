@@ -181,7 +181,7 @@ async function main() {
     assert.match(text(rowOf("b")), /已下架/);
     assert.equal(select("a").props.value, "orders");
     const options = find((n) => n.type === "option", select("b"));
-    assert.deepEqual(options.map((o) => text(o)), ["不跳转", "运单查询", "中国仓库地址", "收件地址", "预报", "客服消息", "通知", "账户"]);
+    assert.deepEqual(options.map((o) => text(o)), ["不跳转", "运单查询", "中国仓库地址", "收件地址", "预报", "客服消息", "通知", "账户", "尾货清仓"]);
     assert.deepEqual(options.map((o) => o.props.value), [...linkModule.APP_BANNER_LINK_TARGETS]);
   });
 

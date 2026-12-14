@@ -3,6 +3,8 @@ export function ServiceIcon({ name }: { name: string }) {
   const paths: Record<string, React.ReactNode> = {
     tracking: <><path d="m4 8 8-4 8 4v11l-8 4-8-4Z M4 8l8 4 8-4 M12 12v11 M8 6l8 4" /></>,
     warehouse: <path d="M3 22V9l9-6 9 6v13H3Z M8 22V12h8v10 M8 16h8 M8 19h8" />,
+    // A box with a price tag hanging off its corner.
+    clearance: <><path d="M2 13.5 8.5 10l6.5 3.5v7L8.5 24 2 20.5Z M2 13.5 8.5 17l6.5-3.5 M8.5 17v7" /><path d="M13 2h5l4.5 4.5-5 5L13 7Z" /><circle cx="15.5" cy="4.5" r=".9" /></>,
     bills: <><path d="M6 3h9l4 4v15H6Z M14 3v6h5 M9 13h7 M9 17h5" /></>,
     addresses: <><path d="M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 0 1 14 0Z" /><circle cx="12" cy="10" r="2.5" /></>,
     prealert: <path d="M12 4v17 M4 12h16" />,

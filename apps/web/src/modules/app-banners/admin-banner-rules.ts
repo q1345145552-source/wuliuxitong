@@ -30,6 +30,7 @@ export const APP_BANNER_LINK_LABELS: Record<AppBannerLinkTarget, string> = {
   chat: "客服消息",
   notifications: "通知",
   account: "账户",
+  clearance: "尾货清仓",
 };
 
 /** 列表里的一张（只用到的几项） */

@@ -71,6 +71,9 @@ services:
       APP_PUSH_APNS_ENVIRONMENT: ${APP_PUSH_APNS_ENVIRONMENT:-}
       # 货物状态推送的定时检查（modules/push-devices/shipment-status-push.ts）：填 off 整个关掉，不填就是开
       APP_PUSH_SHIPMENT_STATUS: ${APP_PUSH_SHIPMENT_STATUS:-}
+      # 2026-12-14 尾货清仓（modules/clearance）：不登录的尾货列表给哪家公司（线上必须配）；询单/账单每分钟扫描，填 off 关掉。同上：不在这里透传，改 .env 进不了容器
+      CLEARANCE_PUBLIC_COMPANY_ID: ${CLEARANCE_PUBLIC_COMPANY_ID:-}
+      CLEARANCE_INQUIRY_EXPIRY: ${CLEARANCE_INQUIRY_EXPIRY:-}
       # 2026-10-12 对接拆派仓（modules/chaipai/config.ts）。同上：不在这里透传，改 .env 进不了容器
       CHAIPAI_ENABLED: ${CHAIPAI_ENABLED:-}
       CHAIPAI_COMPANY_ID: ${CHAIPAI_COMPANY_ID:-}

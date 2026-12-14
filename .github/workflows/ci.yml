@@ -327,6 +327,8 @@ jobs:
       # 存文件不靠 fetch（CSP 会拦）、只接管空白窗口、返回键先后、已登录直接进、正式包不开调试口、拍照不申请相机权限。
       - name: Test native app shell
         run: npm run test:native-app
+      - name: Test app save-file folder and texts (Double H vs Xiangtai)
+        run: npm run test:native-app-share-texts
       # 到货通知（2026-10-06 老板拍板）。不连库：给客户的文案样子、菜单入口、「待入库」算未发出且不进流程表、
       # 装柜 / 运单管理几道闸还在、接口网址比页面多一段、页面「还缺什么」跟后端同一张单子。
       - name: Test arrival notices (source)
@@ -481,6 +483,31 @@ jobs:
       # 菜单只在管理员那组、/admin 只许管理员；页面里没有浏览器自带弹窗
       - name: Test Double H admin app banners page
         run: npm run test:admin-app-banners-page
+      # Double H App 尾货清仓第 70 轮（2026-12-14）不连库那一半：新建商品每个栏目的反面都挡、图片只收 JPG / PNG / WebP 且按文件开头认、
+      # 后台入口先过 admin / staff 再现读权限、开关权限和分类改动只给 admin、客户入口只给 client、不用登录的只有一个（限流、不看请求里的公司、五个字段）、
+      # 客户详情没有内部备注等、改数据的入口归 clearance、迁移 / 设计图 / 体检清单逐列一致、三把排队锁登记且不撞号、冻结数量和卖完下架留好了
+      - name: Test Double H clearance (source)
+        run: npm run test:clearance
+      # Double H App 尾货清仓第 72 轮（2026-12-14）不连库那一半：询单数量只收正整数、不够起批量只能一次买走全部、到期即超时、取消必须写原因、
+      # 发消息照客服对话的规矩且不能关联运单；13 个入口（客户只给 client、客服只给 admin / staff 不看尾货权限）、改数据的归 clearance；
+      # 迁移 / 设计图 / 体检清单逐列一致、询单锁登记；客户拿不到员工名字；提交先拿商品锁再数冻结；不碰原来的客服对话表；每分钟扫描接上、能关
+      - name: Test Double H clearance inquiries (source)
+        run: npm run test:clearance-inquiries
+      # Double H App 尾货清仓第 73 轮（2026-12-14）不连库那一半：出账单的明细 / 单价 / 数量只收正整数、作废必须写原因、收款账户账号只收数字空格横线；
+      # 账单号 DHC-泰国日期-三位流水、读的时候过了截止就是已失效；11 个入口（客户只给 client、客服给 admin / staff、改收款账户只给 admin）、改数据的归 clearance；
+      # 迁移 / 设计图 / 体检清单逐列一致、三把新锁登记；先商品锁后询单锁再账单锁；客户拿不到员工身份；不碰钱包 / 余额 / 财务；每分钟扫描先扫账单
+      - name: Test Double H clearance bills (source)
+        run: npm run test:clearance-bills
+      # 第 71 轮（2026-12-14）系统后台「尾货清仓」页面：泰语 / 中文词条两份一致、后端每句中文提示都有泰语、单价换算和表单检查、
+      # 图片只收 JPG / PNG / WebP 且缩到 1600、最多 9 张；菜单位置和按权限藏（都没权限的员工整组看不到）、三页要的权限、
+      # 接口都在后端且不落在页面网址下、页面里没有浏览器自带弹窗、员工管理两个勾
+      - name: Test Double H clearance admin pages
+        run: npm run test:clearance-admin-pages
+      # 第 74 轮（2026-12-14）系统后台询单工作台、账单、收款账户：数量规则、收款账户检查逐条跟后端比；倒计时到分钟、剩不到 2 小时变红、到期重拉；
+      # 接单 / 接手先确认 / 延长一次 / 已出账单锁 / 结束只读；出账单每行小计和总价、能一起出单的询单、没账户按钮灰；账单按钮、员工看不到同事名字；
+      # 菜单管理员六项、员工四项（询单工作台和账单对所有员工显示、挂「待接单 + 有未读」数字）；接口都在后端、页面里没有浏览器自带弹窗
+      - name: Test Double H clearance workbench pages
+        run: npm run test:clearance-workbench-pages
       - name: Test Double H China warehouse address
         run: npm run test:mobile-china-warehouse
       # Double H 首页宫格（第38轮）：没开放的五个入口变灰、带「Coming soon」、点不了；开放哪个只改 services.ts 的标记
@@ -491,6 +518,21 @@ jobs:
       # 只能跳七个固定的 /m 页面（乱写的键、外部网址都不是链接），滑动不会误跳；打不开的图拿掉；泰英读屏标签
       - name: Test Double H home banner
         run: npm run test:mobile-home-banner
+      # 第 75 轮（2026-12-15）App 尾货栏目：首页宫格第 3 格；没登录只能看列表（每件只有主图、品名、价格，只走两个不用登录的接口），
+      # 点商品 / 我的询单 / 我的账单弹登录提示、登录完回到这件商品，详情和另外两个标签照旧要登录；数量规则和后台一致（剩余不足起批量锁定全部）；
+      # 后台拒绝的原因换成泰 / 英文；轮播图跳转键 clearance；页面里没有浏览器自带弹窗
+      - name: Test Double H clearance section
+        run: npm run test:mobile-clearance
+      # 第 76 轮（2026-12-15）App 尾货：我的询单（状态、冻结倒计时、未读）、询单对话（沿用消息页组件，客服只叫 Double H、没有关联运单、菜单只有复制、
+      # 系统提示居中、账单卡片、结束的只能看）、我的账单（分组、确认只在截止前、防连点、拒绝原因换成泰 / 英文、复制账号）、
+      # 账单图片（全泰语、泰文换行不拆字、10 件不截断、作废 / 失效标出）；不碰原来的消息、通知和它们的未读数
+      - name: Test Double H clearance inquiries and bills
+        run: npm run test:mobile-clearance-orders
+      # 第 77 轮（2026-12-15）尾货推送不连库那一半：推送跳转 /m/clearance 下面只许栏目、商品详情、询单对话、账单详情（别的 /m 规则照旧）；
+      # 泰 / 英推送文字、上新只在泰国时间 9:00–20:00；审核通过才记上新、作废重新上架不记、即时提醒都在提交以后；
+      # 账户页第三个开关「上新通知」默认关；尾货列表引导条（能推送且上新关才出现、先问系统再开开关、已拒绝说明去设置、关闭后这台手机不再出现）
+      - name: Test Double H clearance push
+        run: npm run test:clearance-push
       # 第 67 轮（2026-12-14）App 消息页：只有消息页去掉品牌栏和语言切换、换成细顶栏；输入框一行起、最多 5 行、框里提示字；
       # 关联运单 / 拍照 / 相册三个图标一点就开；有内容才出纸飞机发送、点了不收键盘；只有消息页让键盘压缩页面，iPhone 退回按可见区域摆
       - name: Test Double H chat input bar and keyboard layout
@@ -781,6 +823,29 @@ jobs:
       # 员工客户代理碰不了管理员入口、塞别家公司编号无效；客户只拿本公司上架的、只有图片地址和跳转键；每个改动各一条审计
       - name: Test Double H app home banners (real DB)
         run: bash .github/scripts/run-db-test.sh test:app-banners-db
+      # Double H App 尾货清仓第 70 轮（2026-12-14）：迁移连跑两遍零差异、体检不报、每家公司 5 个默认分类；员工权限（没勾拒、勾了能、admin 默认有、关掉当场生效、
+      # 只有 admin 能开关、别家公司编号无效）；新建每个栏目反面都拒且表不多；图片 JPG / PNG / WebP 收、GIF / 文本 / 对不上 / 超 2MB / 第 10 张拒且磁盘不多、
+      # 删图调顺序、5 个同时传只进 1 张；提交审核、通过、退回、自己不能审自己；上架中改品名拒改价库存行、库存 0 自动下架；谁看得到；分类增改删排序、在用的删不掉；
+      # 客户：不登录五个字段、登录多三项、详情没有内部备注等、下架删除别家公司找不到、10 分钟内浏览只加 1、不登录限流；每个改动各一条审计
+      - name: Test Double H clearance (real DB)
+        run: bash .github/scripts/run-db-test.sh test:clearance-db
+      # Double H App 尾货清仓第 72 轮（2026-12-14）：迁移连跑两遍零差异、体检不报；提交询单数量反面全拒、下架 / 别家公司的拒、成功后可选数量马上少、冻结 24 小时；
+      # 起批量 500 可选 300 只收 300；同一件第二张拒；10 个客户真并发抢最后一批只成一个；到期不等扫描就解冻、扫描只写一条提示连扫不重复；「已有 X 件被冻结」真测；
+      # 延长只一次、到期的不能延长；取消必须写原因、马上解冻；A 接 B 再接；互发文字图片、客户拿不到员工名字、别的客户读不到、已取消的只能看；未读和菜单数字；
+      # 鉴权反面、别家公司编号无效；原来的客服对话表一条不多；每个改动各一条审计
+      - name: Test Double H clearance inquiries (real DB)
+        run: bash .github/scripts/run-db-test.sh test:clearance-inquiries-db
+      # Double H App 尾货清仓第 73 轮（2026-12-14）：迁移连跑两遍零差异、体检不报；出单（3 张询单、账单号当天递增、别的客户 / 到期 / 已在待确认账单 / 没收款账户都拒）；
+      # 改数量改多改少和起批量规矩；单价 0 和负数拒、总价 = 小计之和；出单后改品名和收款账户账单不变；确认扣库存、卖完下架、重复确认不重复扣、过期拒、别人的拒；
+      # 库存被改小整张不确认数据不变；作废待确认 / 已确认（库存加回、卖完的重新上架、手动下架的不动）；失效读时就算、扫描只写一次；记收款和撤销；
+      # 收款账户只有 admin 改、审计有改前改后；鉴权反面、别家公司编号无效；钱包余额财务表一条不动
+      - name: Test Double H clearance bills (real DB)
+        run: bash .github/scripts/run-db-test.sh test:clearance-bills-db
+      # Double H App 尾货清仓第 77 轮（2026-12-15）：迁移连跑两遍零差异、体检不报；上新 1 小时合并成一条、只在泰国 9:00–20:00 发（8:59 不发 9:00 发、夜里的留到早上）、
+      # 只发给打开了上新的本公司客户、作废重新上架不推、连扫 / 同时扫只推一次、收件人多时分几分钟发完不重不漏；
+      # 询单和账单提醒（客服消息 60 秒窗口、出账单、剩 2 小时只一次、超时、取消、作废）走客服回复开关、跳转地址对、不带原文和原因
+      - name: Test Double H clearance push (real DB)
+        run: bash .github/scripts/run-db-test.sh test:clearance-push-db
       # 存原样那份迁移：上线前的库上连跑两遍、跟 schema 零差异、体检清单对上、不回填老数据、删到货通知跟着删 / 删运单不动
       - name: Test arrival notice snapshots migration file (real DB)
         run: bash .github/scripts/run-db-test.sh test:migration-arrival-notice-snapshots-db

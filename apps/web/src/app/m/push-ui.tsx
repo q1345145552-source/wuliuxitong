@@ -24,7 +24,7 @@ export function PushPromptCard() {
   </section>;
 }
 
-const switches = [["shipmentStatus", "pushShipmentStatus"], ["chatReply", "pushChatReply"]] as const;
+const switches = [["shipmentStatus", "pushShipmentStatus", null], ["chatReply", "pushChatReply", null], ["newArrivals", "pushNewArrivals", "pushNewArrivalsHint"]] as const;
 
 function PushSwitches() {
   const { t } = useLanguage();
@@ -62,8 +62,8 @@ function PushSwitches() {
   if (!values) return failed ? <><p className={s.error} role="alert">{t("pushSettingsLoadFailed")}</p><button type="button" className={s.secondary} onClick={() => { setFailed(null); setAttempt(value => value + 1); }}>{t("retry")}</button></>
     : <p className={s.hint} role="status">{t("pushSettingsLoading")}</p>;
   return <>
-    {switches.map(([key, label]) => <label key={key} className={s.switchRow}>
-      <span>{t(label)}</span>
+    {switches.map(([key, label, hint]) => <label key={key} className={s.switchRow}>
+      <span>{t(label)}{hint && <small className={s.switchHint}>{t(hint)}</small>}</span>
       <input type="checkbox" role="switch" checked={values[key]} disabled={saving} onChange={event => { void change(key, event.target.checked); }} />
     </label>)}
     {failed === "save" && <p className={s.error} role="alert">{t("pushSettingsSaveFailed")}</p>}

@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import type { AuthRole } from "../../auth/auth-session";
 import RoleShell from "./RoleShell";
+import { useClearanceLang, type ClearanceMsgKey } from "../clearance-admin/i18n";
 
 /**
  * 工作台外壳挂在根布局上（2026-09-16 导航根治）。
@@ -48,6 +49,14 @@ const PAGE_TITLES: Record<string, string> = {
   "/staff/chat": "客户消息",
   "/staff/arrival-notices": "到货通知",
   "/staff/client-accounts": "客户账号",
+  // Double H App 尾货清仓（第 71 轮）：页面里另有泰语 / 中文切换，顶栏标题两种都写
+  // 尾货清仓三页：这里是兜底（中文，和左侧菜单一致）；实际显示跟着页面右上角的「ไทย / 中文」切换，见下面 CLEARANCE_TITLE_KEYS
+  "/staff/clearance/products": "尾货商品",
+  "/staff/clearance/review": "尾货审核",
+  "/staff/clearance/categories": "尾货分类",
+  "/staff/clearance/inquiries": "尾货询单工作台",
+  "/staff/clearance/bills": "尾货账单",
+  "/staff/clearance/payment-account": "尾货收款账户",
   "/client": "客户端工作台",
   "/client/imports": "客户端批量下单",
   "/client/consolidation": "集货拼柜",
@@ -57,6 +66,16 @@ const PAGE_TITLES: Record<string, string> = {
   "/client/wallet": "余额",
   "/client/address-book": "常用地址库",
   "/agent": "代理工作台",
+};
+
+/** 尾货清仓三页的顶栏标题跟着这一组页面自己的语言切换走（泰语时全泰语、中文时全中文，第 71 轮） */
+const CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
+  "/staff/clearance/products": "productsTitle",
+  "/staff/clearance/review": "reviewTitle",
+  "/staff/clearance/categories": "categoriesTitle",
+  "/staff/clearance/inquiries": "inquiriesTitle",
+  "/staff/clearance/bills": "billsTitle",
+  "/staff/clearance/payment-account": "accountTitle",
 };
 
 export function resolveWorkbench(pathname: string): { allowedRole: AuthRole[]; title: string } | null {
@@ -72,9 +91,12 @@ export function resolveWorkbench(pathname: string): { allowedRole: AuthRole[]; t
 export default function WorkbenchFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "";
   const workbench = resolveWorkbench(pathname);
+  const { t: clearanceT } = useClearanceLang();
   if (!workbench) return <>{children}</>;
+  const clearanceKey = CLEARANCE_TITLE_KEYS[`/${pathname.split("/").filter(Boolean).join("/")}`];
+  const title = clearanceKey ? clearanceT(clearanceKey) : workbench.title;
   return (
-    <RoleShell allowedRole={workbench.allowedRole} title={workbench.title} variant="a3">
+    <RoleShell allowedRole={workbench.allowedRole} title={title} variant="a3">
       {children}
     </RoleShell>
   );

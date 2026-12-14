@@ -80,8 +80,65 @@ function showToast(text: string, ms = 3200): void {
   window.setTimeout(() => toast.remove(), ms + 400);
 }
 
-/** 存到手机里的位置（手机「文件管理」能翻到） */
+/** 湘泰 app 存到手机里的位置（手机「文件管理」能翻到） */
 const SAVE_FOLDER = "湘泰物流";
+
+/** Double H app 的语言：跟 /m 页面（app/m/i18n.ts 的 LANGUAGE_STORAGE_KEY）同一个来源，存的是 "en" 才是英文，其余都是泰语 */
+const DOUBLEH_LANGUAGE_KEY = "double-h.language";
+
+/** 存文件时的文件夹名和提示文字 */
+export interface ShareTexts {
+  folder: string;
+  dialogTitle: string;
+  saved(name: string): string;
+  notSaved(name: string): string;
+  failed(message: string): string;
+  /** 出错时用小提示（Double H）还是浏览器弹窗（湘泰，照旧） */
+  failedAsToast: boolean;
+}
+
+/**
+ * 按当前页面选文字：/m 开头是 Double H Cargo app（湘泰 app 不走 /m），文件夹 DoubleHCargo、泰语 / 英文；
+ * 其它页面是湘泰 app，文件夹和中文提示一字不改。
+ */
+export function shareTextsFor(pathname: string, storedLanguage: string | null): ShareTexts {
+  const doubleH = pathname === "/m" || pathname.startsWith("/m/");
+  if (!doubleH) {
+    return {
+      folder: SAVE_FOLDER,
+      dialogTitle: "发送或用别的软件打开",
+      saved: (name) => `已存到手机：文件管理 → Documents → ${SAVE_FOLDER} → ${name}`,
+      notSaved: (name) => `这台手机存不进文件夹，《${name}》只能用刚才的分享菜单发到微信，或用 WPS 打开后另存`,
+      failed: (message) => `文件没存成：${message}`,
+      failedAsToast: false,
+    };
+  }
+  const folder = "DoubleHCargo";
+  if (storedLanguage === "en") {
+    return {
+      folder,
+      dialogTitle: "Send or open with another app",
+      saved: (name) => `Saved to your phone: Files → Documents → ${folder} → ${name}`,
+      notSaved: (name) => `This phone can't save to a folder. Use the share menu to send or keep "${name}".`,
+      failed: (message) => `The file was not saved: ${message}`,
+      failedAsToast: true,
+    };
+  }
+  return {
+    folder,
+    dialogTitle: "ส่งหรือเปิดด้วยแอปอื่น",
+    saved: (name) => `บันทึกลงเครื่องแล้ว: ไฟล์ → Documents → ${folder} → ${name}`,
+    notSaved: (name) => `เครื่องนี้บันทึกลงโฟลเดอร์ไม่ได้ ใช้เมนูแชร์เพื่อส่งหรือเก็บ "${name}"`,
+    failed: (message) => `บันทึกไฟล์ไม่สำเร็จ: ${message}`,
+    failedAsToast: true,
+  };
+}
+
+function currentShareTexts(): ShareTexts {
+  let language: string | null = null;
+  try { language = window.localStorage.getItem(DOUBLEH_LANGUAGE_KEY); } catch { /* 读不到就按泰语 */ }
+  return shareTextsFor(window.location.pathname, language);
+}
 
 /** 要存的一份文件：按块给出 base64（大文件一次塞过原生那座桥会卡、会爆内存） */
 export interface FileSource {
@@ -131,28 +188,30 @@ async function writeAll(source: FileSource, path: string, directory: "DOCUMENTS"
  * 这种情况也要说清楚：文件管理里翻不到，得靠刚才的分享发出去 / 存起来。
  */
 async function shareFile(source: FileSource, fileName: string): Promise<void> {
+  const texts = currentShareTexts();
   try {
     const name = safeFileName(fileName);
     let uri: string;
     let saved = false;
     try {
-      uri = await writeAll(source, `${SAVE_FOLDER}/${name}`, "DOCUMENTS");
+      uri = await writeAll(source, `${texts.folder}/${name}`, "DOCUMENTS");
       saved = true;
     } catch {
       uri = await writeAll(source, `xt-files/${name}`, "CACHE");
     }
     try {
-      await callNative("Share", "share", { title: name, files: [uri], dialogTitle: "发送或用别的软件打开" });
+      await callNative("Share", "share", { title: name, files: [uri], dialogTitle: texts.dialogTitle });
     } finally {
       // 分享菜单关了（发出去了或点了取消）再提示：菜单开着的时候提示被它盖住，人看不到
-      if (saved) showToast(`已存到手机：文件管理 → Documents → ${SAVE_FOLDER} → ${name}`);
-      else showToast(`这台手机存不进文件夹，《${name}》只能用刚才的分享菜单发到微信，或用 WPS 打开后另存`, 6000);
+      if (saved) showToast(texts.saved(name));
+      else showToast(texts.notSaved(name), 6000);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // 人在分享菜单里点了取消，不算出错
     if (/cancel/i.test(message)) return;
-    window.alert(`文件没存成：${message}`);
+    if (texts.failedAsToast) showToast(texts.failed(message), 6000);
+    else window.alert(texts.failed(message));
   }
 }
 
