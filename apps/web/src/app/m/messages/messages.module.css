@@ -1,8 +1,14 @@
 /* The chat box fills the layout viewport (inset: 0), so where the keyboard resizes the page (interactive-widget=resizes-content,
    Android app / Chrome) it moves with the keyboard without any script. Where only the visual viewport shrinks (iPhone),
-   chat-viewport.ts pins it with --chat-top / --chat-vh. The bottom tabs' room (--chat-nav) is given back while typing. */
+   chat-viewport.ts sizes it with --chat-vh (and --chat-top if the page was scrolled). The bottom tabs' room (--chat-nav) is given back while typing. */
 .chat { position: fixed; inset: 0; z-index: 6; max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; min-height: 120px; padding: 0 0 var(--chat-nav, calc(71px + env(safe-area-inset-bottom, 0px))); color: #24394e; background: #f4f7f9; overscroll-behavior: none; }
 .chat[data-pinned] { top: var(--chat-top, 0px); bottom: auto; height: var(--chat-vh, 100dvh); }
+/* Round 80, iPhone only (chat-viewport.ts sets data-glide): the box is always sized from the visual viewport, which
+   jumps to its final height when the keyboard starts to move; easing the height and the tabs' room over the keyboard's
+   own ~0.25s lets the input bar travel with the keyboard instead of jumping ahead of it. Top is never eased: when the
+   page is scrolled, the box must follow in the same frame. */
+.chat[data-glide] { transition: height .25s cubic-bezier(.2, .8, .2, 1), padding-bottom .25s cubic-bezier(.2, .8, .2, 1); }
+@media (prefers-reduced-motion: reduce) { .chat[data-glide] { transition: none; } }
 :global(.xt-keyboard-open) .chat, :global(.dh-chat-keyboard) .chat { padding-bottom: 0; }
 .top { flex-shrink: 0; display: flex; align-items: center; gap: 10px; min-height: calc(48px + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); background: #24394e; color: #fff; }
 .top h1 { margin: 0; min-width: 0; font-size: 16px; font-weight: 700; line-height: 1.3; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -4,6 +4,7 @@ import type { ChatRef } from "../chat";
 import { useLanguage } from "../language-provider";
 import type { ChatImage } from "./chat-image";
 import { ShipmentCard } from "./attachments";
+import { chatInputTouchCancel, chatInputTouchEnd, chatInputTouchStart } from "./chat-viewport";
 import s from "./messages.module.css";
 
 /** Five lines of 22px text plus 8px top/bottom padding and a 1px border (see .input in messages.module.css). */
@@ -63,6 +64,8 @@ export function ChatComposer({ textarea, input, setInput, image, gif, shipment, 
   // Before paint, so a new line or a cleared box never shows at the old height for a frame.
   useLayoutEffect(() => { if (textarea.current) fitComposer(textarea.current); }, [input, textarea]);
   const ready = composerHasContent(input, image, shipment);
+  // The input's touch handlers: on iPhone a tap focuses it without WebKit scrolling the whole page up first
+  // (chat-viewport.ts, round 80); elsewhere they leave the touch alone.
   return <form className={s.composer} onSubmit={submit}>
     {preparing && <p role="status" className={s.note}>{t("chatPreparing")}</p>}
     {(image || shipment) && <section className={s.draft} aria-label={t("chatAttachments")}>
@@ -74,7 +77,8 @@ export function ChatComposer({ textarea, input, setInput, image, gif, shipment, 
       <button type="button" className={s.tool} disabled={preparing} aria-label={t("chatCamera")} onClick={openCamera}><CameraIcon /></button>
       <button type="button" className={s.tool} disabled={preparing} aria-label={t("chatGallery")} onClick={openGallery}><GalleryIcon /></button>
       <label htmlFor="chat-input" className={s.visuallyHidden}>{t("chatPlaceholder")}</label>
-      <textarea id="chat-input" ref={textarea} className={s.input} rows={1} value={input} placeholder={t("chatPlaceholder")} onChange={event => setInput(event.target.value)} onFocus={focused} />
+      <textarea id="chat-input" ref={textarea} className={s.input} rows={1} value={input} placeholder={t("chatPlaceholder")} onChange={event => setInput(event.target.value)} onFocus={focused}
+        onTouchStart={chatInputTouchStart} onTouchEnd={chatInputTouchEnd} onTouchCancel={chatInputTouchCancel} />
       {ready && <button type="submit" className={s.send} disabled={preparing} aria-label={t("chatSend")} onMouseDown={event => event.preventDefault()}><SendIcon /></button>}
     </div>
   </form>;

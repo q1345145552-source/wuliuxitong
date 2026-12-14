@@ -391,14 +391,14 @@ export default function ClearanceInquiryChatPage() {
       : !missing && <ChatComposer textarea={textarea} input={input} setInput={setInput} image={image} gif={gif} preparing={preparing}
         openCamera={() => camera.current?.click()} openGallery={() => gallery.current?.click()}
         removeImage={() => setImage(undefined)} removeShipment={() => undefined}
-        focused={() => { follow.current = true; if (list.current) list.current.scrollTop = list.current.scrollHeight; }}
+        focused={() => { if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight; }}
         submit={event => {
           event.preventDefault();
           if (preparing || !inquiry) return;
-          if (!input.trim() && !image) { setError("chatBlank"); textarea.current?.focus(); return; }
-          if (input.length > 2000) { setError("chatLong"); textarea.current?.focus(); return; }
+          if (!input.trim() && !image) { setError("chatBlank"); textarea.current?.focus({ preventScroll: true }); return; }
+          if (input.length > 2000) { setError("chatLong"); textarea.current?.focus({ preventScroll: true }); return; }
           const item: Outbox = { id: `outbox-${++outboxSequence.current}`, content: input, image, createdAt: new Date(Date.now() + serverOffset.current).toISOString(), status: "sending" };
-          follow.current = true; setOutbox(value => [...value, item]); setInput(""); setImage(undefined); setError(null); textarea.current?.focus(); void send(item);
+          follow.current = true; setOutbox(value => [...value, item]); setInput(""); setImage(undefined); setError(null); textarea.current?.focus({ preventScroll: true }); void send(item);
         }} />}
     <input hidden ref={gallery} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void chooseImage(file, false); }} />
     <input hidden ref={camera} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void chooseImage(file, true); }} />

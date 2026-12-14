@@ -7,6 +7,9 @@
  * - Send (paper plane, labelled "Send") only with text, a photo or a shipment; keeps the keyboard (mousedown prevented).
  * - Keyboard: only the chat page asks for interactive-widget=resizes-content; the visual-viewport fallback pins the
  *   box only when the visual viewport alone shrank (iPhone), never on pinch zoom; tabs hidden while typing with the keyboard up.
+ * - Round 80 (keyboard without shaking): on iPhone a tap focuses the input with preventScroll (WebKit no longer scrolls
+ *   the page), the box is always sized from the visual viewport and its height eases with the keyboard (data-glide),
+ *   the keyboard state holds until the viewport really grows; focusing never jumps a scrolled-up list to the bottom.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -42,13 +45,14 @@ const react = {
 };
 const jsx = (type: unknown, props: Row, key?: unknown): Node => ({ type, props, key });
 let language: "th" | "en" = "en";
+const viewportModule = load(root + "messages/chat-viewport.ts", {});
 const composer = load(root + "messages/composer.tsx", {
   react,
   "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
   "../language-provider": { useLanguage: () => ({ language, t: (key: keyof typeof dictionary.en) => dictionary[language][key] }) },
   "./attachments": { ShipmentCard: "ShipmentCard" },
+  "./chat-viewport": viewportModule,
 });
-const viewportModule = load(root + "messages/chat-viewport.ts", {});
 
 function find(test: (node: Node) => boolean, node: any): Node[] {
   if (node == null || typeof node !== "object") return [];
@@ -89,6 +93,9 @@ for (const lang of ["en", "th"] as const) {
   const label = find(node => node.type === "label", tree)[0];
   assert.equal(label.props.htmlFor, textarea.props.id); assert.equal(label.props.children, words.chatPlaceholder);
   assert.equal(label.props.className, "visuallyHidden", "label kept for screen readers only");
+  assert.equal(textarea.props.onTouchStart, viewportModule.chatInputTouchStart, "round 80: iPhone tap handled without page scroll");
+  assert.equal(textarea.props.onTouchEnd, viewportModule.chatInputTouchEnd);
+  assert.equal(textarea.props.onTouchCancel, viewportModule.chatInputTouchCancel);
   const tools = buttons(tree).filter(node => node.props.type === "button");
   assert.deepEqual(tools.map(node => node.props["aria-label"]), [words.linkShipment, words.chatCamera, words.chatGallery]);
   for (const tool of tools) {
@@ -177,6 +184,62 @@ win.innerHeight = 800; win.visualViewport = undefined; typing = true;
 const stop2 = watchChatViewport(box, () => typing, () => undefined);
 win.innerHeight = 450; win.fire("resize"); assert.ok(classes.has(KEYBOARD_CLASS)); assert.equal(props.size, 0);
 stop2();
+
+// ---------- round 80: iPhone "glide" (one mover only) ----------
+const { isAppleTouch, focusChatInput, chatInputTouchStart, chatInputTouchEnd, chatInputTouchCancel } = viewportModule;
+assert.equal(isAppleTouch({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 DoubleHApp/1.1" }), true);
+assert.equal(isAppleTouch({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 5 }), true, "iPadOS");
+assert.equal(isAppleTouch({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 }), false, "desktop Safari");
+assert.equal(isAppleTouch({ userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6a; wv) AppleWebKit/537.36 Chrome/133 Mobile DoubleHApp/1.1" }), false);
+assert.equal(isAppleTouch(undefined), false);
+// Glide: always sized from the visual viewport (also at rest), so the height can ease both ways; pinch zoom still never.
+assert.deepEqual(chatViewportState({ ...base, typing: false, glide: true, visual: { height: 800, offsetTop: 0, scale: 1 } }), { keyboard: false, pinned: { height: 800, top: 0 } });
+assert.deepEqual(chatViewportState({ ...base, glide: true, visual: { height: 384, offsetTop: 0, scale: 1 } }), { keyboard: true, pinned: { height: 384, top: 0 } });
+assert.deepEqual(chatViewportState({ ...base, glide: true, visual: { height: 400, offsetTop: 50, scale: 2 } }), { keyboard: false, pinned: null });
+win.innerHeight = 800; win.visualViewport = visual; visual.height = 800; visual.offsetTop = 0; typing = false; props.clear(); classes.clear();
+const glideBox = { ...box, dataset: {} as Row };
+const stop3 = watchChatViewport(glideBox, () => typing, () => undefined, true);
+assert.ok("glide" in glideBox.dataset && "pinned" in glideBox.dataset); assert.equal(props.get("--chat-vh"), "800px"); assert.equal(props.get("--chat-top"), "0px");
+typing = true; doc.fire("focusin"); flush(); visual.height = 384; visual.fire("resize");
+assert.ok(classes.has(KEYBOARD_CLASS)); assert.equal(props.get("--chat-vh"), "384px"); assert.equal(props.get("--chat-top"), "0px", "no page scroll to follow");
+// The input blurs ~0.1s before the keyboard starts down: tabs stay hidden until the viewport grows (no rise-then-drop).
+typing = false; doc.fire("focusout"); flush();
+assert.ok(classes.has(KEYBOARD_CLASS), "keyboard state held while the keyboard is still up"); assert.equal(props.get("--chat-vh"), "384px");
+visual.height = 800; visual.fire("resize");
+assert.ok(!classes.has(KEYBOARD_CLASS)); assert.equal(props.get("--chat-vh"), "800px");
+// Still follows if the page does get scrolled (dragging the page while the keyboard is up).
+typing = true; doc.fire("focusin"); flush(); visual.height = 384; visual.offsetTop = 40; visual.fire("scroll");
+assert.equal(props.get("--chat-top"), "40px");
+stop3();
+assert.ok(!("glide" in glideBox.dataset)); assert.equal(classes.size, 0);
+visual.offsetTop = 0;
+// The tap: focus with preventScroll only on iPhone, only for a short, still tap on the not-yet-focused input.
+const focusCalls: Row[] = []; const selections: number[][] = [];
+const input = { value: "draft", disabled: false, readOnly: false, focus: (options: Row) => focusCalls.push(options), setSelectionRange: (a: number, b: number) => selections.push([a, b]) } as Row;
+const at = (x: number, y: number, ms: number) => ({ x, y, at: ms });
+assert.equal(focusChatInput(input, at(10, 10, 0), at(12, 11, 120), true, null), true);
+assert.deepEqual(focusCalls.splice(0), [{ preventScroll: true }]); assert.deepEqual(selections.splice(0), [[5, 5]], "caret at the end of the draft");
+assert.equal(focusChatInput(input, at(10, 10, 0), at(12, 11, 120), false, null), false, "Android / desktop: system tap");
+assert.equal(focusChatInput(input, at(10, 10, 0), at(12, 11, 120), true, input), false, "already focused: caret placement stays native");
+assert.equal(focusChatInput(input, at(10, 10, 0), at(10, 40, 120), true, null), false, "a drag is not a tap");
+assert.equal(focusChatInput(input, at(10, 10, 0), at(10, 10, 900), true, null), false, "long press left to iOS");
+assert.equal(focusChatInput(input, null, at(10, 10, 100), true, null), false);
+assert.equal(focusChatInput({ ...input, disabled: true }, at(10, 10, 0), at(10, 10, 100), true, null), false);
+assert.equal(focusCalls.length, 0);
+// React handlers: start point kept per element; touchend only cancels the native focus when it took over.
+const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+const docActive = Object.getOwnPropertyDescriptor(doc, "activeElement");
+Object.defineProperty(globalThis, "navigator", { value: { userAgent: "iPhone", maxTouchPoints: 5 }, configurable: true });
+Object.assign(doc, { activeElement: null });
+let prevented = 0;
+const touch = (x: number, y: number, ms: number, fingers = 1) => ({ currentTarget: input, touches: Array.from({ length: fingers }, () => ({ clientX: x, clientY: y })), changedTouches: [{ clientX: x, clientY: y }], timeStamp: ms, preventDefault: () => { prevented++; } });
+chatInputTouchStart(touch(5, 5, 0)); chatInputTouchEnd(touch(6, 6, 100));
+assert.equal(prevented, 1); assert.equal(focusCalls.splice(0).length, 1);
+chatInputTouchEnd(touch(6, 6, 200)); assert.equal(prevented, 1, "no start point, no take-over");
+chatInputTouchStart(touch(5, 5, 0, 2)); chatInputTouchEnd(touch(6, 6, 100)); assert.equal(prevented, 1, "two fingers left alone");
+chatInputTouchStart(touch(5, 5, 0)); chatInputTouchCancel({ currentTarget: input }); chatInputTouchEnd(touch(6, 6, 100)); assert.equal(prevented, 1);
+if (nav) Object.defineProperty(globalThis, "navigator", nav); else delete (globalThis as Row).navigator;
+if (docActive) Object.defineProperty(doc, "activeElement", docActive); else delete (doc as Row).activeElement;
 (globalThis as Row).setTimeout = realSetTimeout;
 
 // ---------- wiring (source) ----------
@@ -193,8 +256,18 @@ assert.match(page, /openCamera=\{\(\) => camera\.current\?\.click\(\)\} openGall
 assert.match(page, /linkShipment=\{\(\) => setPicking\(true\)\}/);
 assert.match(page, /capture="environment"/, "camera input still opens the camera");
 assert.match(page, /watchChatViewport\(box, \(\) => document\.activeElement === textarea\.current, stick\)/);
+// Round 80: focusing keeps a scrolled-up list where it is (only a list already at the bottom stays at the bottom),
+// and the page's own focus() calls never let WebKit scroll the page.
+for (const file of ["messages/page.tsx", "clearance/inquiries/[id]/page.tsx"]) {
+  const source = read(file);
+  assert.match(source, /focused=\{\(\) => \{ if \(follow\.current && list\.current\) list\.current\.scrollTop = list\.current\.scrollHeight; \}\}/, `${file}: focus does not jump to the bottom`);
+  assert.doesNotMatch(source, /textarea\.current\?\.focus\(\)/, `${file}: focus with preventScroll`);
+}
 assert.equal(dictionary.th.chatTitle, "เจ้าหน้าที่ Double H"); assert.equal(dictionary.en.chatTitle, "Double H Support");
 const css = read("messages/messages.module.css");
+assert.match(css, /\.chat\[data-glide\] \{ transition: height \.25s [^;]*, padding-bottom \.25s [^;]*; \}/, "iPhone: height eases with the keyboard");
+assert.match(css, /prefers-reduced-motion: reduce\) \{ \.chat\[data-glide\] \{ transition: none; \} \}/);
+assert.doesNotMatch(css, /\.chat\[data-glide\][^{]*\{[^}]*\btop\b/, "top is never eased (must follow a page scroll at once)");
 assert.match(css, /\.input \{[^}]*font-size: 16px;[^}]*line-height: 22px;/, "16px avoids iPhone zoom; 22px lines match COMPOSER_MAX_HEIGHT");
 assert.match(css, /\.input \{[^}]*max-height: 128px;[^}]*border-radius: 20px;/);
 assert.match(css, /\.chat \.tool, \.chat \.send \{[^}]*width: 40px; height: 40px;/, "40x40 tap targets");
