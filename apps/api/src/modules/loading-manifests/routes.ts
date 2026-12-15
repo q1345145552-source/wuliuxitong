@@ -1,4 +1,6 @@
-import { assertNotInLastmile, assertParentNotInLastmile, unloadItemFully } from "../shipments/unload-item";
+import { assertCargoMode, loadCargoModes, recordContainerMode } from "../containers/loading-mode";
+import { loadingModeProblem } from "../../../../../packages/shared-types/loading-mode";
+import { assertNotInLastmile, assertParentNotInLastmile, cargoRevision, isCorrection, unloadItemFully } from "../shipments/unload-item";
 import { RELEASE_STATUSES, assertReleasable } from "../finance2-holds/gate";
 import { finance2HoldsConfig } from "../finance2-holds/config";
 import { Prisma } from "@prisma/client";
@@ -384,17 +386,21 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
         return;
       }
       try {
-        const container = await prisma.container.create({
-          data: {
-            id: `ctr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            companyId: auth.companyId,
-            containerNo,
-            containerType: body.warehouse === "wh_dongguan_01" ? "40HQ" : "20GP",
-            warehouseId: body.warehouse,
-            transportMode,
-            currentStatus: "LOADING",
-            carrierName: body.carrierInfo?.trim() || null,
-          },
+        const container = await prisma.$transaction(async (tx) => {
+          const box = await tx.container.create({
+            data: {
+              id: `ctr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              companyId: auth.companyId,
+              containerNo,
+              containerType: body.warehouse === "wh_dongguan_01" ? "40HQ" : "20GP",
+              warehouseId: body.warehouse,
+              transportMode,
+              currentStatus: "LOADING",
+              carrierName: body.carrierInfo?.trim() || null,
+            },
+          });
+          await recordContainerMode(tx, auth, box);
+          return box;
         });
         ok(res, { message: "装柜任务已创建", manifest: { id: container.id, manifestNo: container.containerNo } });
         return;
@@ -436,9 +442,8 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     /* 整柜不许在这里改运输方式（2026-09-23 第 2 轮复核抓到）。
        下面那道闸只拦「柜子已经走到对方流程独有的状态」，而整柜的起点「已封柜」
        是**海陆共有**的，正好从缝里漏过去：柜子改成陆运了，这票货的订单和运单
-       还记着海运 —— 柜子按陆运推、客户的轨迹按运单的运输方式显示，两套流程就串了
-       （普通拼柜允许柜货不一致，线上真有 5 个海陆混装柜；但整柜是一票货一个柜，
-       串了就是错的）。整柜要改运输方式得在「整柜管理」里连运单一起改。 */
+       还记着海运 —— 柜子按陆运推、客户的轨迹按运单的运输方式显示，两套流程就串了。
+       整柜要改运输方式得在「整柜管理」里连运单一起改。 */
     if (container.isFcl) { fail(res, 400, "VALIDATION_ERROR", FCL_BLOCKED_MESSAGE); return; }
     // 没改（选的跟现在一样）：什么都不做。线上有陆运老柜子的货轨迹里带着早年按海运推的「已开船」，
     // 下面「走过对方流程独有步骤」那道闸会把这种原样保存也拦掉
@@ -446,14 +451,6 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       ok(res, { id: container.id, containerNo: container.containerNo, transportMode: mode });
       return;
     }
-    // 没标运输方式的柜子系统本来就按海运走（flowOf(null) 就是海运那条流程），标成海运不改变任何流程，
-    // 下面那几道闸防的是「换一条流程」，这里没换，直接标上（Opus 第 6 轮复核 A 报的：柜里有陆运状态的货时连标海运都被拦）
-    if (!container.transportMode && mode === "sea") {
-      await prisma.container.update({ where: { id: container.id }, data: { transportMode: "sea" } });
-      ok(res, { id: container.id, containerNo: container.containerNo, transportMode: mode });
-      return;
-    }
-
     // 两条流程共有的状态才允许切换；陆运/海运专属状态上不许改
     // ⚠️ 2026-08-13 跟着流程改了两处归属：
     //    CUSTOMS（清关中）陆运也有了 → 从 SEA_ONLY 拿掉
@@ -466,7 +463,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     ];
     const LAND_ONLY = ["AT_PORT_CN", "IN_VIETNAM", "LAOS_CLEARED", "BORDER_DELAY", "CUSTOMS_INSPECT"];
     const blocked = mode === "land" ? SEA_ONLY : LAND_ONLY;
-    if (blocked.includes(container.currentStatus)) {
+    if ((container.transportMode || mode !== "sea") && blocked.includes(container.currentStatus)) {
       fail(
         res,
         400,
@@ -487,9 +484,21 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       await tx.$queryRaw`SELECT id FROM containers WHERE id = ${container.id} FOR UPDATE`;
       const fresh = await tx.container.findUnique({
         where: { id: container.id },
-        select: { currentStatus: true, statusDates: true, departureDate: true, ata: true },
+        select: { currentStatus: true, transportMode: true, statusDates: true, departureDate: true, ata: true },
       });
       if (!fresh) throw new BusinessError("装柜任务不存在", 404, "NOT_FOUND");
+      if (fresh.transportMode !== container.transportMode) {
+        throw new BusinessError("柜子运输方式已被修改，请刷新后重试", 409, "VALIDATION_ERROR");
+      }
+      const saveMode = async () => {
+        const updated = await tx.container.update({ where: { id: container.id }, data: { transportMode: mode } });
+        await recordContainerMode(tx, auth, updated, fresh.transportMode);
+      };
+      // 旧柜补标海运不切换流程，但同样要锁柜并核对实际货物。
+      if (!fresh.transportMode && mode === "sea") {
+        assertCargoMode(await loadCargoModes(tx, auth.companyId, container.id), mode);
+        return saveMode();
+      }
       if (blocked.includes(fresh.currentStatus)) {
         throw new BusinessError(
           `这个柜刚刚被推到「${CONTAINER_STATUS_LABEL[fresh.currentStatus] ?? fresh.currentStatus}」了，` +
@@ -549,12 +558,9 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
        */
       const targetShipFlow: readonly string[] = mode === "land" ? SHIP_FLOW_LAND : SHIP_FLOW;
       const otherShipFlow: readonly string[] = mode === "land" ? SHIP_FLOW : SHIP_FLOW_LAND;
-      const boxShipmentIds = (await tx.shipmentContainerItem.findMany({ where: { containerId: container.id }, select: { shipmentId: true } }))
-        .map((it: { shipmentId: string }) => it.shipmentId);
-      const stuck = boxShipmentIds.length === 0 ? [] : (await tx.shipment.findMany({
-        where: { id: { in: boxShipmentIds }, companyId: auth.companyId },
-        select: { trackingNo: true, currentStatus: true },
-      })).filter((sp: { currentStatus: string }) => otherShipFlow.includes(sp.currentStatus) && !targetShipFlow.includes(sp.currentStatus));
+      const cargo = await loadCargoModes(tx, auth.companyId, container.id);
+      const stuck = cargo.map(it => it.shipment)
+        .filter(sp => otherShipFlow.includes(sp.currentStatus) && !targetShipFlow.includes(sp.currentStatus));
       if (stuck.length > 0) {
         const sample = stuck.slice(0, 3).map((sp: { trackingNo: string; currentStatus: string }) => `${sp.trackingNo}「${SHIPMENT_STATUS_ZH[sp.currentStatus] ?? sp.currentStatus}」`).join("、");
         throw new BusinessError(
@@ -562,7 +568,8 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
             `改成${mode === "land" ? "陆运" : "海运"}以后柜子和货对不上，运输方式没有改。`,
         );
       }
-      await tx.container.update({ where: { id: container.id }, data: { transportMode: mode } });
+      assertCargoMode(cargo, mode);
+      return saveMode();
     });
     ok(res, { id: container.id, containerNo: container.containerNo, transportMode: mode });
   });
@@ -625,7 +632,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
                 transportMode: true, domesticTrackingNo: true,
                 order: {
                   select: {
-                    itemName: true, clientId: true, productQuantity: true, cargoType: true,
+                    itemName: true, clientId: true, productQuantity: true, cargoType: true, transportMode: true,
                     // 柜内货物那一行的品名要把全部产品名带出来（2026-09-10 老板点的）；order.itemName 只存了第一个
                     products: { orderBy: { sortOrder: "asc" }, select: { itemName: true, sortOrder: true } },
                   },
@@ -648,6 +655,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     ok(res, {
       id: container.id,
       manifestNo: container.containerNo,
+      cargoRevision: cargoRevision(container.items),
       warehouse: container.warehouseId,
       status: container.currentStatus ?? "LOADING",
       statusChangedAt,
@@ -667,7 +675,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
         productQuantity: item.shipment?.order?.productQuantity ?? null,
         cargoType: item.shipment?.order?.cargoType ?? null,
         packageCount: item.shipment?.packageCount ?? null,
-        transportMode: item.shipment?.transportMode ?? null,
+        transportMode: item.shipment?.transportMode ?? item.shipment?.order?.transportMode ?? null,
         currentStatus: item.shipment?.currentStatus ?? null,
         parentTrackingNo: item.shipment?.parentTrackingNo ?? null,
         loadedPieces: item.loadedPieceCount,
@@ -772,7 +780,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
      */
     const updated = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM containers WHERE id = ${id} FOR UPDATE`;
-      const fresh = await tx.container.findUnique({ where: { id }, select: { currentStatus: true } });
+      const fresh = await tx.container.findUnique({ where: { id }, select: { currentStatus: true, transportMode: true, isFcl: true } });
       if (!fresh) throw new BusinessError("装柜任务不存在", 404, "NOT_FOUND");
       /**
        * ⚠️ 用**白名单**：只有还在装柜中的柜子能封（2026-08-29 修）。
@@ -786,6 +794,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
           `这个柜现在是「${CONTAINER_STATUS_LABEL[fresh.currentStatus] ?? fresh.currentStatus}」，只有装柜中的柜子能封柜，本次操作没有执行`,
         );
       }
+      if (!fresh.isFcl) assertCargoMode(await loadCargoModes(tx, auth.companyId, id), fresh.transportMode);
       return tx.container.update({
         where: { id },
         data: { currentStatus: "SEALED", sealedAt: new Date() },
@@ -866,7 +875,8 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${shipment.id} FOR UPDATE`;
       const locked = await tx.shipment.findUnique({
         where: { id: shipment.id },
-        select: { trackingNo: true, currentStatus: true, packageCount: true, volumeM3: true, parentTrackingNo: true, orderId: true, batchNo: true, packageUnit: true, weightKg: true, transportMode: true, domesticTrackingNo: true, warehouseId: true, itemName: true },
+        select: { trackingNo: true, currentStatus: true, packageCount: true, volumeM3: true, parentTrackingNo: true, orderId: true, batchNo: true, packageUnit: true, weightKg: true, transportMode: true, domesticTrackingNo: true, warehouseId: true, itemName: true,
+          order: { select: { transportMode: true } } },
       });
       if (!locked) throw new Error("未找到该运单号");
       /* 锁前按号读到的这张单，等锁期间可能被同事改了号（2026-10-08 模拟数据测试第 2 轮，第 28 条「锁后重读」）：
@@ -902,6 +912,10 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       if (locked.currentStatus === "pendingInbound") {
         throw new Error("这票货还是「待入库」（资料没补全），请先到「到货通知」里补全资料、转成正式运单再装柜");
       }
+      // 柜和父单已锁，拆子单、扣件数和写轨迹前强制核对。不接受前端传来的运输方式或放行标记。
+      const shipmentMode = locked.transportMode ?? locked.order.transportMode;
+      const modeProblem = loadingModeProblem(container.transportMode, shipmentMode);
+      if (modeProblem) throw new BusinessError(locked.trackingNo + "：" + modeProblem + "，本次没有装柜", 409, "VALIDATION_ERROR");
       const totalPkg = locked?.packageCount ?? 0;
       const reqPieces = typeof body.pieceCount === "number" && body.pieceCount > 0 ? body.pieceCount : totalPkg;
       if (reqPieces > totalPkg) throw new Error(`装柜件数(${reqPieces})超过运单总件数(${totalPkg})`);
@@ -971,7 +985,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
               batchNo: locked.batchNo, currentStatus: "loaded",
               packageCount: reqPieces, packageUnit: locked.packageUnit,
               weightKg: childWeight, volumeM3: volUnknown ? null : childVolume,
-              transportMode: locked.transportMode, domesticTrackingNo: locked.domesticTrackingNo,
+              transportMode: shipmentMode, domesticTrackingNo: locked.domesticTrackingNo,
               warehouseId: locked.warehouseId, itemName: locked.itemName,
             },
           });
@@ -1210,31 +1224,22 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
         await syncParentStatusFromChildren(tx, locked.trackingNo, auth.companyId);
       }
 
-      // 2026-08-05：柜子和运单的运输方式对不上时给个提醒，**但不拦**。
-      // 线上真实存在 5 个海陆混装的柜（大概率是故意拼柜），硬拦会让员工干不了活。
-      // 柜子没标运输方式的（老柜子）不提醒，免得刷屏。
-      const modeMismatch =
-        container.transportMode && locked.transportMode && container.transportMode !== locked.transportMode
-          ? { containerMode: container.transportMode, shipmentMode: locked.transportMode }
-          : null;
-
-      return { loadTrackingNo, isPartial: reqPieces < totalPkg, parentTrackingNo: locked.trackingNo, modeMismatch };
+      return { loadTrackingNo, isPartial: reqPieces < totalPkg, parentTrackingNo: locked.trackingNo };
     });
 
-    const ZH: Record<string, string> = { sea: "海运", land: "陆运" };
     ok(res, {
       message: "运单已添加到装柜",
       trackingNo: result.loadTrackingNo,
       isPartial: result.isPartial,
       parentTrackingNo: result.parentTrackingNo,
-      warning: result.modeMismatch
-        ? `这是${ZH[result.modeMismatch.containerMode] ?? result.modeMismatch.containerMode}柜，装进来的是${ZH[result.modeMismatch.shipmentMode] ?? result.modeMismatch.shipmentMode}的货`
-        : null,
+      warning: null, // 保留旧客户端的回包字段；方式不一致不再成功。
       holdNotice,
     });
     } catch (e: any) {
       /* 数据库自己的错（死锁 / 别的 Prisma 报错）不把英文原文甩给员工（2026-10-08 模拟数据测试：
          原来弹一大段「ConnectorError … deadlock detected」）。死锁 / 并发冲突给一句能照做的，其余交给外层按 500 处理 */
+      // 只有装柜校验冲突透传 409，原有扣货等业务错误仍按本接口的 400 返回。
+      if (e instanceof BusinessError && e.code === "VALIDATION_ERROR") throw e;
       if (isDbConflict(e)) {
         fail(res, 409, "VALIDATION_ERROR", "刚好有人在改这张运单，请稍后重试；本次没有装柜");
         return;
@@ -1248,7 +1253,8 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
   app.post("/staff/loading-manifests/remove-shipment", async (req, res) => {
     const auth = requireRole(req, res, ["staff", "admin"]);
     if (!auth) return;
-    const body = (req.body ?? {}) as { itemId?: string; pieceCount?: number };
+    const body = (req.body ?? {}) as { itemId?: string; pieceCount?: number; reason?: unknown; expectedPieces?: number };
+    const internalCorrection = isCorrection(body.reason);
     if (!body.itemId) { fail(res, 400, "BAD_REQUEST", "itemId required"); return; }
     /**
      * 卸柜件数也必须是正整数（2026-08-31 收尾补，跟装柜那条 ~515 同一批）。
@@ -1339,6 +1345,9 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       }
 
       const totalLoaded = item.loadedPieceCount;
+      if (body.expectedPieces !== undefined && body.expectedPieces !== totalLoaded) {
+        throw new Error("装柜件数已变化，请刷新后核对件数，本次没有卸柜");
+      }
       /* 卸柜件数比已装件数还多：挡住（2026-09-29 老板选 A）。原来一律按整票卸 ——
          员工想卸 5 件多敲一位变 55，整票就被卸下来了，也不提示。跟装柜那边「超了就报错」一个口径。 */
       if (typeof body.pieceCount === "number" && body.pieceCount > totalLoaded) {
@@ -1354,6 +1363,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       // 部分卸柜：减装柜件数；有父单的再减子运单本身、把卸掉的还给父运单
       if (reqPieces < totalLoaded) {
         const newLoaded = totalLoaded - reqPieces;
+        let archiveOwnerId = item.shipment.id;
         /**
          * ⚠️ 装柜记录的「已装体积」按**记录自己的已装量**等比缩（2026-08-31 修）。
          * 原来这里写的是按运单总体积重算出来的数 —— 对管理员端「只装了
@@ -1399,6 +1409,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
             select: { id: true, packageCount: true, volumeM3: true, weightKg: true, currentStatus: true },
           });
           if (parent) {
+            archiveOwnerId = parent.id;
             const pv = parent.volumeM3 != null ? Number(parent.volumeM3) : 0;
             const pw = parent.weightKg != null ? Number(parent.weightKg) : null;
             const parentNewPkg = (parent.packageCount ?? 0) + reqPieces;
@@ -1429,6 +1440,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
               // 写一条轨迹，让客户看得懂「货为什么退回去了」，措辞跟全量卸柜一致
               await tx.statusLog.create({
                 data: {
+                  internalCorrection,
                   id: `sl_unld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                   companyId: auth.companyId,
                   shipmentId: parent.id,
@@ -1444,6 +1456,16 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
               });
             }
           }
+        }
+        // 部分卸柜不删除子单，也不一定改变父单状态。单独记调整件数，不制造假的退仓状态。
+        if (internalCorrection) {
+          await tx.auditLog.create({ data: {
+            companyId: auth.companyId, actorId: auth.userId, actorRole: auth.role,
+            action: "CORRECTION", resourceType: "Shipment", resourceId: archiveOwnerId,
+            beforeJson: JSON.stringify({ kind: "partial", trackingNo: item.shipment.trackingNo,
+              id: item.shipment.id, itemId: item.id, loadedPieces: totalLoaded, removedPieces: reqPieces, statusLogs: [] }),
+            remark: "部分纠错卸柜 " + item.shipment.trackingNo,
+          } });
         }
       } else {
         /**
@@ -1465,7 +1487,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
             },
           },
           auth.companyId,
-          { userId: auth.userId, role: auth.role, name: auth.name },
+          { internalCorrection, userId: auth.userId, role: auth.role, name: auth.name },
         );
       }
     });

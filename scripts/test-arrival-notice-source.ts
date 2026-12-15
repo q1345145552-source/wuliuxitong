@@ -141,7 +141,8 @@ async function main(): Promise<void> {
     assert.match(read("apps/api/src/modules/loading-manifests/routes.ts"), /if \(locked\.currentStatus === "pendingInbound"\) \{\s*throw new Error\(/);
     const cl = read("apps/web/src/app/staff/container-loading/page.tsx");
     assert.match(cl, /const pendingInbound = s\.currentStatus === "pendingInbound";/);
-    assert.match(cl, /disabled=\{alreadyIn \|\| pendingInbound \|\|/);
+    assert.match(cl, /const disabled = adding \|\| alreadyIn \|\| pendingInbound \|\|/, "待入库必须独立禁选，不受海陆运和已选状态影响");
+    assert.match(cl, /<input type="checkbox" checked=\{isSelected \|\| alreadyIn\} disabled=\{disabled\} title=\{pendingInbound \?/, "装柜复选框必须绑定禁选规则并提示先转正式运单");
     const admin = read("apps/api/src/modules/admin/routes.ts");
     assert.match(admin, /currentStatus: PENDING_INBOUND \}[\s\S]{0,200}PENDING_INBOUND_EDIT_ELSEWHERE_MESSAGE/);
     const orders = read("apps/api/src/modules/orders/routes.ts");

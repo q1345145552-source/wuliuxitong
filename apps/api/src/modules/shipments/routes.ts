@@ -601,6 +601,8 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
       /** 订单的 updatedAt（2026-10-18 全系统审查第一档第 6 条）：超管在员工页「保存订单信息」时带回来让后端核对，上面那个是运单的 */
       orderUpdatedAt: r.order?.updatedAt?.toISOString(),
       transportMode: r.order?.transportMode ?? undefined,
+      // 装柜核对的是运单本身；只有覆盖值不同才额外下发，旧单仍用上面的订单方式。
+      loadingTransportMode: r.transportMode !== r.order?.transportMode ? r.transportMode ?? undefined : undefined,
       shipDate: r.order?.shipDate ?? undefined,
       /** 录入时间（2026-11-23）：「运单管理」同一天到仓的按它排、晚录入的在上（modules/shipment/waybill-sort.ts）。
        *  跟管理员列表 /admin/orders 同一个口径：订单的建单时间，没有订单才用运单自己的 */
@@ -856,6 +858,7 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
         id: before.id, companyId: before.companyId, shipmentId: before.shipmentId,
         operatorId: before.operatorId, operatorRole: before.operatorRole, operatorName: before.operatorName ?? "",
         fromStatus: before.fromStatus, toStatus: before.toStatus, remark: before.remark ?? null, nextStop: before.nextStop ?? null,
+        internalCorrection: before.internalCorrection === true,
         changedAt: new Date(before.changedAt),
       } });
       await tx.auditLog.create({ data: { companyId: auth.companyId, actorId: auth.userId, actorRole: auth.role, action: "RESTORE", resourceType: "StatusLog", resourceId: before.id, afterJson: audit.beforeJson, remark: `恢复物流轨迹 ${before.trackingNo ?? ""}` } });

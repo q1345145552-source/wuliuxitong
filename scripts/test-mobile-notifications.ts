@@ -51,11 +51,13 @@ function shipment(no: string, options: Row = {}): Row {
   ships.push(row); return row;
 }
 function log(id: string, ship: Row, status: string, age = 1000): void {
-  const row = { id, shipment: ship, companyId: ship.companyId, toStatus: status, changedAt: new Date(now - age),
+  const row = { id, internalCorrection: false, shipment: ship, companyId: ship.companyId, toStatus: status, changedAt: new Date(now - age),
     remark: "员工备注 内部备注 柜号 MSKU1234567 泰国边境 测试员工", nextStop: "secret", operatorId: "secret", operatorName: "secret" };
   logs.push(row); ship.statusLogs.push(row);
 }
 const normal = shipment("NORMAL");
+log("internal-only", normal, "inWarehouseCN");
+logs[logs.length - 1].internalCorrection = true; // 即便事件类型在通知白名单，也不能推纠错入库。
 for (const [i, status] of ["inWarehouseCN", "departed", "inVietnam", "customsCleared", "inWarehouseTH", "outForDelivery", "delivered"].entries()) log(`step${i}`, normal, status);
 const excludedStatuses = ["loaded", "atPortCN", "exportCleared", "laosCleared", "unloading", "customsInspectCN", "borderDelay", "customsTH"];
 for (const status of excludedStatuses) log(`not-allowed-${status}`, normal, status);

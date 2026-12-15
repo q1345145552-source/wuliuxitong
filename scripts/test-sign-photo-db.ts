@@ -105,15 +105,15 @@ async function main(): Promise<void> {
 
   let seq = 0;
   /** 一张订单 + 一票运单（默认派送中）；返回运单 id */
-  async function seedShipment(currentStatus = "outForDelivery"): Promise<string> {
+  async function seedShipment(currentStatus = "outForDelivery", transportMode = "sea"): Promise<string> {
     seq += 1;
     const o = `zz_sgp_o${seq}`; const s = `zz_sgp_s${seq}`;
     await pm.order.create({ data: {
       id: o, companyId: CO, clientId: CLIENT, warehouseId: "wh_yiwu_01", itemName: "鞋", productQuantity: 0, packageCount: 1, packageUnit: "box",
-      transportMode: "sea", weightKg: 1, volumeM3: 0.1, approvalStatus: "approved", receiverNameTh: "r", receiverPhoneTh: "0", receiverAddressTh: "曼谷",
+      transportMode, weightKg: 1, volumeM3: 0.1, approvalStatus: "approved", receiverNameTh: "r", receiverPhoneTh: "0", receiverAddressTh: "曼谷",
     } });
     await pm.shipment.create({ data: {
-      id: s, companyId: CO, orderId: o, trackingNo: `ZZSGP${seq}`, currentStatus, warehouseId: "wh_yiwu_01", transportMode: "sea", packageCount: 1, weightKg: 1, volumeM3: 0.1,
+      id: s, companyId: CO, orderId: o, trackingNo: `ZZSGP${seq}`, currentStatus, warehouseId: "wh_yiwu_01", transportMode, packageCount: 1, weightKg: 1, volumeM3: 0.1,
     } });
     return s;
   }
@@ -365,7 +365,7 @@ async function main(): Promise<void> {
       assert.deepEqual(await state(), before, "时间表记过已签收的柜子加货动了数据");
       // 正常能装的三种：海运到仓、海运预约派送、陆运到仓（每种用一票新货，装完子单落在柜子对应的状态）
       for (const [st, mode, want] of [["IN_WAREHOUSE_TH", "sea", "inWarehouseTH"], ["DELIVERY_BOOKED", "sea", "deliveryBooked"], ["IN_WAREHOUSE_TH", "land", "inWarehouseTH"]] as const) {
-        const okShip = await seedShipment("inWarehouseCN");
+        const okShip = await seedShipment("inWarehouseCN", mode);
         const okNo = (await pm.shipment.findUnique({ where: { id: okShip }, select: { trackingNo: true } })).trackingNo;
         const okBox = await box(st, mode);
         const ok = await call("POST /staff/loading-manifests/add-shipment", STAFF, { trackingNo: okNo }, { id: okBox.id });

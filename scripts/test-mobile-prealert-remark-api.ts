@@ -6,6 +6,7 @@ import { requireRole, ok, fail } from "../apps/api/src/modules/core/http-utils";
 import { validateProductRows } from "../apps/api/src/modules/orders/product-row-guard";
 import { buildShipmentOrderEditDraft } from "../apps/web/src/modules/staff/utils";
 import type { ShipmentItem } from "../apps/web/src/services/business-api";
+import { guardLoadedModeEdit } from "../apps/api/src/modules/containers/loading-mode";
 import { BusinessError } from "../apps/api/src/modules/core/business-error";
 type Row = Record<string, any>;
 const orders = new Map<string, Row>(), shipments = new Map<string, Row>();
@@ -24,7 +25,10 @@ const tx: Row = {
   orderProduct: { async createMany() {}, async findMany() { return []; } },
   shipment: {
     async create({ data }: Row) { shipments.set(data.orderId, { ...data }); },
-    async findUnique({ where }: Row) { return [...shipments.values()].find(s => s.id === where.id); },
+    async findUnique({ where }: Row) {
+      const shipment = [...shipments.values()].find(s => s.id === where.id);
+      return shipment ? { ...shipment, order: { transportMode: orders.get(shipment.orderId)!.transportMode } } : null;
+    },
     async aggregate() { return { _sum: { packageCount: 0, weightKg: 0, volumeM3: 0 }, _count: 0 }; },
     async findMany() { return []; },
     async update({ where, data }: Row) {
@@ -47,7 +51,7 @@ const start = source.indexOf('  app.post("/client/prealerts",');
 const end = source.indexOf('  /**\n   * 客户端删除预报单', start);
 const handlers: Row = {};
 const deps: Row = {
-  app: { post(path: string, fn: any) { handlers[path] = fn; } }, prisma, requireRole, ok, fail, validateProductRows, BusinessError,
+  app: { post(path: string, fn: any) { handlers[path] = fn; } }, prisma, requireRole, ok, fail, validateProductRows, BusinessError, guardLoadedModeEdit,
   RECEIVE_WAREHOUSE_IDS: ["wh_yiwu_01", "wh_guangzhou_01", "wh_dongguan_01", "wh_shenzhen_01"],
   normalizeDomesticTrackingNos: () => null, orderTotalsIssue: () => null,
   readCargoTypes: (_: any, products: Row[] = []) => ({ order: "normal", products: products.map(() => "normal") }), strictestCargoType: () => "normal",

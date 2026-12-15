@@ -240,6 +240,13 @@ async function main(): Promise<void> {
       assert.deepEqual([later.mode, later.messages, calls.length], ["normal", 0, 0]);
     });
 
+    await test("内部纠错产生的入库记录不发手机推送", async () => {
+      const id = await addLog(no(1), "inWarehouseCN");
+      await db.statusLog.update({ where: { id }, data: { internalCorrection: true } });
+      const r = await tick();
+      assert.equal(r.messages, 0); assert.equal(calls.length, 0);
+    });
+
     say("\n【一条一条推】");
     await test("S2 一条「派送中」：安卓泰语、苹果英文各一条，类别 / 正文 / 页面地址都对；再查不重复；没配置通道时只记不发、配好了不补发", async () => {
       const id = await addLog(no(1), "outForDelivery");

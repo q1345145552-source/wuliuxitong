@@ -86,6 +86,7 @@ WITH expected(table_name, column_name) AS (VALUES
   ('status_logs','from_status'),
   ('status_logs','to_status'),
   ('status_logs','remark'),
+  ('status_logs','internal_correction'), -- 2026-12-16 客户轨迹与内部纠错分开
   ('status_logs','changed_at'),
   ('status_logs','next_stop'),          -- 2026-08-06 加：轨迹上的「下一站」
   ('ai_session_memory','key'),

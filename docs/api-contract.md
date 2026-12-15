@@ -668,7 +668,7 @@
 - **新表**（迁移 `20260917_container_push_ledger`，只增不删）：`container_push_batches`（每推一次柜子状态一笔：seq、柜子推之前/推之后的状态、推之前的 statusDates / 开船日期 / 到港日期）、`container_push_entries`（这一笔里每票货推之前/推之后的状态、这一步写的轨迹 id，kind=`push` / `late_add`）。
 - **POST /admin/containers/status** 的 `date`（2026-10-14 起）：这一步发生的时间。页面发北京时间 `2026-10-12T14:30`（T 也可以是空格；带秒也认、秒丢掉）；只给日期 `2026-10-12` 的老写法照旧记成服务器时区那天 0 点；不传 / 空串 / `null` = 服务器当前时间。不是真实存在的日子、时分越界、别的格式、不是字符串 → `400`；晚于现在（带时分的留 10 分钟余量；只给日期的晚于北京今天）→ `400`。`GET /staff/loading-manifests/detail` 多给 `statusChangedAt`（当前这一步的时间，老柜子没有为 `null`），页面推下一步时拿它提醒「比上一步还早」。
 - **POST /admin/containers/status**：记一笔账。退回/取消的货、比这一步靠后的预约派送/派送中/已签收的货跳过不挡整柜（派送三步单独排先后：这一步不是派送三步就一律跳过，陆运也一样），列在 `skippedShipments: [{ trackingNo, status }]`；推进被挡的提示给运单号。
-- **POST /staff/loading-manifests/transport-mode**：选的跟现在一样直接返回、不做任何事。除了当前状态，柜子**走过的**步骤里有目标运输方式没有的也不许改（提示先撤销回这些步骤之前）。没标运输方式的柜子标成海运直接放行（本来就按海运走）。走过的步骤只看柜子自己身上的：时间表的键、推进账本每一笔的前后状态、开船日期（=运输中）/ 到港日期（=已到港，两个日期只在柜子现在已经走到那一步或更后面时才算）；「目标流程没有的」按两条真流程算。**不看**柜里货的推进记录（`sl_ctn_` 上没记是哪个柜推的），老柜子只剩这种证据时放行，由整柜撤销那一刻核对。柜里的货**现在**停在另一种运输方式才有的状态上（比如撤销后退回「已到港」）也不许改；例外是上面那条「没标运输方式 → 标成海运」，它不换流程，整段检查都跳过。
+- **POST /staff/loading-manifests/transport-mode**：选的跟现在一样直接返回、不做任何事。除了当前状态，柜子**走过的**步骤里有目标运输方式没有的也不许改（提示先撤销回这些步骤之前）。没标运输方式的柜子标成海运不换流程，但仍须核对柜内货物（§34）。走过的步骤只看柜子自己身上的：时间表的键、推进账本每一笔的前后状态、开船日期（=运输中）/ 到港日期（=已到港，两个日期只在柜子现在已经走到那一步或更后面时才算）；「目标流程没有的」按两条真流程算。**不看**柜里货的推进记录（`sl_ctn_` 上没记是哪个柜推的），仅凭这种证据不判定柜子走过该步骤，由整柜撤销那一刻核对。柜里的货**现在**停在另一种运输方式才有的状态上（比如撤销后退回「已到港」）也不许改；例外是上面那条「没标运输方式 → 标成海运」，它不换流程，只跳过流程检查，不跳过柜货运输方式检查。
 - **POST /staff/loading-manifests/add-shipment**：柜子已经推过（不在装柜中）且有账本时，先单独写一条「装入柜子 柜号」（loaded→loaded），每一步都写「随柜补记」；并记进每一笔账（`late_add`，起点按第一笔之前柜子的状态），撤销时这票货也跟着退、补记一起删，「装入柜子」不删。没有账本的老柜子照上线前的写法（最后一步那条当「装入柜子」）。
 - **GET /admin/containers/status/undo-preview?id=**（员工/管理员）：`{ mode: "ledger"|"legacy", currentStatus, prevStatus, revertCount, keep: [{ trackingNo, reason }] }`，跟真撤销同一份判断，只读。
 - **POST /admin/containers/status/undo** `{ id, expectStatus? }`：
@@ -1196,3 +1196,22 @@
 - 页面：装柜管理打开一个柜，「导出整柜派送清单」旁边加「按客户导出派送单」（空柜点不了），点开列出这个柜里的客户（唛头、几票、几件，按「已装运单」算；没挂唛头的那几票灰掉），每个客户「导出派送单」→ 用尾端派送「导出该客户派送单」同一个模板（`customer-receipt-template.xlsx`）生成，文件名「唛头_客户派送签收单_北京日期.xlsx」，不带柜号。后台回来的不是这个客户的客户单（`scope` 不是 customer、带柜号、客户不止一个或对不上）就报错不导。换了柜子客户列表自动收起。
 - 切柜或离开页面会取消本次客户导出，切回原柜也不会下载旧文件；失败后可重新导出。
 - 测试：`test:container-customer-export`（构建组，页面接线、下载函数、真模板生成、模板本身不印柜号）、`test:container-customer-export-db`（连库组，只给这个客户、抹柜号、收货人、拦截、只读、整柜清单照旧）。
+
+## 34. 普通柜按运单强制匹配海陆运（2026-12-16）
+
+- 员工、管理员同一规则。运单取自身的 `transportMode`，仅为空值（null）时沿用关联订单的方式。柜、货都必须为 `sea` 或 `land` 且相同，不能以缺省的海运流程代替登记值。整柜（FCL）仍走专用业务。
+- **POST /staff/loading-manifests/add-shipment**：在柜、父运单锁内重读；运输方式不符或缺失返回 `409 VALIDATION_ERROR`，不创建子单、不扣件数、不写柜内关联、推进账本或轨迹。无确认放行参数。成功兼容返回 `warning: null`，原扣货校验及 `holdNotice` 不变。批量操作仍逐票提交，操作期间数据有变化时可能部分成功。
+- **GET /staff/shipments**：原订单口径 `transportMode` 不变，运单有独立且不同的值时另给 `loadingTransportMode`，装柜候选优先用它。**GET /staff/loading-manifests/detail** 的 `bills[].transportMode` 返回该票有效方式。
+- **POST /staff/loading-manifests/transport-mode**：变更或补标时，目标方式必须与柜内全部运单一致，原有流程校验仍生效。普通柜的两处新建及实际变更与操作人、柜号和方式的 `audit_logs` 记录同事务提交，不写客户轨迹。
+- **POST /staff/loading-manifests/seal** 及 **POST /admin/containers/status** 在从 `LOADING / HOLD_LOADING / SEALED` 推进时复核柜货，包含直接跳步。旧错配允许按原规则卸柜、撤销或纠正，不批量改历史记录，不额外冻结已经在途的柜。
+- **POST /admin/orders/update**、**POST /staff/orders/patch-shipment-bundle**、**POST /staff/prealerts/receive**：订单下还有已装柜的运单（含子单）时，不能单独改运输方式，整次修改回滚。方式不变的其他修改仍按原规则处理。
+
+## 35. 普通运单客户轨迹与内部纠错分开（2026-12-16）
+
+- **POST /staff/loading-manifests/remove-shipment** 的请求体、**DELETE /admin/containers** 的查询参数新增 `reason`。新页面卸柜或删除有货的柜必须显式选 `return`（实际退仓）或 `correction`（内部纠错），不预选；同柜两种原因先分别卸。旧调用方缺省按真实退仓处理，非法值拒绝。新页面同时带回装柜件数 `expectedPieces` 或 **GET /staff/loading-manifests/detail** 的 `cargoRevision`（整柜装载明细版本），服务端在事务里核对，不把确认套到新货上。
+- 退回状态和件数仍按真实业务计算；`status_logs.internal_correction` 只控制可见性。**GET /client/shipments/track** 客户、**GET /agent/shipments/track** 外部代理及 **GET /client/orders** 的物流备注，按单独的运单升序投影，再执行原脱敏与父子合并。排除标记的纠错；旧整票纠错退仓也撤下同票紧邻的错误装柜。连续装柜和封柜合成后者时间，保留有效船期和下一站，真实退仓分隔两个批次，不跨子单。通知列表和推送候选也排除内部纠错，不追撤已送达的设备通知。
+- **GET /client/shipments/track** 员工/管理员仍看原始轨迹（含 `internalCorrection`）。新发生的柜状态撤销、子单纠错删除和部分纠错卸柜在同一事务中另存父单级 `Shipment/CORRECTION` 审计。父单的 `corrections[]`（有才返回）只读展示操作时间、子单号、类型、作废轨迹或部分纠错件数，不能拿旧事件再次操作，不给客户或代理，不暴露原始审计 JSON。原撤销账本、删除与恢复权限不变。
+- 客户网页轨迹弹窗和已提交的运单查询跟随 shipping 消息并定期重查；编辑筛选条件不自动提交。手机网页详情前台每 10 秒、回前台重读，更新返回列表时的卡片。未登录/无权或运单消失清旧内容；临时断网保留上次成功结果并重试。
+- 部署顺序：先备份、应用 `20261218_internal_correction` 迁移，再切 API、网页。只回标 GZ8027721 已核实的那条纠错，核对记录 ID、所属运单、公司一致、时间和状态方向。不按备注、相邻时间或同柜批量推断；旧系统已删的子单不靠猜测重建。
+
+**ADR 草稿**：纠错用业务标记而非文案匹配；对外合并仅作用于查询，原始记录保留给内部。代价是旧数据需要逐条核实，新撤销增加按票审计。术语建议：内部纠错 = 修正误录的装柜或推进，非实物退仓，不构成客户物流节点。

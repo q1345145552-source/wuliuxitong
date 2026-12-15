@@ -1,5 +1,6 @@
 /** Execute the real /client/orders handler with an in-memory Prisma double. No DB/network/writes. */
 import assert from "node:assert/strict";
+import { customerTimeline } from "../apps/api/src/modules/shipments/customer-timeline";
 import fs from "node:fs";
 import ts from "typescript";
 import { requireRole, ok, fail } from "../apps/api/src/modules/core/http-utils";
@@ -73,7 +74,7 @@ let handler: any;
 const deps: Row = { app:{get(path: string, fn: any){assert.equal(path,"/client/orders"); handler=fn;}}, prisma, requireRole, ok, fail, EXCLUDE_FCL_ORDER,
   classifyClientStatusGroup:classifyStatusGroup, matchesShipmentListFilter,
   loadOrderTotalMetrics:async()=>new Map(), loadPartialAhead:async()=>new Map(), companyContainerNosForMasking:async()=>[],
-  sanitizeRemarkForClient:(v: any)=>v, decToNumber:(v: any)=>v, loadProductImagesForOrders:async()=>new Map(),loadOrderProducts:async()=>new Map() };
+  customerTimeline, sanitizeRemarkForClient:(v: any)=>v, decToNumber:(v: any)=>v, loadProductImagesForOrders:async()=>new Map(),loadOrderProducts:async()=>new Map() };
 new Function(...Object.keys(deps),compiled)(...Object.values(deps));
 async function call(query: Row, role="client", userId="one", companyId="co") {
   let status=0, body:any;

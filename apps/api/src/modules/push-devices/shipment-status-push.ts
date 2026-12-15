@@ -175,7 +175,7 @@ async function cleanOldMarks(now: Date): Promise<number> {
 async function pickNotifiable(ids: string[], now: Date): Promise<Candidate[]> {
   const since = now.getTime() - SHIPMENT_PUSH_WINDOW_MS;
   const logs = await prisma.statusLog.findMany({
-    where: { id: { in: ids }, toStatus: { in: NOTIFICATION_STATUSES }, shipment: { order: NOTIFIABLE_ORDER } },
+    where: { id: { in: ids }, internalCorrection: false, toStatus: { in: NOTIFICATION_STATUSES }, shipment: { order: NOTIFIABLE_ORDER } },
     // 只取要用的：运单号、父单号、货主。不取备注、下一站、操作人、柜号、品名、客户名字
     select: {
       id: true, companyId: true, toStatus: true, changedAt: true,
@@ -199,7 +199,7 @@ async function pickNotifiable(ids: string[], now: Date): Promise<Candidate[]> {
     select: {
       companyId: true, parentTrackingNo: true,
       order: { select: { companyId: true, clientId: true } },
-      statusLogs: { where: { toStatus: { in: NOTIFICATION_STATUSES } }, distinct: ["toStatus", "companyId"], select: { toStatus: true, companyId: true } },
+      statusLogs: { where: { internalCorrection: false, toStatus: { in: NOTIFICATION_STATUSES } }, distinct: ["toStatus", "companyId"], select: { toStatus: true, companyId: true } },
     },
   });
   const owner = (companyId: string, clientId: string) => `${companyId}\u0000${clientId}`;

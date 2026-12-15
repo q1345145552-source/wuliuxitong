@@ -1,3 +1,5 @@
+import { customerTimeline } from "../shipments/customer-timeline";
+import { guardLoadedModeEdit } from "../containers/loading-mode";
 // B-3 ~ B-7: 已从 node:sqlite 迁移到 Prisma + PostgreSQL（2026-05-18）
 import { DECIMAL_10_2, DECIMAL_10_3, DECIMAL_12_2, requireDecimal } from "../core/decimal-guard";
 import { PG_INT_MAX, parseNumericStrict, requireNonNegativeInt, requirePositiveInt } from "../core/int-guard";
@@ -869,12 +871,13 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${shipment.id} FOR UPDATE`;
         const s2 = await tx.shipment.findUnique({
           where: { id: shipment.id },
-          select: { currentStatus: true, trackingNo: true },
+          select: { currentStatus: true, trackingNo: true, transportMode: true, order: { select: { transportMode: true } } },
         });
         freshShipmentStatus = s2?.currentStatus ?? shipment.currentStatus;
         /* 2026-10-06「待入库」的单不从这里收货：它是到货通知转过来的、底稿在到货通知（审查抓到这是第四个能改它的口子）。
            用锁内重读的状态判断（CLAUDE.md 第 28 条）。 */
         if (freshShipmentStatus === PENDING_INBOUND) throw new BusinessError(PENDING_INBOUND_EDIT_ELSEWHERE_MESSAGE);
+        if (s2) await guardLoadedModeEdit(tx, auth.companyId, orderId, body.transportMode, [s2]);
         if (s2?.trackingNo) {
           // 父单已锁：装柜要改父单剩余量，拿不到这把锁就建不了新子单，这里读到的就是准数
           const loaded = await tx.shipment.aggregate({
@@ -1471,9 +1474,9 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
               // 跟员工端 / 管理员端 / 轨迹弹窗那三处的「运单的 ?? 订单的」口径不一样）
               transportMode: true,
               statusLogs: {
-                where: { NOT: [{ remark: null }, { remark: "" }] },
                 orderBy: { changedAt: "asc" },
                 select: {
+                  internalCorrection: true, nextStop: true,
                   remark: true,
                   changedAt: true,
                   fromStatus: true,
@@ -1538,7 +1541,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       // orderBy 已保证父单排在最前 + take:1，这里直接取即可
       const ship = o.shipments[0];
       const totalMetrics = totalMetricsByOrderId.get(o.id);
-      const logisticsRecords = (ship?.statusLogs ?? []).map((r) => ({
+      const logisticsRecords = customerTimeline(ship?.statusLogs ?? []).filter(r => r.remark).map((r) => ({
         remark: sanitizeRemarkForClient(r.remark ?? "", true, maskContainerNos),
         changedAt: r.changedAt.toISOString(),
         fromStatus: r.fromStatus,
@@ -2159,7 +2162,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       return;
     }
 
-    const transportMode = body.transportMode === "land" ? "land" : "sea";
+    const transportMode = body.transportMode === undefined ? undefined : body.transportMode === "land" ? "land" : "sea";
 
     let shipDate: string | null = null;
     if (body.shipDate !== undefined && body.shipDate !== null && String(body.shipDate).trim() !== "") {
@@ -2223,12 +2226,13 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       // trackingNo 可能已被并发编辑改掉，查子单合计要用锁内的值
       const lockedShipment = await tx.shipment.findFirst({
         where: { id: shipmentId, companyId: auth.companyId },
-        select: { trackingNo: true },
+        select: { trackingNo: true, transportMode: true, order: { select: { transportMode: true } } },
       });
       if (!lockedShipment) {
         // 预读到拿锁之间被并发硬删了 —— 跟锁函数内部一个语义，按 404 报
         throw new ShipmentsNotFoundError([shipmentId]);
       }
+      await guardLoadedModeEdit(tx, auth.companyId, curOrder.id, transportMode, [lockedShipment]);
       /* 锁里重查新号是不是被另一条到货通知登记着（修复第 3 轮）：事务外那次查完到这里，同事可能刚用这个号登记了一条。
          号锁在手，登记那边要么已经提交（这里查得到）、要么排在后面（它在锁里会查到这张运单的新号）。号没变照旧不查 */
       if (trackingNo !== lockedShipment.trackingNo) {

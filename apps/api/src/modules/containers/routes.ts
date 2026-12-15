@@ -1,3 +1,6 @@
+import { archivedCorrection, customerTimeline, type CustomerEvent } from "../shipments/customer-timeline";
+import { assertCargoMode, loadCargoModes, recordContainerMode } from "./loading-mode";
+import { requiresLoadingCheck } from "../../../../../packages/shared-types/loading-mode";
 import { partialAheadStatus } from "../../../../../packages/shared-types/shipment-status";
 import { customsClearedAtOf, familyContainers } from "./track-containers";
 import { deleteBlockedReasonOf, isCurrentStatusLog, isManagedLastmileLog } from "../shipments/managed-lastmile-log";
@@ -16,9 +19,9 @@ import { DEFAULT_STATUS_LABELS } from "../ai/ai-config-store";
 //           → ARRIVED → CUSTOMS → DELIVERING → SIGNED
 //   两个「延迟」是可跳过的中间态：正常走就是 SEALED → IN_TRANSIT → ARRIVED
 
-import { unloadAllItemsOfContainer } from "../shipments/unload-item";
+import { isCorrection, unloadAllItemsOfContainer } from "../shipments/unload-item";
 import { lockAndSyncParents, lockShipmentsChildrenFirst } from "../shipments/lock-shipments";
-import { Prisma } from "@prisma/client";
+import { Prisma, type StatusLog } from "@prisma/client";
 import { prisma } from "../../db/prisma";
 import { FCL_BLOCKED_MESSAGE } from "../core/fcl-scope";
 import { syncParentStatusFromChildren } from "../shipments/parent-status";
@@ -96,6 +99,7 @@ async function autoRestoreDeletedLogs(
         id: before.id, companyId: before.companyId, shipmentId: before.shipmentId,
         operatorId: before.operatorId, operatorRole: before.operatorRole, operatorName: before.operatorName ?? "",
         fromStatus: before.fromStatus, toStatus: before.toStatus, remark: before.remark ?? null, nextStop: before.nextStop ?? null,
+        internalCorrection: before.internalCorrection === true,
         changedAt: new Date(before.changedAt),
       } });
       await tx.auditLog.create({ data: {
@@ -220,8 +224,8 @@ const shipmentStatusZh = (status: string): string => SHIPMENT_STATUS_ZH[status] 
 /**
  * 撤销会不会把柜子和柜里的货退进两条不同的运输流程（2026-09-17，Codex 第三批第 4 轮）。
  *
- * 改运输方式只看柜子自己身上的证据（时间表、推进账本、开船/到港日期）。上线前推的老柜子只剩货的推进记录（sl_ctn_）时，
- * 那种记录上没记是哪个柜推的，改运输方式那边判不准，会放行；在撤销这一刻核对：柜子要退到的状态、柜里货要退回的状态，
+ * 改运输方式除了要核对柜内运单方式，判断柜子走过的步骤时只看柜子自己身上的证据（时间表、推进账本、开船/到港日期）。上线前推的老柜子只剩货的推进记录（sl_ctn_）时，
+ * 那种记录上没记是哪个柜推的，改运输方式那边判不准，不用它判断；在撤销这一刻核对：柜子要退到的状态、柜里货要退回的状态，
  * 有一个是「另一种运输方式才有」的就不撤，提示先把运输方式改回去（整柜撤销、撤销预览都用这一份）。
  * 柜子现在的状态本身就不在自己运输方式的流程里（改运输方式功能出现之前留下的乱数据），照原来的做法不拦。
  */
@@ -248,6 +252,37 @@ function crossFlowUndoMessage(
 
 type LedgerEntry = { id: string; shipmentId: string; fromStatus: string; toStatus: string; statusLogId: string | null };
 type LedgerShip = { id: string; trackingNo: string; currentStatus: string; parentTrackingNo: string | null };
+
+/** 柜级 UNDO 仍作撤销/恢复的依据。另存按票索引的历史明细，子单纠错删除或同号重建后，
+ * 员工仍能在原父单查到作废的船期。不按柜号查整柜审计，避免串入其他票。 */
+async function archiveUndoneTracking(
+  tx: Prisma.TransactionClient,
+  auth: { companyId: string; userId: string; role: string },
+  ships: LedgerShip[],
+  logs: StatusLog[],
+) {
+  if (!logs.length) return;
+  const byShip = new Map<string, StatusLog[]>();
+  for (const log of logs) {
+    const rows = byShip.get(log.shipmentId) ?? [];
+    rows.push(log);
+    byShip.set(log.shipmentId, rows);
+  }
+  const affected = ships.filter(s => byShip.has(s.id));
+  const parentNos = [...new Set(affected.flatMap(s => s.parentTrackingNo ? [s.parentTrackingNo] : []))];
+  const parents = parentNos.length ? await tx.shipment.findMany({
+    where: { companyId: auth.companyId, trackingNo: { in: parentNos } },
+    select: { id: true, trackingNo: true },
+  }) : [];
+  const parentIds = new Map(parents.map(s => [s.trackingNo, s.id]));
+  await tx.auditLog.createMany({ data: affected.map(s => ({
+    companyId: auth.companyId, actorId: auth.userId, actorRole: auth.role,
+    action: "CORRECTION", resourceType: "Shipment",
+    resourceId: (s.parentTrackingNo && parentIds.get(s.parentTrackingNo)) || s.id,
+    beforeJson: JSON.stringify({ kind: "undo", id: s.id, trackingNo: s.trackingNo, statusLogs: byShip.get(s.id) }),
+    remark: "撤销柜子推进 " + s.trackingNo,
+  })) });
+}
 
 /**
  * 按推进账本撤最近一笔时，哪些货跟着退、哪些不动（整柜撤销和撤销预览共用，口径不会走散）。
@@ -479,19 +514,23 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       return;
     }
 
-    const created = await prisma.container.create({
-      data: {
-        companyId: auth.companyId,
-        containerNo,
-        containerType,
-        carrierName: body.carrierName?.trim() || null,
-        loadingDate: body.loadingDate ? new Date(body.loadingDate) : null,
-        departureDate: body.departureDate ? new Date(body.departureDate) : null,
-        eta: body.eta ? new Date(body.eta) : null,
-        currentStatus: "LOADING",
-        transportMode,
-        remark: body.remark?.trim() || null,
-      },
+    const created = await prisma.$transaction(async (tx) => {
+      const box = await tx.container.create({
+        data: {
+          companyId: auth.companyId,
+          containerNo,
+          containerType,
+          carrierName: body.carrierName?.trim() || null,
+          loadingDate: body.loadingDate ? new Date(body.loadingDate) : null,
+          departureDate: body.departureDate ? new Date(body.departureDate) : null,
+          eta: body.eta ? new Date(body.eta) : null,
+          currentStatus: "LOADING",
+          transportMode,
+          remark: body.remark?.trim() || null,
+        },
+      });
+      await recordContainerMode(tx, auth, box);
+      return box;
     });
 
     ok(res, {
@@ -694,7 +733,11 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
           throw new BusinessError("这个柜刚刚被别人改了运输方式，本次推进没有执行，请刷新后再推");
         }
 
-        const freshItems = await tx.shipmentContainerItem.findMany({
+        const cargo = !container.isFcl && requiresLoadingCheck(nowStatus)
+          ? await loadCargoModes(tx, auth.companyId, container.id)
+          : null;
+        if (cargo) assertCargoMode(cargo, freshContainer.transportMode);
+        const freshItems = cargo ?? await tx.shipmentContainerItem.findMany({
           where: { containerId: container.id },
           select: { shipmentId: true },
         });
@@ -1110,7 +1153,8 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
           changed += ids.length;
         }
         const logIds = reverted.map((r) => r.logId).filter((v): v is string => !!v);
-        const deletedSnap = logIds.length > 0 ? await tx.statusLog.findMany({ where: { id: { in: logIds } } }) : [];
+        const deletedSnap = logIds.length > 0 ? await tx.statusLog.findMany({ where: { id: { in: logIds }, companyId: auth.companyId } }) : [];
+        await archiveUndoneTracking(tx, auth, ships, deletedSnap);
         const del = logIds.length > 0
           ? await tx.statusLog.deleteMany({ where: { id: { in: logIds }, companyId: auth.companyId } })
           : { count: 0 };
@@ -1254,7 +1298,6 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         const pushLogs = await tx.statusLog.findMany({
           where: pushLogWhere,
           orderBy: { id: "asc" },
-          select: { id: true, shipmentId: true, fromStatus: true },
         });
         const del = await tx.statusLog.deleteMany({ where: pushLogWhere });
         deletedLogs = del.count;
@@ -1279,8 +1322,9 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         }
         const lockedShipments = await tx.shipment.findMany({
           where: { id: { in: [...beforeThisPush.keys()] }, companyId: auth.companyId },
-          select: { id: true, trackingNo: true, currentStatus: true },
+          select: { id: true, trackingNo: true, currentStatus: true, parentTrackingNo: true },
         });
+        await archiveUndoneTracking(tx, auth, lockedShipments, pushLogs);
         const legacyReverted: Array<{ id: string; trackingNo: string; status: string }> = [];
 
         // 按状态分组批量更新，避免几十张运单发几十条 update
@@ -1406,6 +1450,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     if (!auth) return;
 
     const id = req.query.id?.trim();
+    const internalCorrection = isCorrection(req.query.reason);
     if (!id) {
       fail(res, 400, "BAD_REQUEST", "id is required");
       return;
@@ -1461,7 +1506,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
        * 现在走跟「卸柜」同一份实现（shipments/unload-item.ts），
        * 一份代码两处调用 —— 这个项目里「N 个入口只修了 M 个」已经犯过五六次。
        */
-      await unloadAllItemsOfContainer(tx, id, auth.companyId, { userId: auth.userId, role: auth.role, name: auth.name });
+      await unloadAllItemsOfContainer(tx, id, auth.companyId, { internalCorrection, userId: auth.userId, role: auth.role, name: auth.name }, req.query.cargoRevision);
       await tx.container.delete({ where: { id } });
     },
     /* 事务时长随柜里票数涨（每票十几条 SQL；9-29 起先把整柜运单锁齐、每票还要查父运单有没有排派送），
@@ -1615,7 +1660,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     const sanitizeRemark = (remark: string): string =>
       sanitizeRemarkForClient(remark, isClient, maskContainerNos);
 
-    type TrackLog = { id: string; fromStatus: string; toStatus: string; remark: string | null; nextStop?: string | null; changedAt: Date; operatorId: string; operatorRole: string; operatorName: string | null };
+    type TrackLog = { internalCorrection: boolean; id: string; fromStatus: string; toStatus: string; remark: string | null; nextStop?: string | null; changedAt: Date; operatorId: string; operatorRole: string; operatorName: string | null };
     /**
      * 显示当前状态的最后一条不给删（2026-09-17 老板拍板，删除只删记录不改状态）。
      * 按每票货自己的当前状态、自己的记录算 —— 父单页签里混着子单的记录，子单那条看子单的状态。
@@ -1624,22 +1669,12 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     const sameStatusCountOf = (logs: TrackLog[], currentStatus: string): number =>
       logs.filter((l) => l.toStatus === currentStatus).length;
     const mapLog = (
-      log: TrackLog,
+      log: TrackLog | CustomerEvent,
       trackingNo: string,
       owner: { currentStatus: string; sameStatusCount: number },
     ) => {
-      // 派送业务的记录本来就不给删，而且推错了要去尾端派送撤，不能提示去装柜管理 —— 不标
-      const managed = isManagedLastmileLog(log);
-      const isCurrentStatus = !managed && isCurrentStatusLog(log, owner.currentStatus, owner.sameStatusCount);
-      // 为什么不能删（2026-09-17）：lastmile 派送记录 / containerPush 柜子推进改了状态的记录 / currentStatus 当前状态最后一条
-      const deleteBlockedReason = deleteBlockedReasonOf(log, owner.currentStatus, owner.sameStatusCount);
-      return hideOperatorIdentity({
+      const fields = {
         trackingNo,
-        // 员工/管理员删「写错的一条」时要靠它定位；跟操作人一样，客户端不下发
-        id: isClient ? "" : log.id,
-        canDelete: !isClient && deleteBlockedReason === null,
-        // 员工/管理员的弹窗在不能删的那条上写原因（当前状态 / 柜子推进记录 / 派送记录）；客户不下发
-        ...(isClient ? {} : { isCurrentStatus, deleteBlockedReason }),
         fromStatus: log.fromStatus,
         toStatus: log.toStatus,
         remark: sanitizeRemark(log.remark ?? ""),
@@ -1647,6 +1682,19 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         // 这一格员工也是随手写的，柜号照样按号抹（2026-09-28，同 #2；整柜那边 9-24 起就抹了这一格）
         nextStop: sanitizeRemark(log.nextStop ?? ""),
         changedAt: log.changedAt.toISOString(),
+      };
+      // 客户只拿脱敏后的展示列，内部的删除资格和操作人处理只读原始日志。
+      if (isClient || !("id" in log)) return { ...fields, id: "", canDelete: false };
+      // 派送业务的记录本来就不给删，而且推错了要去尾端派送撤，不能提示去装柜管理 —— 不标
+      const managed = isManagedLastmileLog(log);
+      const isCurrentStatus = !managed && isCurrentStatusLog(log, owner.currentStatus, owner.sameStatusCount);
+      // 为什么不能删（2026-09-17）：lastmile 派送记录 / containerPush 柜子推进改了状态的记录 / currentStatus 当前状态最后一条
+      const deleteBlockedReason = deleteBlockedReasonOf(log, owner.currentStatus, owner.sameStatusCount);
+      return hideOperatorIdentity({
+        ...fields,
+        id: log.id,
+        canDelete: deleteBlockedReason === null,
+        isCurrentStatus, deleteBlockedReason, internalCorrection: log.internalCorrection,
         /**
          * 操作人是内部信息：只有超级管理员拿得到（2026-09-15 老板拍板，员工也不行）。
          * 原来只对客户清空，员工照样拿到名字、轨迹弹窗也显示。
@@ -1668,15 +1716,25 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     // 拆柜后的操作只会记在子单上（同步父单状态时并不写日志），不合并的话
     // 父单标签会出现「当前状态：已签收 / 暂无物流轨迹」这种自相矛盾的显示。
     // 每条都带上来源单号，前端据此标注是哪一件货。
+    // 客户端的合并/隐藏只影响本次响应。内部计数、删轨迹判断、撤销账本仍读原始记录。
+    const displayLogs = (logs: typeof shipment.statusLogs) => isClient ? customerTimeline(logs) : logs;
     const mergedTimeline = [
-      ...shipment.statusLogs.map((log) => mapLog(log, shipment.trackingNo, parentOwner)),
+      ...displayLogs(shipment.statusLogs).map((log) => mapLog(log, shipment.trackingNo, parentOwner)),
       ...childShipments.flatMap((cs) => {
         const owner = ownerOf(cs);
-        return cs.statusLogs.map((log) => mapLog(log, cs.trackingNo, owner));
+        return displayLogs(cs.statusLogs).map((log) => mapLog(log, cs.trackingNo, owner));
       }),
     ].sort((a, b) => a.changedAt.localeCompare(b.changedAt));
 
+    // 删除子单前保留下来的明细单独显示；同一子单号可能被重用，不能把旧数据合回当前子单。
+    const corrections = !isClient && !shipment.parentTrackingNo
+      ? (await prisma.auditLog.findMany({
+          where: { companyId: auth.companyId, resourceType: "Shipment", resourceId: shipment.id, action: "CORRECTION" },
+          select: { beforeJson: true, createdAt: true }, orderBy: { createdAt: "desc" },
+        })).flatMap(archivedCorrection)
+      : [];
     ok(res, {
+      ...(corrections.length ? { corrections } : {}),
       /** 前端据此决定要不要显示操作人等内部信息 */
       viewerRole: auth.role,
       trackingNo: shipment.trackingNo,
@@ -1745,7 +1803,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
             currentStatus: cs.currentStatus,
             timeline: (() => {
               const owner = ownerOf(cs);
-              return cs.statusLogs.map((log) => mapLog(log, cs.trackingNo, owner));
+              return displayLogs(cs.statusLogs).map((log) => mapLog(log, cs.trackingNo, owner));
             })(),
             // 这张子单自己的派送单（2026-09-28）；没有就是 null
             lastmile: formatLastmile(childLastmileByShipment.get(cs.id)),

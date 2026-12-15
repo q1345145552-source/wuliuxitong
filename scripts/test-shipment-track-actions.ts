@@ -3,6 +3,7 @@ process.env.NODE_ENV = "test";
 process.env.DATABASE_URL = "postgresql://blocked:blocked@127.0.0.1:1/never";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { customerTimeline } from "../apps/api/src/modules/shipments/customer-timeline";
 import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
@@ -92,6 +93,7 @@ const db: any = strict("prisma", {
   }),
   // 删除接口删之前把原记录存进 audit_logs（2026-09-17 推进账本）
   auditLog: strict("auditLog", {
+    async findMany(args: any) { return list("auditLog", audits, args); },
     async create(args: any) { audits.push(copy(args.data)); writes.push(`audit:${args.data.resourceId}`); return args.data; },
   }),
   statusLog: strict("statusLog", {
@@ -123,7 +125,7 @@ function trackModule(runEffects:boolean,requests:string[]=[]) {
  const result={exports:{} as any};const react=webRequire("react");
  const hooks={...react,useState:(initial:any)=>[initial,()=>{}],useCallback:(f:any)=>f,useEffect:(f:any)=>f()};
  const core={authHeaders:()=>({}),apiBaseUrl:()=>"http://fixture.invalid",parseApiResponse:async()=>({trackingNo:"T"}),fetchWithSession:async(url:string)=>{requests.push(url);return{}},apiRequest:async()=>{throw Error("Unexpected mutation")}};
- vm.runInNewContext(js,{module:result,exports:result.exports,URLSearchParams,console,
+ vm.runInNewContext(js,{module:result,exports:result.exports,URLSearchParams,AbortSignal,console,
    document:{getElementById:()=>null,createElement:()=>({remove(){}}),body:{appendChild(){}}},
    require:(id:string)=>id==="react"?(runEffects?hooks:react):id==="react-dom/client"?{createRoot:()=>({render:(element:any)=>element.type(element.props),unmount(){}})}:id.includes("core-api")?core:(id.startsWith(".")?createRequire(filename)(id):webRequire(id)),
  },{filename});return result.exports;
@@ -243,6 +245,43 @@ async function main() {
   const html=webRequire("react-dom/server").renderToStaticMarkup(react.createElement(mod.TrackContent,{data:r.data}));
   assert.equal((html.match(/>删除<\/button>/g)||[]).length,0);assert.equal((html.match(/装柜管理/g)||[]).length,0);
   const d=await call("POST /staff/shipments/track/delete-log",{logId:"sl_lm_1"});assert.equal(d.status,409);assert.match(d.raw.message,/尾端派送/);
+ });
+ check("旧整票纠错后不留错误装柜；实际退仓前后不合并，默认封柜不覆盖船期",async()=>{
+  const publicBase = { fromStatus: "inWarehouseCN", toStatus: "loaded", changedAt: new Date(0), remark: "预计17号到港", nextStop: "到港" };
+  const base = { ...publicBase, internalCorrection: false, id: "private-id", operatorId: "private-user", operatorName: "内部姓名" };
+  const seal = { ...base, fromStatus: "loaded", remark: "已封柜", nextStop: "" };
+  const unload = { ...seal, toStatus: "inWarehouseCN", remark: "卸柜退仓" };
+  const fresh = { ...base, remark: "新船期" };
+  const publicFresh = { ...publicBase, remark: "新船期" };
+  const publicReturn = { ...publicBase, fromStatus: "loaded", toStatus: "inWarehouseCN", remark: "卸柜退仓", nextStop: "" };
+  assert.deepEqual(customerTimeline([base, seal, {...unload, internalCorrection: true}, fresh]), [publicFresh]);
+  assert.deepEqual(customerTimeline([base, seal, unload, fresh]), [publicBase, publicReturn, publicFresh]);
+  assert.equal(seal.remark, "已封柜");
+ });
+ check("刷新队列：同时两条推送只补读一次，后台停读、回前台重读，关闭后终止在途操作",async()=>{
+  const source = fs.readFileSync("apps/web/src/modules/shipment/watch-tracking.ts","utf8");
+  const js = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  const mod: any = {};
+  const document = Object.assign(new EventTarget(), {visibilityState:"visible"});
+  const window = new EventTarget();
+  let timer: (() => void) | undefined;
+  vm.runInNewContext(js,{exports:mod,document,window,AbortController,
+    setTimeout:(fn:()=>void,ms:number)=>{assert.equal(ms,10000);timer=fn;return 1;},clearTimeout:()=>{timer=undefined;}});
+  let push!: () => void, complete!: () => void, unsubscribed=false;
+  const reads: AbortSignal[] = [];
+  const stop = mod.watchTracking((signal:AbortSignal)=>new Promise<void>(done=>{reads.push(signal);complete=done;}),{
+    live:true,subscribe:(refresh:()=>void)=>{push=refresh;return ()=>{unsubscribed=true;};},
+  });
+  const finish = async()=>{complete();await new Promise(resolve=>setImmediate(resolve));};
+  push();push();assert.equal(reads.length,1);
+  await finish();assert.equal(reads.length,2);
+  await finish();assert.ok(timer);
+  document.visibilityState="hidden";document.dispatchEvent(new Event("visibilitychange"));
+  push();assert.equal(reads.length,2);assert.equal(timer,undefined);
+  document.visibilityState="visible";document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(reads.length,3);
+  stop();await finish();window.dispatchEvent(new Event("focus"));
+  assert.ok(reads[2].aborted && unsubscribed);assert.equal(reads.length,3);assert.equal(timer,undefined);
  });
  check("真公开弹窗：长短单号均用trackingNo，显式内部ID用shipmentId",async()=>{
   for(const target of [{trackingNo:"SHORT001"},{trackingNo:"LONG202609120000000000000001"},{trackingNo:"中文 运单/001?x=1"},{shipmentId:"internal-id"}]) {
