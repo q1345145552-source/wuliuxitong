@@ -4,6 +4,7 @@ import { EARLY_WEBVIEW_GUARD } from "./early-webview-guard";
 import { MobileShell } from "./mobile-shell";
 import { CustomerMemoryBoundary } from "./customer-memory-boundary";
 import { LanguageProvider } from "./language-provider";
+import "./transitions.css";
 
 export const metadata: Metadata = { title: "Double H Cargo" };
 

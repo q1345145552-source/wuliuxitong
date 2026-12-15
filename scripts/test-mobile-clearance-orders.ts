@@ -217,7 +217,8 @@ async function main() {
     // Round 75's "Submit inquiry" success button goes straight to the new inquiry's conversation.
     const detail = read("clearance/products/[id]/page.tsx");
     assert.match(detail, /setInquiryId\(await submitClearanceInquiry\(product\.id, Number\(qty\)\)\);/);
-    assert.match(detail, /router\.push\(inquiryId \? clearanceInquiryPath\(inquiryId\) : CLEARANCE_INQUIRIES_PATH\)\}>\{t\("clearanceOpenInquiryChat"\)\}/);
+    // Round 82 follow-up: the same push, now inside the shell's forward slide (navigateWithTransition).
+    assert.match(detail, /navigateWithTransition\("forward", \(\) => router\.push\(inquiryId \? clearanceInquiryPath\(inquiryId\) : CLEARANCE_INQUIRIES_PATH\)\)\}>\{t\("clearanceOpenInquiryChat"\)\}/);
   });
 
   await check("询单对话：用消息页的组件（输入栏、键盘、日期分段、长按菜单、发图、发送中 / 失败重发）；没有关联运单；菜单只有复制；客服叫 Double H；结束的只能看", () => {

@@ -301,7 +301,9 @@ assert.equal(images.length, 1); assert.equal(images[0].src, "/images/one.jpg");
       <h2>{t("bannerTitle").split("<br>").map((line) => <span key={line}>{line}</span>)}</h2>
       <p>{t("bannerBody")}</p>
       <div className={styles.freightArt}><FreightArt /></div>
-    </section>} />`), "the original banner is unchanged and is the fallback");
+    </section>} memory={banner} />`), "the original banner is unchanged and is the fallback");
+  // Round 82 changed the line above: home also hands the carousel its session memory (memory={banner}), so coming back home
+  // shows the pictures at once instead of the original banner first. The original banner and its role as fallback are unchanged.
   for (const file of ["home-banner.tsx", "home-banner-data.ts"]) {
     const source = readFileSync(`apps/web/src/app/m/${file}`, "utf8");
     assert.doesNotMatch(source, /\b(alert|confirm|prompt)\(|window\.open|location\.(href|assign|replace)|dangerouslySetInnerHTML/, `${file}: no dialogs, no outside navigation`);

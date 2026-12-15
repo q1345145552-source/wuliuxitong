@@ -9,7 +9,11 @@
    page is scrolled, the box must follow in the same frame. */
 .chat[data-glide] { transition: height .25s cubic-bezier(.2, .8, .2, 1), padding-bottom .25s cubic-bezier(.2, .8, .2, 1); }
 @media (prefers-reduced-motion: reduce) { .chat[data-glide] { transition: none; } }
-:global(.xt-keyboard-open) .chat, :global(.dh-chat-keyboard) .chat { padding-bottom: 0; }
+/* Keyboard: no room for the tabs. Android app 1.2 shrinks the page frame by frame; until the app shell's
+   xt-keyboard-open arrives, the tabs' room shrinks with the page (--chat-shrink, chat-viewport.ts) so the bar
+   never jumps when the tabs go or come back. */
+:global(.xt-keyboard-open) .chat { padding-bottom: 0; }
+:global(.dh-chat-keyboard) .chat { padding-bottom: max(0px, calc(var(--chat-nav, calc(71px + env(safe-area-inset-bottom, 0px))) - var(--chat-shrink, 9999px))); }
 .top { flex-shrink: 0; display: flex; align-items: center; gap: 10px; min-height: calc(48px + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); background: #24394e; color: #fff; }
 .top h1 { margin: 0; min-width: 0; font-size: 16px; font-weight: 700; line-height: 1.3; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .logo { flex-shrink: 0; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #c68a4c; color: #fff; font: 800 15px/1 Arial, sans-serif; box-shadow: 0 0 0 2px #ead9c3; }
@@ -74,8 +78,9 @@
 .dialog { width: min(100%, 360px); border-radius: 16px; padding: 20px; background: #fff; }
 .dialog h3 { font-size: 18px; margin: 0 0 12px; }
 .dialog button { margin: 5px; }
-.thumbnail { display: block; width: 220px; max-width: 100%; padding: 0 !important; border: 0 !important; overflow: hidden; }
-.thumbnail img { display: block; width: 100%; max-height: 260px; object-fit: contain; }
+/* Round 82: the picture's room is fixed (a 220px square, the photo fitted inside), so loading it never pushes the chat. */
+.thumbnail { display: block; width: 220px; max-width: 100%; aspect-ratio: 1 / 1; padding: 0 !important; border: 0 !important; overflow: hidden; background: #e9eef2 !important; }
+.thumbnail img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .preview { display: block; max-width: 100%; width: 140px; max-height: 120px; object-fit: contain; border-radius: 8px; }
 .shipment { display: flex; flex-direction: column; gap: 4px; width: 220px; max-width: 100%; min-width: 0; padding: 8px; border: 1px solid #d8c09f; border-radius: 9px; background: #fffaf4; color: #24394e; text-decoration: none; white-space: normal; overflow-wrap: anywhere; box-sizing: border-box; font-size: 13px; }
 .shipment strong { font-size: 14px; }
@@ -90,3 +95,14 @@
 .pickShipment .shipment { width: 100%; }
 .fullImage { width: 100%; height: 100dvh; max-height: 100dvh; max-width: 100%; background: #10202f; border: 0; border-radius: 0; }
 .fullImage img { display: block; width: 100%; height: calc(100% - 65px); object-fit: contain; }
+/* Round 82 follow-up: grey bubbles while a conversation loads the first time (chat-skeleton.tsx). One grey line per text
+   line (14px × 1.7 = 24px), inside the real row / bubble boxes, so the messages replace them without moving anything. */
+.skeleton { pointer-events: none; }
+.skeleton .bubble { width: 100%; }
+.boneBubble { background: #fff; border-color: #e9eef2; }
+.mine .boneBubble { background: #f3ebe0; border-color: #eadbc7; }
+.bone { display: block; height: 10px; margin: 7px 0; border-radius: 5px; background: #e3e9ee; }
+.mine .bone { background: #e6d6c0; }
+.boneAvatar { border-radius: 50%; background: #e3e9ee; }
+@media (prefers-reduced-motion: no-preference) { .skeleton .bone, .boneAvatar { animation: chatBonePulse 1.2s ease-in-out infinite; } }
+@keyframes chatBonePulse { 50% { opacity: .55; } }

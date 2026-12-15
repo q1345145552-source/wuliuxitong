@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { navigateWithTransition } from "./mobile-shell";
 import { useLanguage } from "./language-provider";
 import { useHomeQuery } from "./home-query-provider";
 import { useDemoState } from "./demo-state";
@@ -16,7 +17,7 @@ import styles from "./page.module.css";
 
 export default function MobileHome() {
   const { t } = useLanguage();
-  const { query, setQuery } = useHomeQuery();
+  const { query, setQuery, banner } = useHomeQuery();
   const { setList } = useDemoState();
   const tooShort = !!query.trim() && query.trim().length < 4;
   const router = useRouter();
@@ -27,7 +28,7 @@ export default function MobileHome() {
     const number = query.trim();
     if (tooShort) return;
     setList({ query: number, source: number, filter: "all", warehouse: "", scroll: 0 });
-    router.push(`/m/orders?q=${encodeURIComponent(number)}`);
+    navigateWithTransition("forward", () => router.push(`/m/orders?q=${encodeURIComponent(number)}`));
   }
 
   if (!customer) return null;
@@ -52,7 +53,7 @@ export default function MobileHome() {
       <h2>{t("bannerTitle").split("<br>").map((line) => <span key={line}>{line}</span>)}</h2>
       <p>{t("bannerBody")}</p>
       <div className={styles.freightArt}><FreightArt /></div>
-    </section>} />
+    </section>} memory={banner} />
     <nav className={styles.serviceGrid} aria-label={t("services")}>
       {mobileServices.map((service) => service.open ? <Link key={service.path} href={`/m/${service.path}`}>
         <span className={`${styles.serviceIcon} ${styles[service.tone]}`}><ServiceIcon name={service.icon} /></span>

@@ -61,3 +61,10 @@
 /* The first thing under the slim bar sits 14px below it (no extra margin on top of the padding). */
 .content > :first-child:not(.srOnly), .content > .srOnly:first-child + *, .content > .srOnly:first-child + form > :first-child { margin-top:0; }
 .content > .srOnly + .topAction { margin:-10px 0 -10px; }
+/* Round 82: placeholders the size of the real content (grey bars on the same cards), replaced in place when data arrives. */
+.bone { display:inline-block; vertical-align:middle; height:.9em; max-width:100%; border-radius:4px; background:#e3e9ee; }
+.hero .bone { background:#3a5168; }
+.skeleton { pointer-events:none; }
+.switchSkeleton { flex-shrink:0; width:48px; height:28px; border-radius:14px; background:#e3e9ee; }
+@media (prefers-reduced-motion: no-preference) { .bone, .switchSkeleton { animation:dhBonePulse 1.2s ease-in-out infinite; } }
+@keyframes dhBonePulse { 50% { opacity:.55; } }

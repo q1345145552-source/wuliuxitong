@@ -148,6 +148,7 @@
     "test:mobile-clearance-orders": "tsx scripts/test-mobile-clearance-orders.ts",
     "test:mobile-chat-composer": "tsx scripts/test-mobile-chat-composer.ts",
     "test:mobile-topbar": "tsx scripts/test-mobile-topbar.ts",
+    "test:mobile-page-transitions": "tsx scripts/test-mobile-page-transitions.ts",
     "test:mobile-chat-list": "tsx scripts/test-mobile-chat-list.ts",
     "test:mobile-notification-unread": "tsx scripts/test-mobile-notification-unread.ts",
     "test:mobile-notifications-page": "tsx scripts/test-mobile-notifications-page.ts",

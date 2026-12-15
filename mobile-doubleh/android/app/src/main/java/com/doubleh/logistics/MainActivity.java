@@ -98,5 +98,7 @@ public class MainActivity extends BridgeActivity {
         systemBars.setAppearanceLightNavigationBars(false);
         // 上传图片时「拍照 / 相册」都能选（见 XtWebChromeClient）；其余行为照 Capacitor 原来的
         if (bridge != null) bridge.getWebView().setWebChromeClient(new XtWebChromeClient(bridge));
+        // 键盘弹出 / 收起时网页窗口底部留白跟着键盘动画逐帧走（第 80b 轮，见 KeyboardFollow）；旧本地页不需要
+        if (bridge != null) KeyboardFollow.install(getWindow().getDecorView(), bridge.getWebView());
     }
 }

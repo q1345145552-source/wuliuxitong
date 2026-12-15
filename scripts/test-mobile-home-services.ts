@@ -82,6 +82,8 @@ function renderHome(language: "th" | "en", services: unknown = mobileServices): 
       if (name === "./customer-session") return { readCustomerSession: () => ({ userId: "QA001" }) };
       if (name === "./services") return { mobileServices: services };
       if (name === "./home-art") return { FreightArt: () => null, ServiceIcon: ({ name: icon }: { name: string }) => React.createElement("svg", { "data-icon": icon }) };
+      // Round 82 follow-up: the home search goes through the shell's slide animation; here it just navigates.
+      if (name === "./mobile-shell") return { navigateWithTransition: (_kind: string, go: () => void) => go() };
       if (name === "./page.module.css") return { __esModule: true, default: css };
       return webRequire(name);
     },

@@ -9,15 +9,17 @@ import {
   type ClearanceItem,
 } from "../clearance-data";
 import { emptyClearanceCache, useClearanceState } from "./clearance-state";
-import { ClearanceTabs, LoginPrompt } from "./clearance-ui";
+import { ClearanceTabs, LoginPrompt, showIfLoaded, showLoaded } from "./clearance-ui";
 import { NewArrivalsBanner } from "./new-arrivals-banner";
 import s from "./clearance.module.css";
+import { restorePageScroll } from "../mobile-shell";
 
 /** Square main picture, centre-cropped; a picture that cannot be loaded shows "No product image" instead of a broken icon. */
 function Thumb({ src }: { src: string | null }) {
   const { t } = useLanguage();
   const [failed, setFailed] = useState<string | null>(null);
-  return <span className={s.thumb}>{src && failed !== src ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} /> : <span className={s.noImage}>{t("clearanceNoImage")}</span>}</span>;
+  // Round 82: the square is reserved; the picture fades in once loaded (at once if it is already in the cache).
+  return <span className={s.thumb}>{src && failed !== src ? <img src={src} alt="" loading="lazy" decoding="async" ref={showIfLoaded} onLoad={showLoaded} onError={() => setFailed(src)} /> : <span className={s.noImage}>{t("clearanceNoImage")}</span>}</span>;
 }
 
 /**
@@ -42,7 +44,7 @@ export default function ClearanceListPage() {
 
   // Coming back from a product: put the list where it was.
   useLayoutEffect(() => {
-    const frame = requestAnimationFrame(() => window.scrollTo(0, scroll));
+    const frame = requestAnimationFrame(() => restorePageScroll(scroll));
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -139,9 +141,14 @@ export default function ClearanceListPage() {
       <button type="button" className={s.refresh} onClick={refresh} disabled={loading}>{t("clearanceRefresh")}</button>
     </div>
     <NewArrivalsBanner signedIn={signedIn} />
-    <div className={s.grid}>{visible.items.map(card)}</div>
+    <div className={s.grid}>{visible.items.map(card)}{/* Round 82: grey cards of the real size while the first page loads. */}
+      {!visible.items.length && !visible.error && (loading || visible.page === 0) && [0, 1, 2, 3].map(n => <div key={n} className={`${s.card} ${s.skeleton}`} data-skeleton="" aria-hidden="true">
+        <span className={s.thumb} />
+        <span className={s.cardText}><strong className={s.cardName}><i className={s.bone} style={{ width: "85%" }} /></strong><span className={s.price}><i className={s.bone} style={{ width: "5em" }} /></span>
+          {signedIn && <><span className={s.meta}><i className={s.bone} style={{ width: "70%" }} /></span><span className={s.meta}><i className={s.bone} style={{ width: "60%" }} /></span></>}</span>
+      </div>)}</div>
     {visible.error ? <div className={s.empty} role="alert"><p>{t("clearanceFailed")}</p><button type="button" className={s.secondaryButton} onClick={() => loadMore.current?.()}>{t("sessionRetry")}</button></div>
-      : loading || visible.page === 0 ? <p className={s.status} role="status" aria-busy="true">{t("clearanceLoading")}</p>
+      : loading || visible.page === 0 ? <p className={visible.items.length ? s.status : s.visuallyHidden} role="status" aria-busy="true">{t("clearanceLoading")}</p>
       : empty ? <section className={s.empty}><h2>{t(categoryId ? "clearanceEmptyCategory" : "clearanceEmpty")}</h2><p>{t("clearanceEmptyHint")}</p></section>
       : !hasMore ? <p className={s.status} role="status">{t("ordersEnd")}</p> : null}
     <div ref={sentinel} aria-hidden="true" />

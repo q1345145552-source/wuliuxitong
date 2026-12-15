@@ -8,6 +8,33 @@ import s from "./clearance.module.css";
 /** Closing the banner is remembered on this phone only (not per account): it never comes back here. */
 export const NEW_ARRIVALS_BANNER_KEY = "double-h.clearance-new-arrivals-banner";
 
+/**
+ * Round 82: what the banner decided last time in this App session (kept on window, like the rest of the page memory, for
+ * as long as the App stays open). Coming back to the list then shows it, or not, at once instead of pushing the products
+ * down a moment later. It is still checked again with the server each time.
+ */
+type BannerMemo = { on: boolean | null };
+/**
+ * Round 82 follow-up: the last answer ("1" new arrivals on, "0" off) is also kept on this phone, so the first visit after
+ * opening the App again already knows: no hidden room that then folds away for someone who turned it on. Only the very
+ * first visit on a phone (nothing kept yet) still keeps the room until the answer comes. The server is asked every time,
+ * and its answer replaces what was kept.
+ */
+export const NEW_ARRIVALS_ON_KEY = "double-h.clearance-new-arrivals-on";
+function memo(): BannerMemo {
+  const host = window as unknown as { __dhNewArrivalsBanner?: BannerMemo };
+  if (!host.__dhNewArrivalsBanner) {
+    let kept: string | null = null;
+    try { kept = window.localStorage.getItem(NEW_ARRIVALS_ON_KEY); } catch { /* Storage refused: as if never known. */ }
+    host.__dhNewArrivalsBanner = { on: kept === "1" ? true : kept === "0" ? false : null };
+  }
+  return host.__dhNewArrivalsBanner;
+}
+function remember(on: boolean) {
+  memo().on = on;
+  try { window.localStorage.setItem(NEW_ARRIVALS_ON_KEY, on ? "1" : "0"); } catch { /* Kept for this App session only. */ }
+}
+
 function closedHere(): boolean {
   try { return window.localStorage.getItem(NEW_ARRIVALS_BANNER_KEY) === "closed"; } catch { return false; }
 }
@@ -22,8 +49,10 @@ function closedHere(): boolean {
 export function NewArrivalsBanner({ signedIn }: { signedIn: boolean }) {
   const { t } = useLanguage();
   const { status } = useSyncExternalStore(subscribePush, getPushSnapshot, getServerPushSnapshot);
-  const [closed, setClosed] = useState(true);
-  const [on, setOn] = useState<boolean | null>(null);
+  const [closed, setClosed] = useState(() => typeof window === "undefined" || closedHere());
+  const [on, setOn] = useState<boolean | null>(() => typeof window === "undefined" ? null : memo().on);
+  const fresh = useRef(false);
+  const [unknown, setUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [denied, setDenied] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -32,14 +61,20 @@ export function NewArrivalsBanner({ signedIn }: { signedIn: boolean }) {
   useEffect(() => { setClosed(closedHere()); }, []);
 
   const eligible = signedIn && status !== "off" && !closed;
+  useEffect(() => { if (on !== null) remember(on); }, [on]);
   useEffect(() => {
-    if (!eligible || on !== null) return;
+    if (!eligible || fresh.current) return;
     const controller = new AbortController();
-    fetchPushPreferences(controller.signal).then(value => { if (!controller.signal.aborted) setOn(value.newArrivals); })
-      .catch(() => undefined); // Unknown: show nothing rather than ask someone who already turned it on.
+    fetchPushPreferences(controller.signal).then(value => { if (!controller.signal.aborted) { fresh.current = true; setOn(value.newArrivals); } })
+      .catch(() => { if (!controller.signal.aborted) setUnknown(true); }); // Unknown: show nothing rather than ask someone who already turned it on.
     return () => controller.abort();
-  }, [eligible, on]);
+  }, [eligible]);
 
+  // Round 82: the first time in a session the answer is still on its way: keep the banner's room (it shows by default,
+  // new arrivals start switched off), so the products underneath do not jump down when it appears.
+  if (eligible && on === null && !unknown) return <section className={s.pushBanner} style={{ visibility: "hidden" }} aria-hidden="true" data-skeleton="">
+    <p>{t("clearancePushBanner")}</p><div><button type="button" tabIndex={-1} disabled>{t("pushTurnOn")}</button><button type="button" className={s.pushBannerClose} tabIndex={-1} disabled>×</button></div>
+  </section>;
   if (!eligible || on !== false) return null;
 
   async function turnOn() {

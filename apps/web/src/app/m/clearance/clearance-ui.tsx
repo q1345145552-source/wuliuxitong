@@ -99,9 +99,38 @@ export function ClearanceTabs({ current, guest = false }: { current: string; gue
   </>;
 }
 
+/** Round 82: pictures stay transparent until loaded (data-loaded), so they fade in instead of painting line by line. */
+export function showIfLoaded(image: HTMLImageElement | null) {
+  if (image?.complete && image.naturalWidth > 0) image.dataset.loaded = "";
+}
+export function showLoaded(event: { currentTarget: HTMLImageElement }) {
+  event.currentTarget.dataset.loaded = "";
+}
+
 /** Square product thumbnail for the inquiry and bill lists: the main picture, or "No product image". */
 export function ClearanceThumb({ src, className }: { src: string | null; className?: string }) {
   const { t } = useLanguage();
   const [failed, setFailed] = useState<string | null>(null);
-  return <span className={className ?? s.smallThumb}>{src && failed !== src ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} /> : <span className={s.noImage}>{t("clearanceNoImage")}</span>}</span>;
+  return <span className={className ?? s.smallThumb}>{src && failed !== src ? <img src={src} alt="" loading="lazy" decoding="async" ref={showIfLoaded} onLoad={showLoaded} onError={() => setFailed(src)} /> : <span className={s.noImage}>{t("clearanceNoImage")}</span>}</span>;
+}
+
+/**
+ * Round 82 follow-up: My inquiries / My bills while the first page loads: grey rows built from the real row's boxes
+ * (68px picture, title, quantity or date line, status chip line, and the amount for bills). Screen readers still hear the loading text.
+ */
+export function ListSkeleton({ label, amount = false }: { label: string; amount?: boolean }) {
+  return <>
+    <p className={s.visuallyHidden} role="status" aria-busy="true">{label}</p>
+    <div className={`${s.rows} ${s.skeleton}`} data-skeleton="" aria-hidden="true">
+      {[0, 1, 2].map(n => <div key={n} className={s.row}>
+        <span className={s.smallThumb} />
+        <span className={s.rowText}>
+          <strong className={s.rowTitle}><i className={s.bone} style={{ width: n === 1 ? "55%" : "75%" }} /></strong>
+          <span className={s.rowMeta}><i className={s.bone} style={{ width: "8em" }} /></span>
+          <span className={s.rowMeta}><i className={`${s.bone} ${s.chipBone}`} /></span>
+        </span>
+        {amount && <span className={s.rowSide}><i className={s.bone} style={{ width: "4.5em" }} /></span>}
+      </div>)}
+    </div>
+  </>;
 }
