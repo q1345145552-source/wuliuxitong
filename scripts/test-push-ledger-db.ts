@@ -58,6 +58,9 @@ async function main(): Promise<void> {
   const routes = new Map<string, Function>();
   const app: any = {};
   for (const m of ["get", "post", "put", "patch", "delete"]) app[m] = (p: string, h: Function) => routes.set(`${m.toUpperCase()} ${p}`, h);
+  (await import("../apps/api/src/modules/admin/routes")).registerAdminRoutes(app);
+  (await import("../apps/api/src/modules/orders/routes")).registerOrderRoutes(app);
+  (await import("../apps/api/src/modules/client-notifications/routes")).registerClientNotificationRoutes(app);
   (await import("../apps/api/src/modules/shipments/routes")).registerShipmentRoutes(app);
   (await import("../apps/api/src/modules/containers/routes")).registerContainerRoutes(app);
   (await import("../apps/api/src/modules/loading-manifests/routes")).registerLoadingManifestRoutes(app);
@@ -99,18 +102,18 @@ async function main(): Promise<void> {
 
   let seq = 0;
   const uniq = (tag: string) => `ZZLG${tag}${Date.now().toString(36).toUpperCase()}${seq++}`;
-  async function seedShipment(pieces = 3): Promise<string> {
+  async function seedShipment(pieces = 3, mode = "sea"): Promise<string> {
     const trackingNo = uniq("T");
     const orderId = `${P}o_${trackingNo}`;
     await pm.order.create({ data: {
       id: orderId, companyId: CO, clientId: `${P}client`, warehouseId: `${P}wh`, itemName: "测试鞋",
-      productQuantity: pieces, packageCount: pieces, packageUnit: "箱", transportMode: "sea",
+      productQuantity: pieces, packageCount: pieces, packageUnit: "箱", transportMode: mode,
       receiverNameTh: "测试收货人", receiverPhoneTh: "000", receiverAddressTh: "测试地址",
     } });
     const id = `${P}s_${trackingNo}`;
     await pm.shipment.create({ data: {
       id, companyId: CO, orderId, trackingNo, currentStatus: "inWarehouseCN", warehouseId: `${P}wh`,
-      packageCount: pieces, volumeM3: 0.2 * pieces, weightKg: 10 * pieces, transportMode: "sea",
+      packageCount: pieces, volumeM3: 0.2 * pieces, weightKg: 10 * pieces, transportMode: mode,
     } });
     await pm.statusLog.create({ data: {
       id: `sl_new_${Date.now()}_${seq++}_${P}`, companyId: CO, shipmentId: id, operatorId: STAFF.userId, operatorRole: "staff", operatorName: STAFF.name,
@@ -118,9 +121,9 @@ async function main(): Promise<void> {
     } });
     return trackingNo;
   }
-  const newBox = async (): Promise<{ id: string; no: string }> => {
+  const newBox = async (mode = "sea"): Promise<{ id: string; no: string }> => {
     const no = uniq("BOX");
-    const id = (await must("POST /staff/loading-manifests", STAFF, { warehouse: `${P}wh`, transportMode: "sea", containerNo: no })).manifest.id;
+    const id = (await must("POST /staff/loading-manifests", STAFF, { warehouse: `${P}wh`, transportMode: mode, containerNo: no })).manifest.id;
     return { id, no };
   };
   async function load(boxId: string, trackingNo: string): Promise<string> {
@@ -157,6 +160,223 @@ async function main(): Promise<void> {
     await cleanup();
     for (const u of [STAFF, ADMIN]) await pm.user.create({ data: { id: u.userId, companyId: CO, role: u.role, name: u.name, phone: "000", status: "active" } });
     await pm.user.create({ data: { id: `${P}client`, companyId: CO, role: "client", name: "测试客户", phone: "000", status: "active" } });
+
+    console.log("\n【客户轨迹与内部明细分离】");
+    {
+      const client = { userId: P + "client", companyId: CO, role: "client" as const, name: "测试客户" };
+      const track = (trackingNo: string, who: Auth = client) => must("GET /client/shipments/track", who, {}, { trackingNo });
+      const no = await seedShipment();
+      const box = await newBox();
+      const child = await load(box.id, no);
+      await must("POST /admin/containers/status", ADMIN, { id: box.id, toStatus: "SEALED", remark: "预计17号到港" });
+      const pub = await track(no);
+      const direct = await track(child);
+      const staff = await track(no, STAFF); const admin = await track(no, ADMIN);
+      const loaded = (logs: Row[]) => logs.filter(t => t.toStatus === "loaded");
+      expect("父单合并页、子单页、直接查子单均只显示一次装柜并保留船期；内部仍两条", () => {
+        for (const logs of [pub.timeline, pub.children[0].timeline, direct.timeline]) {
+          assert.equal(loaded(logs).length, 1); assert.equal(loaded(logs)[0].remark, "预计17号到港");
+          assert.equal(loaded(logs)[0].nextStop, "装船开船");
+          assert.ok(!JSON.stringify(logs).includes(box.no));
+        }
+        for (const full of [staff, admin]) assert.equal(loaded(full.timeline).length, 2);
+      });
+      await must("POST /admin/containers/status/undo", ADMIN, { id: box.id });
+      const afterUndo = await track(no);
+      expect("撤封后装入柜子的基础记录仍在，已撤船期消失", () => {
+        assert.equal(loaded(afterUndo.timeline).length, 1); assert.ok(!JSON.stringify(afterUndo).includes("预计17号到港"));
+      });
+      const detail = await must("GET /staff/loading-manifests/detail", STAFF, {}, { id: box.id });
+      const stale = await call("DELETE /admin/containers", ADMIN, {}, { id: box.id, reason: "correction", cargoRevision: "outdated" });
+      expect("删柜前核对已确认过的货物，不能将新增的货一起标为纠错", () => {
+        assert.ok(detail.cargoRevision); assert.equal(stale.status, 409);
+      });
+      await must("DELETE /admin/containers", ADMIN, {}, { id: box.id, reason: "correction", cargoRevision: detail.cargoRevision });
+      const stored = await pm.statusLog.findFirst({ where: { shipmentId: P + "s_" + no, fromStatus: "loaded", toStatus: "inWarehouseCN" } });
+      const corrected = await track(no);
+      const internal = await Promise.all([track(no, STAFF), track(no, ADMIN)]);
+      const orders = await must("GET /client/orders", client, {}, { trackingNo: no });
+      const notifications = await must("GET /client/notifications", client);
+      expect("纠错退仓只给内部，客户订单备注、轨迹、通知不泄露，真实入库保留", () => {
+        assert.ok(stored?.internalCorrection);
+        assert.ok(!("corrections" in corrected));
+        for (const full of internal) {
+          const unloaded = full.corrections.find((c: Row) => c.kind === "unload");
+          const undone = full.corrections.find((c: Row) => c.kind === "undo");
+          assert.equal(unloaded.trackingNo, child);
+          assert.equal(unloaded.events[0].toStatus, "loaded");
+          assert.equal(undone.trackingNo, child);
+          assert.equal(undone.events[0].remark, "预计17号到港");
+          assert.ok(!JSON.stringify(full.corrections).includes("operatorId"));
+        }
+        assert.equal(corrected.currentStatus, "inWarehouseCN"); assert.equal(corrected.timeline.length, 1);
+        assert.ok(orders.items.length > 0); assert.ok(!JSON.stringify(orders).includes("已从柜子卸下"));
+        assert.ok(!notifications.items.some((n: Row) => n.id === stored.id));
+        for (const full of internal) assert.ok(full.timeline.some((t: Row) => t.id === stored.id && t.internalCorrection));
+      });
+      const next = await newBox();
+      const second = await load(next.id, no);
+      await must("POST /admin/containers/status", ADMIN, { id: next.id, toStatus: "SEALED", remark: "预计21号到" });
+      const fresh = await track(no);
+      expect("纠错后重新装柜：只剩真实入库及新船期，内部纠错不穿透", () => {
+        assert.deepEqual(fresh.timeline.map((t: Row) => t.toStatus), ["inWarehouseCN", "loaded"]);
+        assert.ok(!JSON.stringify(fresh).includes("预计17号到港"));
+        assert.equal(fresh.timeline[1].trackingNo, second); assert.equal(fresh.timeline[1].remark, "预计21号到");
+      });
+      await must("POST /admin/containers/status/undo", ADMIN, { id: next.id });
+      const item = await pm.shipmentContainerItem.findFirst({ where: { containerId: next.id } });
+      const remove = (reason: string) => call("POST /staff/loading-manifests/remove-shipment", STAFF, { itemId: item.id, reason }, { id: next.id });
+      const bad = await remove("other");
+      const ok = await remove("return");
+      const real = await track(no);
+      expect("非法原因不能卸柜；真实退仓不被历史纠错误伤", () => {
+        assert.equal(bad.status, 400); assert.equal(ok.status, 200);
+        assert.equal(real.timeline.filter((t: Row) => t.remark.includes("卸下")).length, 1);
+      });
+
+      const split = await seedShipment(5);
+      const a = await newBox(); const b = await newBox();
+      await must("POST /staff/loading-manifests/add-shipment", STAFF, { trackingNo: split, pieceCount: 2 }, { id: a.id });
+      await load(b.id, split);
+      for (const id of [a.id, b.id]) await must("POST /admin/containers/status", ADMIN, { id, toStatus: "SEALED" });
+      const separate = await track(split);
+      expect("两柜的装柜分别合并，不把不同子单合并为一条", () => {
+        assert.equal(separate.children.length, 2);
+        assert.equal(new Set(loaded(separate.timeline).map(t => t.trackingNo)).size, 2);
+        assert.equal(loaded(separate.timeline).length, 2);
+        for (const c of separate.children) assert.equal(loaded(c.timeline).length, 1);
+      });
+      await must("POST /admin/containers/status/undo", ADMIN, { id: b.id });
+      const part = await pm.shipmentContainerItem.findFirst({ where: { containerId: b.id } });
+      const partial = (expectedPieces: number) => call("POST /staff/loading-manifests/remove-shipment", STAFF, {
+        itemId: part.id, reason: "correction", pieceCount: 1, expectedPieces,
+      }, { id: b.id });
+      const changed = await partial(99);
+      const accepted = await partial(3);
+      const outside = await track(split); const inside = await track(split, STAFF);
+      expect("件数变化必须重新核对；部分纠错保留两张子单，只有内部看到退回明细", () => {
+        assert.notEqual(changed.status, 200); assert.equal(accepted.status, 200);
+        assert.equal(outside.children.length, 2);
+        assert.equal(outside.children.reduce((sum: number, c: Row) => sum + c.packageCount, 0), 4);
+        assert.ok(!outside.timeline.some((t: Row) => t.fromStatus === "loaded" && t.toStatus === "inWarehouseCN"));
+        assert.ok(inside.timeline.some((t: Row) => t.internalCorrection));
+        assert.equal(inside.corrections.find((c: Row) => c.kind === "partial").removedPieces, 1);
+        assert.ok(!("corrections" in outside));
+      });
+    }
+    console.log("\n【柜货海陆运强校验】");
+    const add = (id: string, trackingNo: string, who = STAFF) =>
+      call("POST /staff/loading-manifests/add-shipment", who, { trackingNo, pieceCount: 1, force: true }, { id });
+    const changeMode = (id: string, transportMode: string) =>
+      call("POST /staff/loading-manifests/transport-mode", ADMIN, { id, transportMode });
+    for (const [boxMode, cargoMode] of [["land", "sea"], ["sea", "land"]]) {
+      const b = await newBox(boxMode);
+      const no = await seedShipment(3, cargoMode);
+      const snapshot = () => pm.shipment.findMany({
+        where: { companyId: CO, OR: [{ trackingNo: no }, { parentTrackingNo: no }] },
+        include: { statusLogs: true, containerItems: true },
+      });
+      const before = await snapshot();
+      for (const who of [STAFF, ADMIN]) {
+        const r = await add(b.id, no, who);
+        const after = await snapshot();
+        expect(who.role + "：异运输方式不能分装或强行放行，父单、子单、柜内明细、轨迹不变", () => {
+          assert.equal(r.status, 409, r.message);
+          assert.match(r.message, /海运/); assert.match(r.message, /陆运/);
+          assert.deepEqual(after, before);
+        });
+      }
+      const valid = await seedShipment(3, boxMode);
+      const child = await load(b.id, valid);
+      const sw = await changeMode(b.id, cargoMode);
+      const edit = await call("POST /admin/orders/update", ADMIN, { orderId: P + "o_" + valid, transportMode: cargoMode });
+      const current = await pm.shipment.findMany({ where: { trackingNo: { in: [valid, child] } } });
+      expect("同方式可装柜，装后不能改单或改柜制造不一致", () => {
+        assert.equal(sw.status, 409, sw.message); assert.equal(edit.status, 409, edit.message);
+        assert.ok(current.length === 2 && current.every((row: Row) => row.transportMode === boxMode));
+      });
+    }
+    {
+      const b = await newBox();
+      const p = await seedShipment();
+      await pm.shipment.update({ where: { trackingNo: p }, data: { transportMode: null } });
+      await pm.container.update({ where: { id: b.id }, data: { transportMode: null } });
+      const noMode = await add(b.id, p);
+      const set = await changeMode(b.id, "sea");
+      const child = await load(b.id, p);
+      await pm.container.update({ where: { id: b.id }, data: { transportMode: "land" } });
+      const seal = await call("POST /staff/loading-manifests/seal", STAFF, {}, { id: b.id });
+      const viaPush = await push(b.id, "SEALED");
+      const skip = await push(b.id, "AT_PORT_CN");
+      const status = await boxStatus(b.id);
+      const n = await pm.containerPushBatch.count({ where: { containerId: b.id } });
+      const fix = await changeMode(b.id, "sea");
+      const childMode = (await pm.shipment.findUnique({ where: { trackingNo: child } })).transportMode;
+      expect("未标柜先补方式；旧票按订单取值；错配不能封柜、跳步，允许纠正为一致", () => {
+        for (const r of [noMode, seal, viaPush, skip]) assert.equal(r.status, 409, r.message);
+        assert.equal(set.status, 200); assert.equal(childMode, "sea"); assert.equal(status, "LOADING");
+        assert.equal(n, 0); assert.equal(fix.status, 200, fix.message);
+      });
+    }
+
+    {
+      const b = await newBox();
+      const no = await seedShipment();
+      const [added, changed] = await Promise.all([add(b.id, no), changeMode(b.id, "land")]);
+      const after = await pm.container.findUnique({ where: { id: b.id }, select: { transportMode: true } });
+      const count = await pm.shipmentContainerItem.count({ where: { containerId: b.id } });
+      const logs = await pm.auditLog.findMany({ where: { companyId: CO, resourceId: b.id, resourceType: "Container" } });
+      expect("装货与改柜并发只有一个成功，柜货一致且仅记录有效建柜/改柜", () => {
+        assert.deepEqual([added.status, changed.status].sort(), [200, 409]);
+        assert.equal(after.transportMode, added.status === 200 ? "sea" : "land");
+        assert.equal(count, added.status === 200 ? 1 : 0);
+        assert.equal(logs.filter((r: Row) => r.action === "CREATE" && r.actorId === STAFF.userId).length, 1);
+        assert.equal(logs.filter((r: Row) => r.action === "UPDATE" && r.actorId === ADMIN.userId).length, changed.status === 200 ? 1 : 0);
+      });
+    }
+    {
+      const b = await newBox();
+      const no = await seedShipment();
+      await pm.shipment.update({ where: { trackingNo: no }, data: { transportMode: "land" } });
+      const ownMode = await add(b.id, no);
+      await pm.shipment.update({ where: { trackingNo: no }, data: { transportMode: null } });
+      await pm.order.update({ where: { id: P + "o_" + no }, data: { transportMode: "unknown" } });
+      const missing = await add(b.id, no);
+      expect("按运单自身方式校验；运单和订单均无有效方式时不猜海运", () => {
+        assert.equal(ownMode.status, 409); assert.match(ownMode.message, /陆运/);
+        assert.equal(missing.status, 409); assert.match(missing.message, /补齐/);
+      });
+    }
+
+    {
+      const b = await must("POST /admin/containers", ADMIN, { containerNo: uniq("OLD"), containerType: "40HQ", transportMode: "land" });
+      const no = await seedShipment(3, "land");
+      const orderId = P + "o_" + no;
+      await pm.order.update({ where: { id: orderId }, data: { approvalStatus: "shipped" } });
+      await load(b.id, no);
+      const receive = await call("POST /staff/prealerts/receive", STAFF, { orderId, packageCount: 3, transportMode: "sea" });
+      const patch = await call("POST /staff/orders/patch-shipment-bundle", ADMIN, {
+        shipmentId: P + "s_" + no, trackingNo: no, itemName: "测试鞋", productQuantity: 3, packageCount: 0, packageUnit: "箱",
+        weightKg: 0, volumeM3: 0, orderCreatedDate: "2026-10-08", transportMode: "sea",
+      });
+      const before = await pm.order.findUnique({ where: { id: orderId } });
+      const audit = await pm.auditLog.findFirst({ where: { companyId: CO, resourceId: b.id, action: "CREATE" } });
+      expect("旧建柜接口记人；装后补收货和旧改单接口都不能改运输方式", () => {
+        assert.equal(audit?.actorId, ADMIN.userId);
+        assert.equal(receive.status, 409, receive.message); assert.equal(patch.status, 409, patch.message);
+        assert.equal(before.approvalStatus, "shipped"); assert.equal(before.transportMode, "land");
+      });
+      // 模拟旧柜：错配仍可卸，完整卸下后允许纠正原运单。
+      await pm.container.update({ where: { id: b.id }, data: { transportMode: "sea" } });
+      const item = await pm.shipmentContainerItem.findFirst({ where: { containerId: b.id } });
+      await must("POST /staff/loading-manifests/remove-shipment", STAFF, { itemId: item.id });
+      const edit = await call("POST /admin/orders/update", ADMIN, { orderId, transportMode: "sea" });
+      const after = await pm.shipment.findUnique({ where: { trackingNo: no } });
+      expect("历史错配可以卸柜，完整卸下后可按实际纠正原单", () => {
+        assert.equal(edit.status, 200, edit.message);
+        assert.equal(after.transportMode, "sea"); assert.equal(after.packageCount, 3);
+      });
+    }
 
     console.log("\n【1 删中间「已开船」被挡，连撤到底柜货一直对得上，还能重推（Codex P1）】");
     try {
@@ -489,7 +709,7 @@ async function main(): Promise<void> {
       expect("时间表清空的同样柜子：按推进账本照样拒绝改陆运", () => { assert.notEqual(swB.status, 200, swB.message); assert.match(swB.message, /运输中|已到港/); });
 
       // 上线前推的老柜子（Codex 第三批第 2 轮 P1）：没有时间表、没有账本、未标注运输方式。
-      // 开船 / 到港日期是柜子自己身上的证据，只剩其中一样也挡住改陆运；只走过两边都有的步骤的老柜子能改
+      // 开船 / 到港日期是柜子自己身上的证据，只剩其中一样也挡住改陆运；只走过两边都有的步骤也要核对柜货
       const legacyBox = async (steps: Array<[string, string]>): Promise<{ id: string; nos: string[]; ships: string[] }> => {
         const pp = await seedShipment(); const bx = await newBox(); const cc = await load(bx.id, pp);
         await pushAll(bx.id, steps);
@@ -509,10 +729,10 @@ async function main(): Promise<void> {
       const toLand = (id: string) => call("POST /staff/loading-manifests/transport-mode", STAFF, { id, transportMode: "land" });
       const toSea = (id: string) => call("POST /staff/loading-manifests/transport-mode", STAFF, { id, transportMode: "sea" });
       const rDep = await toLand(onlyDeparture.id); const rAta = await toLand(onlyAta.id); const rShared = await toLand(sharedOnly.id);
-      expect("老柜子只剩开船日期 / 只剩到港日期：改陆运都被拒；只走过两边都有的步骤：改陆运 200", () => {
+      expect("老柜子只剩开船日期 / 只剩到港日期：改陆运都被拒；只走过两边都有的步骤也不能把海运货标成陆运", () => {
         assert.notEqual(rDep.status, 200, `只剩开船日期：${rDep.message}`); assert.match(rDep.message, /运输中/);
         assert.notEqual(rAta.status, 200, `只剩到港日期：${rAta.message}`); assert.match(rAta.message, /已到港/);
-        assert.equal(rShared.status, 200, rShared.message);
+        assert.equal(rShared.status, 409, rShared.message); assert.match(rShared.message, /海运运单/);
       });
       // 线上真有：陆运老柜子带着早年按海运推时写的开船日期。原样保存「陆运」不算改，不能被拦
       await pm.container.update({ where: { id: onlyDeparture.id }, data: { transportMode: "land" } });
@@ -553,20 +773,21 @@ async function main(): Promise<void> {
       });
 
       // 老柜子只剩货的推进记录（sl_ctn_ 上没记是哪个柜推的，按时间猜归属两头都错 —— Codex 第三批第 3、4 轮）：
-      // 改运输方式放行；撤销那一刻核对，货要退回「已到港」（海运才有）而柜子现在是陆运 → 预览、撤销都不撤，什么都不动；改回海运再撤就正常
+      // 改运输方式不再放行；直接造历史错柜，保留撤销那一刻核对，货要退回「已到港」（海运才有）而柜子现在是陆运 → 预览、撤销都不撤，什么都不动；改回海运再撤就正常
       const onlyLogs = await legacyBox(seaSteps);
       await pm.container.update({ where: { id: onlyLogs.id }, data: { departureDate: null, ata: null } });
       const logCount = () => pm.statusLog.count({ where: { shipmentId: { in: onlyLogs.ships }, id: { startsWith: "sl_ctn_" } } });
       const logsBefore = await logCount();
       const rLogs = await toLand(onlyLogs.id);
+      await pm.container.update({ where: { id: onlyLogs.id }, data: { transportMode: "land" } }); // 模拟旧版留下的错配
       const pvLogs = await call("GET /admin/containers/status/undo-preview", ADMIN, {}, { id: onlyLogs.id });
       const uLogs = await undo(onlyLogs.id);
       const blockedState = { box: await boxStatus(onlyLogs.id), ships: await Promise.all(onlyLogs.nos.map((n) => statusOf(n))), logs: await logCount() };
       const rBack = await toSea(onlyLogs.id);
       const uLogs2 = await undo(onlyLogs.id);
       const backBad = await consistent(onlyLogs.id, onlyLogs.nos);
-      expect("只剩货的推进记录：改陆运 200；预览、撤销都 409 提示改回海运，柜子、货、推进记录都没动；改回海运再撤：柜子到港、货到港", () => {
-        assert.equal(rLogs.status, 200, rLogs.message);
+      expect("只剩货的推进记录：海运货改陆运被拒；模拟历史错柜，预览、撤销都 409 提示改回海运，柜子、货、推进记录都没动；改回海运再撤：柜子到港、货到港", () => {
+        assert.equal(rLogs.status, 409, rLogs.message);
         assert.equal(pvLogs.status, 409, pvLogs.message); assert.match(pvLogs.message, /改回海运/);
         assert.equal(uLogs.status, 409, uLogs.message); assert.match(uLogs.message, /改回海运/);
         assert.deepEqual(blockedState, { box: "CUSTOMS", ships: ["customsTH", "customsTH"], logs: logsBefore });
@@ -575,17 +796,18 @@ async function main(): Promise<void> {
         assert.equal(backBad, "");
       });
 
-      // 有账本的柜子也核：柜子只走过两边都有的步骤（能改陆运），但柜里一票货是单独到了「已到港」时跟着推的，撤销要把它退回「已到港」
+      // 有账本的柜子也核：柜子只走过两边都有的步骤（旧版能改陆运），但柜里一票货是单独到了「已到港」时跟着推的，撤销要把它退回「已到港」
       const pL = await seedShipment(); const boxL = await newBox(); const cL = await load(boxL.id, pL);
       await pushAll(boxL.id, [["SEALED", "2026-08-25"]]);
       await pm.shipment.update({ where: { trackingNo: cL }, data: { currentStatus: "arrivedPort" } });
       await pushAll(boxL.id, [["CUSTOMS", "2026-09-14"]]);
       const rL = await toLand(boxL.id);
+      await pm.container.update({ where: { id: boxL.id }, data: { transportMode: "land" } }); // 模拟旧版留下的错配
       const pvL = await call("GET /admin/containers/status/undo-preview", ADMIN, {}, { id: boxL.id });
       const uL = await undo(boxL.id);
       const stateL = { box: await boxStatus(boxL.id), c: await statusOf(cL), batches: await pm.containerPushBatch.count({ where: { containerId: boxL.id } }) };
       expect("有账本、货要退回海运才有的「已到港」而柜子已改陆运：预览、撤销 409，柜子、货、账本都没动", () => {
-        assert.equal(rL.status, 200, rL.message);
+        assert.equal(rL.status, 409, rL.message);
         assert.equal(pvL.status, 409, pvL.message);
         assert.equal(uL.status, 409, uL.message); assert.match(uL.message, /改回海运/);
         assert.deepEqual(stateL, { box: "CUSTOMS", c: "customsTH", batches: 2 });
@@ -657,15 +879,25 @@ async function main(): Promise<void> {
       await pm.container.update({ where: { id: boxB2.id }, data: { currentStatus: "SEALED", statusDates: null, transportMode: "sea" } });
       // 货现在的状态跟柜 B 一致（已装柜，两边都有）；它还停在「已开船」的话会被上面「货现在的状态」那道拦住，那是对的
       await pm.shipment.update({ where: { id: movedId }, data: { currentStatus: "loaded" } });
+      // 直接造历史数据：运单已核实为陆运，允许把 B 纠正为陆运，不能拿 A 的推进记录误拦。
+      async function seedLegacyLandShipment(parent: string) {
+        const orderId = P + "o_" + parent;
+        await pm.order.update({ where: { id: orderId }, data: { transportMode: "land" } });
+        await pm.shipment.updateMany({ where: { companyId: CO, orderId }, data: { transportMode: "land" } });
+      }
+      await seedLegacyLandShipment(pOld);
       const rMoved = await toLand(boxB2.id);
       expect("货带着柜 A 的「运输中」记录立刻挪进只封过柜的柜 B、货现在是已装柜：柜 B 改陆运 200", () => { assert.equal(rMoved.status, 200, rMoved.message); });
       for (let i = 0; i < 3; i++) await undo(box.id);
+      const blockedSwitch = await toLand(box.id);
+      expect("撤回已封柜后仍不能将海运货改装陆运", () => { assert.equal(blockedSwitch.status, 409, blockedSwitch.message); });
+      await seedLegacyLandShipment(p);
       const sw2 = await call("POST /staff/loading-manifests/transport-mode", STAFF, { id: box.id, transportMode: "land" });
       const r = await push(box.id, "AT_PORT_CN", "2026-08-27");
-      const p2 = await seedShipment(); const c2 = await load(box.id, p2);
+      const p2 = await seedShipment(3, "land"); const c2 = await load(box.id, p2);
       const u = await undo(box.id);
       const after = { box: await boxStatus(box.id), c: await statusOf(c), c2: await statusOf(c2), mode: (await pm.container.findUnique({ where: { id: box.id }, select: { transportMode: true } }))?.transportMode };
-      expect("撤回已封柜后改陆运 200；推到达凭祥口岸、后装一票、撤一步：柜子已封柜、两票都是已装柜、还是陆运", () => {
+      expect("柜内全部为陆运后改陆运 200；推到达凭祥口岸、后装一票、撤一步：柜子已封柜、两票都是已装柜、还是陆运", () => {
         assert.equal(sw2.status, 200, sw2.message);
         assert.equal(r.status, 200, r.message);
         assert.equal(u.status, 200, u.message);

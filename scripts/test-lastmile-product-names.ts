@@ -206,6 +206,7 @@ let trackChildren: any[] = [];         // 它的子单
     async findFirst() { return null; },
   }),
   container: strict("container", { async findFirst(args) { return shape(containerRow, args); } }),
+  auditLog: strict("auditLog", { async findMany() { return []; } }),
   shipment: strict("shipment", {
     async count() { return shipmentPool.length; },
     async findFirst(args) { return shape(trackParent, args); },

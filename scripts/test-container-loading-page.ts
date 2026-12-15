@@ -9,6 +9,7 @@
  * 不连数据库、不起服务，直接读页面源码卡住写法。用法：npm run test:container-page
  */
 import assert from "node:assert/strict";
+import { loadingModeProblem, requiresLoadingCheck } from "../packages/shared-types/loading-mode";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { beijingLocalToMs, beijingNowMinute } from "../apps/web/src/modules/shared/beijing-date";
@@ -40,6 +41,20 @@ function catchBlockOf(handler: string): string {
   assert.ok(c >= 0, `${handler} 里没有 catch`);
   return body.slice(c);
 }
+
+check("柜货方式一致才可勾选，不能靠流程默认值；封柜和跳步都要复核", () => {
+  for (const box of ["sea", "land", null, undefined, "unknown"]) {
+    for (const bill of ["sea", "land", null, undefined, "unknown"]) {
+      assert.equal(loadingModeProblem(box, bill) === null, !!box && ["sea", "land"].includes(box) && box === bill);
+    }
+  }
+  for (const stage of ["LOADING", "HOLD_LOADING", "SEALED"]) assert.ok(requiresLoadingCheck(stage));
+  assert.equal(requiresLoadingCheck("IN_TRANSIT"), false);
+  assert.match(source, /const problem = loadingModeProblem\(detail\.transportMode, s\.transportMode\)/);
+  assert.match(source, /const disabled = [^;]*problem && !isSelected/);
+  assert.match(source, /if \(!selectedId \|\| !canAdd\) return;/);
+  assert.doesNotMatch(source, /modeWarnings|已装进去，如需调整请卸柜/);
+});
 
 console.log("装柜管理页面：失败提示不能被刷新冲掉");
 

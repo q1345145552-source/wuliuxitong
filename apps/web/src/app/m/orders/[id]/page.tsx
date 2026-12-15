@@ -5,8 +5,12 @@ import { useEffect, useState } from "react";
 import { useDemoState } from "../../demo-state";
 import { useLanguage } from "../../language-provider";
 import { navigateWithTransition } from "../../mobile-shell";
+import { watchTracking } from "../../../../modules/shipment/watch-tracking";
+import { watchChatForeground } from "../../chat";
 import { MobileApiError } from "../../mobile-api";
 import { mobileUnitKey } from "../../orders-data";
+import { useOrdersState, emptyOrdersCache } from "../../orders-state";
+import { classifyStatusGroup } from "../../../../../../../packages/shared-types/shipment-status";
 import { warehouseKeys } from "../../prealert-data";
 import { fetchMobileTracking, trackingStatus, trackingTime, type MobileTracking } from "../../tracking-data";
 import s from "../../subpages.module.css";
@@ -15,19 +19,38 @@ export default function Page() {
   const { id } = useParams<{ id: string }>();
   const { t } = useLanguage();
   const router = useRouter();
-  const { parentEntry, setParentEntry } = useDemoState();
+  const { parentEntry, setParentEntry, list } = useDemoState();
+  const { setCache } = useOrdersState();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ id: string; data?: MobileTracking; error?: "missing" | "failed" } | null>(null);
   useEffect(() => {
-    const controller = new AbortController();
     setResult(null);
-    void fetchMobileTracking(id, controller.signal).then(data => {
-      if (!controller.signal.aborted) setResult({ id, data });
-    }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setResult({ id, error: error instanceof MobileApiError && (error.status === 403 || error.status === 404) ? "missing" : "failed" });
-    });
-    return () => controller.abort();
-  }, [id, attempt]);
+    // 移动端沿用移动 API 和原生前后台事件，不依赖网页同源的 /auth/events。
+    return watchTracking(async (signal, silent) => {
+      try {
+        const data = await fetchMobileTracking(id, signal);
+        if (signal.aborted) return;
+        setResult({ id, data });
+        // 返回运单列表时复用的是内存里的卡片，不能把更新前的状态再显示出来。
+        setCache(previous => {
+          const index = previous.items.findIndex(row => row.trackingNo === data.trackingNo);
+          const old = previous.items[index];
+          if (!old || old.currentStatus === data.currentStatus) return previous;
+          const statusGroup = classifyStatusGroup(data.currentStatus);
+          // 已离开当前分组：回列表时重查，不在旧分页里硬删一行导致漏票。
+          if (list.filter !== "all" && list.filter !== statusGroup) return emptyOrdersCache("");
+          const items = previous.items.slice();
+          items[index] = { ...old, currentStatus: data.currentStatus, statusGroup };
+          return { ...previous, items };
+        });
+      } catch (error: unknown) {
+        if (signal.aborted) return;
+        const missing = error instanceof MobileApiError && (error.status === 403 || error.status === 404);
+        if (silent && error instanceof MobileApiError && (error.kind === "connection" || (error.status ?? 0) >= 500)) return;
+        setResult({ id, error: missing ? "missing" : "failed" });
+      }
+    }, { live: true, watchForeground: watchChatForeground });
+  }, [id, attempt, setCache, list.filter]);
   const current = result?.id === id ? result : null;
   const order = current?.data;
   // Round 82: while loading, the page's own blocks in grey (same sizes), so the details appear in place.

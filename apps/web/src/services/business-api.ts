@@ -211,6 +211,7 @@ export interface ShipmentItem {
   warehouseId?: string;
   remark?: string | null;
   transportMode?: string;
+  loadingTransportMode?: string;
   shipDate?: string;
   /** 录入时间（员工运单列表给，2026-11-23）：同一天到仓的按它排；后端老版本没有这个字段时退回按运单号排 */
   createdAt?: string;
@@ -2188,6 +2189,7 @@ export interface LoadingManifestItem {
 }
 
 export interface LoadingManifestDetail extends LoadingManifestItem {
+  cargoRevision?: string;
   /** 当前这一步是什么时候推的（2026-10-14，后端取柜子 statusDates）；老柜子没有记录是 null */
   statusChangedAt?: string | null;
   bills: Array<{
@@ -2302,14 +2304,13 @@ export async function sealLoadingManifest(manifestId: string): Promise<{ message
   return parseApiResponse(response);
 }
 
-/**
- * 添加运单到装柜清单。
- */
-export async function removeShipmentFromManifest(manifestId: string, itemId: string, pieceCount?: number): Promise<{ message: string }> {
+export type UnloadReason = "correction" | "return";
+
+export async function removeShipmentFromManifest(manifestId: string, itemId: string, reason: UnloadReason, expectedPieces: number, pieceCount?: number): Promise<{ message: string }> {
   const response = await fetch(`${apiBaseUrl()}/staff/loading-manifests/remove-shipment?id=${manifestId}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ itemId, pieceCount }),
+    body: JSON.stringify({ itemId, pieceCount, reason, expectedPieces }),
   });
   return parseApiResponse(response);
 }
@@ -2317,8 +2318,11 @@ export async function removeShipmentFromManifest(manifestId: string, itemId: str
 /**
  * 管理员删除柜子（仅 LOADING 状态）。
  */
-export async function deleteContainer(containerId: string): Promise<{ deleted: boolean; id: string }> {
-  const response = await fetch(`${apiBaseUrl()}/admin/containers?id=${encodeURIComponent(containerId)}`, {
+export async function deleteContainer(containerId: string, reason?: UnloadReason, cargoRevision?: string): Promise<{ deleted: boolean; id: string }> {
+  const params = new URLSearchParams({ id: containerId });
+  if (reason) params.set("reason", reason);
+  if (cargoRevision) params.set("cargoRevision", cargoRevision);
+  const response = await fetch(apiBaseUrl() + "/admin/containers?" + params.toString(), {
     method: "DELETE",
     headers: { ...authHeaders() },
   });

@@ -1,3 +1,4 @@
+import { customerTimeline } from "../shipments/customer-timeline";
 /* ==========================================================================
    代理工作台接口 /agent/*（2026-09-16，B3）
    --------------------------------------------------------------------------
@@ -650,7 +651,7 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
         statusLogs: {
           orderBy: { changedAt: "asc" },
           // ⚠️ 不选 operatorId / operatorName / operatorRole（3.5）
-          select: { fromStatus: true, toStatus: true, remark: true, nextStop: true, changedAt: true },
+          select: { fromStatus: true, toStatus: true, remark: true, nextStop: true, changedAt: true, internalCorrection: true },
         },
       },
     });
@@ -679,7 +680,7 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
             currentStatus: true,
             statusLogs: {
               orderBy: { changedAt: "asc" },
-              select: { fromStatus: true, toStatus: true, remark: true, nextStop: true, changedAt: true },
+              select: { fromStatus: true, toStatus: true, remark: true, nextStop: true, changedAt: true, internalCorrection: true },
             },
             // 同上：柜号只用来抹，不下发；日期给「装柜时间」那块（2026-10-18：现在装柜都挂在子单上，见 track-containers.ts）
             containerItems: {
@@ -745,8 +746,8 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
     });
     // 父单轨迹 = 自己 + 全部子单，按时间合并（口径同 /client/shipments/track）
     const timeline = [
-      ...shipment.statusLogs.map((l) => mapLog(l, shipment.trackingNo)),
-      ...childShipments.flatMap((cs) => cs.statusLogs.map((l) => mapLog(l, cs.trackingNo))),
+      ...customerTimeline(shipment.statusLogs).map((l) => mapLog(l, shipment.trackingNo)),
+      ...childShipments.flatMap((cs) => customerTimeline(cs.statusLogs).map((l) => mapLog(l, cs.trackingNo))),
     ].sort((a, b) => a.changedAt.localeCompare(b.changedAt));
 
     ok(res, {
@@ -790,7 +791,7 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
               itemName: productNamesLabel(shipment.order!.products, cs.itemName) || null,
               packageCount: cs.packageCount,
               currentStatus: cs.currentStatus,
-              timeline: cs.statusLogs.map((l) => mapLog(l, cs.trackingNo)),
+              timeline: customerTimeline(cs.statusLogs).map((l) => mapLog(l, cs.trackingNo)),
               lastmile: formatLastmile(childLastmileByShipment.get(cs.id)),
             }))
           : undefined,

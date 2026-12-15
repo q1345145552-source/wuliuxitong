@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isLoadingMode, loadingModeName as MODE_ZH, loadingModeProblem, requiresLoadingCheck } from "../../../../../../packages/shared-types/loading-mode";
 import Toast from "../../../modules/layout/Toast";
 import { getOptionalSession } from "../../../auth/auth-session";
 import { openShipmentTrack } from "../../../modules/shipment/ShipmentTrackModal";
@@ -15,7 +16,6 @@ import {
   createLoadingManifest,
   fetchLoadingManifestDetail,
   fetchLoadingShipmentMap,
-  sealLoadingManifest,
   addShipmentToManifest,
   removeShipmentFromManifest,
   fetchStaffShipments,
@@ -24,6 +24,7 @@ import {
   undoContainerStatus,
   fetchUndoPreview,
   setManifestTransportMode,
+  type UnloadReason,
   type LoadingManifestItem,
   type LoadingManifestDetail,
   type ShipmentItem,
@@ -114,10 +115,6 @@ const NEXT_STOP_DEFAULT_LAND: Record<string, string> = {
 /** 和后端 nextStopOf 一个口径：陆运走陆运，其余（含没标运输方式的老柜子）走海运 */
 const nextStopDefault = (status: string, transportMode: string | null | undefined): string =>
   (transportMode === "land" ? NEXT_STOP_DEFAULT_LAND : NEXT_STOP_DEFAULT_SEA)[status] ?? "";
-
-/** 柜子的运输方式。null = 2026-08-05 之前建的老柜子，判不出来，等员工自己补 */
-const MODE_ZH = (mode: string | null | undefined): string =>
-  mode === "sea" ? "海运" : mode === "land" ? "陆运" : "未标注";
 
 const WAREHOUSE_ZH: Record<string, string> = {
   wh_yiwu_01: "义乌仓",
@@ -216,13 +213,23 @@ export default function StaffContainerLoadingPage() {
     pushErrorRef.current = { containerId, message };
     setError(message);
   };
+  const wrongBills = useMemo(() => detail && !detail.isFcl && isLoadingMode(detail.transportMode)
+    ? detail.bills.filter(b => loadingModeProblem(detail.transportMode, b.transportMode)) : [], [detail]);
+  const canMarkSea = detail?.bills.every(b => b.transportMode === "sea");
+  const canMarkLand = detail?.bills.every(b => b.transportMode === "land");
+  const missingModeHint = canMarkSea || canMarkLand
+    ? "请先为本柜选择海运或陆运"
+    : "柜内运单海陆混装或缺少运输方式，请先核对并卸下不符运单，再标注本柜";
+  const blockPush = detail && !detail.isFcl && requiresLoadingCheck(detail.status)
+    && (!isLoadingMode(detail.transportMode) || wrongBills.length > 0);
+
   /** 推进可选的目标状态：当前状态之后的那几步（按运输方式）；没标运输方式 / 状态不在流程里时为空 */
   const pushOptions = useMemo<readonly string[]>(() => {
-    if (!detail?.transportMode) return [];
+    if (!detail?.transportMode || blockPush) return [];
     const flow: readonly string[] = detail.transportMode === "land" ? STATUS_FLOW_LAND : STATUS_FLOW;
     const i = flow.indexOf(detail.status);
     return i < 0 ? [] : flow.slice(i + 1);
-  }, [detail?.transportMode, detail?.status]);
+  }, [detail?.transportMode, detail?.status, blockPush]);
   /* 柜子状态变了（别人推过、推失败后刷新）而选好的目标已经不在可选里：真的清掉，不只是藏起来 ——
      不然以后撤销回更早的状态，旧选择会自己冒出来（Codex 10-14 第 5 轮） */
   useEffect(() => {
@@ -254,9 +261,15 @@ export default function StaffContainerLoadingPage() {
   const [allShipments, setAllShipments] = useState<ShipmentItem[]>([]);
   const [shipSearch, setShipSearch] = useState({ trackingNo: "", clientId: "", transportMode: "" });
   const [selectedShipments, setSelectedShipments] = useState<Record<string, number>>({});
+  const [addFailure, setAddFailure] = useState("");
   const [bulkPieceDialog, setBulkPieceDialog] = useState<string | null>(null);
   const [bulkPieceCount, setBulkPieceCount] = useState("");
-  const [unloadDialog, setUnloadDialog] = useState<{itemId: string; loadedPieces: number} | null>(null);
+  const [unloadDialog, setUnloadDialog] = useState<
+    | { kind: "item"; itemId: string; trackingNo: string | null; loadedPieces: number }
+    | { kind: "delete"; cargoRevision?: string }
+    | null
+  >(null);
+  const [unloadReason, setUnloadReason] = useState<UnloadReason | null>(null);
   const [unloadCount, setUnloadCount] = useState("");
   // 已装柜运单映射：shipmentId → container manifestNo
   const [loadedShipments, setLoadedShipments] = useState<Record<string, string>>({});
@@ -277,7 +290,7 @@ export default function StaffContainerLoadingPage() {
     const seq = ++shipmentListSeqRef.current;
     const [shipments, map] = await Promise.all([fetchStaffShipments(), fetchLoadingShipmentMap()]);
     if (seq !== shipmentListSeqRef.current) return;
-    setAllShipments(shipments);
+    setAllShipments(shipments.map(s => s.loadingTransportMode == null ? s : { ...s, transportMode: s.loadingTransportMode }));
     const mapping: Record<string, string> = {};
     const byParent: Record<string, Array<{ shipmentId: string; trackingNo: string; packageCount: number | null; manifestNo: string }>> = {};
     for (const row of map) {
@@ -313,6 +326,15 @@ export default function StaffContainerLoadingPage() {
       });
   }, [allShipments, shipSearch]);
 
+  // 选择件数、筛选或实时刷新之后仍按全量候选复核，不能把已隐藏的错单一并提交。
+  const shipmentModes = useMemo(() => new Map(allShipments.map(s => [s.trackingNo, s.transportMode])), [allShipments]);
+  const selectionProblem = (no: string) => shipmentModes.has(no)
+    ? loadingModeProblem(detail?.transportMode, shipmentModes.get(no))
+    : "运单列表已变化，请重新选择";
+  const selectedNos = Object.keys(selectedShipments);
+  const invalidNo = selectedNos.find(no => selectionProblem(no));
+  const pieceProblem = bulkPieceDialog && selectionProblem(bulkPieceDialog);
+  const canAdd = !adding && selectedNos.length > 0 && !invalidNo;
   // 已在本柜中的运单 ID 集合
   const existingShipmentIds = useMemo(() => {
     const set = new Set<string>();
@@ -377,6 +399,11 @@ export default function StaffContainerLoadingPage() {
     selectedIdRef.current = id; // 点击处同步认主人，晚到的旧响应立刻失效
     // 文件名不带柜号。切柜后立即取消旧请求，哪怕 A → B → A，第一次下载也不能再生效。
     cancelCustomerExport();
+    setSelectedShipments({});
+    setBulkPieceDialog(null);
+    setUnloadDialog(null);
+    setBulkPieceCount("");
+    setAddFailure("");
     // 2026-09-02 复核整改：切柜当场清空旧 detail——绝不让 A 的详情挂在屏幕上冒充 B。
     // 加载期间显示加载态，失败走「加载失败 + 点击重试」，两条路都不留旧详情。
     setDetail(null);
@@ -485,6 +512,7 @@ export default function StaffContainerLoadingPage() {
     // 2026-09-01 竞态全扫：刚点了别的柜子、详情还没跟上时，别拿 B 的 id 配 A 的详情去推状态
     // （2026-09-02 复核整改：统一走 guardDetailOwner）
     if (!guardDetailOwner(selectedId)) return;
+    if (blockPush) return;
     const pushId = selectedId;
     if (pushingRef.current.has(pushId)) return;
     // 改过时间才发（没改 = 现在，后端用服务器当前时间）。填成将来的先拦；比上一步还早的先问 ——
@@ -631,28 +659,23 @@ export default function StaffContainerLoadingPage() {
     }
   };
 
-  const handleSeal = async () => {
-    if (!selectedId) return;
-    // 2026-09-02 复核整改：封柜写库，先核对屏幕上的详情就是要封的这个柜
-    if (!guardDetailOwner(selectedId)) return;
-    try {
-      await sealLoadingManifest(selectedId);
-      setToast("封柜成功");
-      await loadList();
-      await loadDetail(selectedId);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "封柜失败");
-    }
-  };
-
   const handleDelete = async () => {
     if (!selectedId || !detail) return;
     // 2026-09-01 竞态全扫：确认弹窗里的柜号来自 detail，删的却是 selectedId ——
     // 不核对的话可能「看着 A 的柜号，删了 B 的柜」（2026-09-02 复核整改：统一走 guardDetailOwner）
     if (!guardDetailOwner(selectedId)) return;
-    if (!confirm(`确定删除柜子 ${detail.manifestNo}？\n\n此操作不可撤销。`)) return;
+    const deletingCargo = unloadDialog?.kind === "delete";
+    if (!deletingCargo && detail.bills.length) {
+      setUnloadReason(null);
+      setUnloadDialog({ kind: "delete", cargoRevision: detail.cargoRevision });
+      return;
+    }
+    if (deletingCargo && !unloadReason) return;
+    if (!deletingCargo && !confirm("确定删除空柜 " + detail.manifestNo + "？此操作不可撤销。")) return;
+    setUnloadDialog(null);
     try {
-      await deleteContainer(selectedId);
+      await deleteContainer(selectedId, deletingCargo ? unloadReason ?? undefined : undefined,
+        deletingCargo ? unloadDialog.cargoRevision : detail.cargoRevision);
       setToast("柜子已删除");
       selectManifest(""); // 2026-09-02 终审整改：走统一入口，同步认主人
       setDetail(null);
@@ -726,37 +749,41 @@ export default function StaffContainerLoadingPage() {
 
   const handleBulkAdd = async () => {
     const entries = Object.entries(selectedShipments);
-    if (!selectedId || entries.length === 0) return;
+    if (!selectedId || !canAdd) return;
     // 2026-09-02 复核整改：勾选是照着屏幕上的详情（「已在本柜」标记）勾的，装的却是 selectedId ——
     // 对不上就会把运单装进另一个柜
     if (!guardDetailOwner(selectedId)) return;
+    setAddFailure("");
     setAdding(true);
     /* 整段包进 try / finally（2026-10-18 全系统审查 F-13）：原来 setAdding(false) 排在两次刷新后面，
        刷新一失败就跳过，按钮永远停在「添加中…」，只能重开页面 */
     try {
       let success = 0;
       const errors: string[] = [];
-      // 运输方式对不上的只提醒不拦（后端也不拦），线上真实存在海陆混装的柜
-      const modeWarnings: string[] = [];
       /** 扣货名单的提示（没名单 / 名单太旧 / 配置有问题），装进预约派送的柜子时后端会带回来 */
       let holdNotice = "";
       for (const [trackingNo, pieceCount] of entries) {
         if (!trackingNo) { errors.push("空运单号"); continue; }
         try {
           const r = await addShipmentToManifest(selectedId, trackingNo, pieceCount > 0 ? pieceCount : undefined);
-          if (r.warning) modeWarnings.push(`${trackingNo}（${r.warning}）`);
           if (r.holdNotice) holdNotice = r.holdNotice;
           success++;
-        } catch (e: any) {
-          errors.push(`${trackingNo}: ${e.message ?? "失败"}`);
+        } catch (e) {
+          const reason = e instanceof Error ? e.message : "失败";
+          errors.push(reason.startsWith(trackingNo + "：") ? reason : trackingNo + "：" + reason);
         }
       }
-      setToast(
-        `成功添加 ${success} 个运单到装柜` +
-        (errors.length > 0 ? `，失败 ${errors.length} 个：${errors.join("；")}` : "") +
-        (modeWarnings.length > 0 ? `⚠️ 运输方式对不上：${modeWarnings.join("；")}（已装进去，如需调整请卸柜）` : "") +
-        (holdNotice ? `。⚠️ ${holdNotice}` : ""),
-      );
+      const summary = "成功添加 " + success + " 个运单到装柜" + (holdNotice ? "。⚠️ " + holdNotice : "");
+      if (selectedIdRef.current !== selectedId) {
+        // 已切柜：不清空新柜选择、不覆盖新柜详情，结果标明原柜。
+        const result = "柜 " + detail?.manifestNo + "：" + summary;
+        if (errors.length) setError(result + "；失败：" + errors.join("；"));
+        else setToast(result);
+        await loadShipmentList().catch(() => setError(cur => cur + " 装柜后运单列表刷新失败，请刷新页面"));
+        return;
+      }
+      if (errors.length) setAddFailure(summary + "；失败 " + errors.length + " 个：" + errors.join("；"));
+      else setToast(summary);
       setSelectedShipments({});
       // 已经装进去了：接着刷新失败只另外说一句，不改上面那句结论（实时推送 / 下次操作会再刷）
       try {
@@ -772,13 +799,13 @@ export default function StaffContainerLoadingPage() {
     }
   };
 
-  const handleRemoveShipment = async (itemId: string, pieceCount?: number) => {
+  const handleRemoveShipment = async (itemId: string, reason: UnloadReason, expectedPieces: number, pieceCount?: number) => {
     if (!selectedId) return;
     // 2026-09-02 复核整改：itemId 来自屏幕上的详情，卸柜请求发的柜 id 却是 selectedId ——
     // 两者不是同一个柜时会去错的柜里卸，先拦下
     if (!guardDetailOwner(selectedId)) return;
     try {
-      await removeShipmentFromManifest(selectedId, itemId, pieceCount);
+      await removeShipmentFromManifest(selectedId, itemId, reason, expectedPieces, pieceCount);
     } catch (e) {
       setError(e instanceof Error ? e.message : "卸柜失败");
       return;
@@ -971,8 +998,8 @@ export default function StaffContainerLoadingPage() {
                         style={{ ...inputStyle, padding: "2px 6px", fontSize: 13, color: detail.transportMode ? "var(--c-navy)" : "var(--c-red-deep)", fontWeight: 600 }}
                       >
                         {!detail.transportMode && <option value="">未标注（请选）</option>}
-                        <option value="sea">海运</option>
-                        <option value="land">陆运</option>
+                        <option value="sea" disabled={adding || !canMarkSea}>海运</option>
+                        <option value="land" disabled={adding || !canMarkLand}>陆运</option>
                       </select>
                       <span>
                         · 仓库: {WAREHOUSE_ZH[detail.warehouse] ?? detail.warehouse} · 状态: {STATUS_LABEL[detail.status] ?? detail.status}
@@ -999,6 +1026,13 @@ export default function StaffContainerLoadingPage() {
                     >
                       按客户导出派送单
                     </button>
+                    {wrongBills.length > 0 && (
+                      <div role="alert" style={{ width: "100%", color: "var(--c-red-deep)", fontSize: 13, overflowWrap: "anywhere" }}>
+                        本柜为{MODE_ZH(detail.transportMode)}，{wrongBills.length} 票运输方式不符：
+                        {wrongBills.slice(0, 3).map(b => (b.trackingNo ?? "—") + "（" + MODE_ZH(b.transportMode) + "）").join("、")}
+                        {wrongBills.length > 3 ? "等" : ""}。{blockPush ? "请先纠正柜子运输方式或卸下不符运单，才能封柜或推进。" : "请核对历史装柜记录。"}
+                      </div>
+                    )}
                     <input value={statusRemark} onChange={(e) => { bumpDraft(); setStatusRemark(e.target.value); }} placeholder="备注（选填）" style={{ ...inputStyle, minWidth: 200, flex: 1 }} />
                     {/* 下一站：选了目标状态就自动填上默认值，员工想改可以直接改（2026-08-06） */}
                     <input
@@ -1040,17 +1074,15 @@ export default function StaffContainerLoadingPage() {
                     {(() => {
                       // 没标运输方式的柜子先别给状态选项 —— 先选海运还是陆运，
                       // 再选对应的状态，两边的状态不放在一起（2026-08-06 用户要求）
-                      if (!detail.transportMode) {
+                      if (!isLoadingMode(detail.transportMode)) {
                         return (
-                          <span style={{ fontSize: 12, color: "var(--c-red-deep)", whiteSpace: "nowrap" }}>
-                            ← 先选运输方式，才能推进状态
+                          <span style={{ fontSize: 12, color: "var(--c-red-deep)" }}>
+                            {missingModeHint}
                           </span>
                         );
                       }
-                      const flow: readonly string[] = detail.transportMode === "land" ? STATUS_FLOW_LAND : STATUS_FLOW;
-                      const currentIdx = flow.indexOf(detail.status);
-                      if (currentIdx < 0 || currentIdx >= flow.length - 1) return null;
-                      const options = flow.slice(currentIdx + 1);
+                      const options = pushOptions;
+                      if (options.length === 0) return null;
                       // 选好的目标状态还在可选里才算数（推失败后刷新发现柜子已经被推过了，旧的选择就作废）
                       const targetOk = options.includes(targetStatus);
                       const busy = pushingIds.includes(detail.id);
@@ -1158,7 +1190,7 @@ export default function StaffContainerLoadingPage() {
                         </div>
                         <span style={{ color: "#14171D", fontWeight: 500 }}>{b.clientId ?? "—"}</span>
                         <span style={{ color: "var(--t-body)" }}>{b.loadedPieces}件{b.packageCount != null ? ` / 共${b.packageCount}件` : ""}</span>
-                        <span style={{ color: "var(--t-body)" }}>{b.transportMode === "sea" ? "海运" : b.transportMode === "land" ? "陆运" : "—"}</span>
+                        <span style={{ color: !detail.isFcl && isLoadingMode(detail.transportMode) && loadingModeProblem(detail.transportMode, b.transportMode) ? "var(--c-red-deep)" : "var(--t-body)" }}>{MODE_ZH(b.transportMode)}</span>
                         <span style={{ color: STATUS_COLOR[b.currentStatus ?? ""] ?? "var(--t-strong)", fontWeight: 500 }}>{b.currentStatus ? shipmentStatusZh(b.currentStatus) : "—"}</span>
                         <div style={{ display: "flex", gap: 4 }}>
                           {/* 2026-08-06：这里原来只有状态文字，看不到轨迹，员工得跑回运单管理才能查 */}
@@ -1169,7 +1201,7 @@ export default function StaffContainerLoadingPage() {
                           >
                             物流轨迹
                           </button>
-                          <button onClick={() => { setUnloadDialog({itemId: b.id, loadedPieces: b.loadedPieces}); setUnloadCount(String(b.loadedPieces)); }} style={{ border: "1px solid #fca5a5", borderRadius: 4, padding: "2px 6px", fontSize: 11, background: "var(--white)", color: "var(--c-red-2)", cursor: "pointer" }}>卸柜</button>
+                          <button onClick={() => { setUnloadReason(null); setUnloadDialog({kind: "item", itemId: b.id, trackingNo: b.trackingNo, loadedPieces: b.loadedPieces}); setUnloadCount(String(b.loadedPieces)); }} style={{ border: "1px solid #fca5a5", borderRadius: 4, padding: "2px 6px", fontSize: 11, background: "var(--white)", color: "var(--c-red-2)", cursor: "pointer" }}>卸柜</button>
                         </div>
                       </div>
                     ))}
@@ -1180,9 +1212,23 @@ export default function StaffContainerLoadingPage() {
           </div>
 
           {/* 运单列表（可添加到装柜） */}
-          {detail && (
+          {detail && !detail.isFcl && (
             <div style={{ border: "1px solid var(--l-soft)", borderRadius: 10, padding: 16, background: "var(--white)" }}>
               <div style={{ fontSize: 14, fontWeight: 600, color: "#14171D", marginBottom: 8 }}>选择运单添加到本柜</div>
+              <p style={{ fontSize: 13, margin: "0 0 8px", color: isLoadingMode(detail.transportMode) ? "var(--t-body)" : "var(--c-red-deep)" }}>
+                {isLoadingMode(detail.transportMode) ? "本柜只可装" + MODE_ZH(detail.transportMode) + "运单" : missingModeHint}
+              </p>
+              {invalidNo && (
+                <div role="alert" style={{ color: "var(--c-red-deep)", fontSize: 13, marginBottom: 8 }}>
+                  {invalidNo}：{selectionProblem(invalidNo)}。请重新选择。
+                  <button type="button" disabled={adding} onClick={() => setSelectedShipments({})}>清空选择</button>
+                </div>
+              )}
+              {addFailure && (
+                <div role="alert" style={{ color: "var(--c-red-deep)", fontSize: 13, marginBottom: 8, overflowWrap: "anywhere" }}>
+                  {addFailure} <button type="button" onClick={() => setAddFailure("")}>关闭</button>
+                </div>
+              )}
               <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
                 <input value={shipSearch.trackingNo} onChange={(e) => setShipSearch((v) => ({ ...v, trackingNo: e.target.value }))} placeholder="运单号" style={{ ...inputStyle, flex: 1, minWidth: 120 }} />
                 <input value={shipSearch.clientId} onChange={(e) => setShipSearch((v) => ({ ...v, clientId: e.target.value }))} placeholder="唛头" style={{ ...inputStyle, flex: 1, minWidth: 120 }} />
@@ -1191,8 +1237,8 @@ export default function StaffContainerLoadingPage() {
                   <option value="sea">海运</option>
                   <option value="land">陆运</option>
                 </select>
-                <button disabled={adding || Object.keys(selectedShipments).length === 0} onClick={handleBulkAdd} style={{ border: "none", borderRadius: 6, padding: "6px 14px", fontSize: 12, background: Object.keys(selectedShipments).length === 0 ? "var(--t-strong)" : "var(--c-blue)", color: "var(--white)", cursor: Object.keys(selectedShipments).length === 0 ? "not-allowed" : "pointer", fontWeight: 600 }}>
-                  {adding ? "添加中…" : `添加选中（${Object.keys(selectedShipments).length}）`}
+                <button disabled={!canAdd} onClick={handleBulkAdd} style={{ border: "none", borderRadius: 6, padding: "6px 14px", fontSize: 12, background: !canAdd ? "var(--t-strong)" : "var(--c-blue)", color: "var(--white)", cursor: !canAdd ? "not-allowed" : "pointer", fontWeight: 600 }}>
+                  {adding ? "添加中…" : `添加选中（${selectedNos.length}）`}
                 </button>
               </div>
               {/* 选择件数弹窗 */}
@@ -1200,12 +1246,13 @@ export default function StaffContainerLoadingPage() {
                 <div style={{ position: "fixed", inset: 0, zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.3)" }} onClick={() => { setBulkPieceDialog(null); setBulkPieceCount(""); }}>
                   <div style={{ background: "var(--white)", borderRadius: 10, padding: 20, boxShadow: "0 8px 40px rgba(0,0,0,0.2)", minWidth: 300 }} onClick={e => e.stopPropagation()}>
                     <h4 style={{ margin: "0 0 10px", fontSize: 15 }}>装柜件数 — {bulkPieceDialog}</h4>
+                    {pieceProblem && <p role="alert" style={{ color: "var(--c-red-deep)" }}>{pieceProblem}</p>}
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       <input type="number" value={bulkPieceCount} onChange={e => setBulkPieceCount(e.target.value)} style={{ border: "1px solid var(--l-strong)", borderRadius: 6, padding: "8px 12px", fontSize: 14, width: "100%" }} min="1" autoFocus />
                     </div>
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
                       <button onClick={() => { setBulkPieceDialog(null); setBulkPieceCount(""); }} style={{ border: "1px solid var(--l-strong)", borderRadius: 6, padding: "6px 14px", background: "var(--white)", cursor: "pointer", fontSize: 13 }}>取消</button>
-                      <button onClick={() => {
+                      <button disabled={!!pieceProblem} onClick={() => {
                         const n = parseInt(bulkPieceCount) || 0;
                         if (n > 0 && bulkPieceDialog) {
                           setSelectedShipments(p => ({ ...p, [bulkPieceDialog]: n }));
@@ -1233,11 +1280,13 @@ export default function StaffContainerLoadingPage() {
                       ?? (loadedChildren.length > 0 ? [...new Set(loadedChildren.map((c) => c.manifestNo))].join("、") : undefined);
                     // 2026-10-06「待入库」（资料没补全）不许装柜，勾不上；后端装柜接口也挡着
                     const pendingInbound = s.currentStatus === "pendingInbound";
+                    const problem = loadingModeProblem(detail.transportMode, s.transportMode);
+                    const disabled = adding || alreadyIn || pendingInbound || (isParent && remaining === 0) || (!!problem && !isSelected);
                     return (
                       <div key={s.id} style={{ padding: "8px 10px", borderBottom: "1px solid var(--s-cool-2)", opacity: alreadyIn ? 0.5 : 1, background: isSelected ? "var(--c-blue-bg)" : "transparent" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <input type="checkbox" checked={isSelected || alreadyIn} disabled={alreadyIn || pendingInbound || (isParent && remaining === 0)} title={pendingInbound ? "待入库的货要先到「到货通知」里补全资料、转成正式运单才能装柜" : undefined} onChange={() => {
-                            if (alreadyIn || pendingInbound || (isParent && remaining === 0)) return;
+                          <input type="checkbox" checked={isSelected || alreadyIn} disabled={disabled} title={pendingInbound ? "待入库的货要先到「到货通知」里补全资料、转成正式运单才能装柜" : problem ?? undefined} onChange={() => {
+                            if (disabled) return;
                             if (isSelected) { const n = { ...selectedShipments }; delete n[s.trackingNo]; setSelectedShipments(n); }
                             else { setBulkPieceDialog(s.trackingNo); setBulkPieceCount(String(remaining)); }
                           }} />
@@ -1248,9 +1297,12 @@ export default function StaffContainerLoadingPage() {
                             {isParent && remaining < totalPkg ? <span style={{ color: "var(--c-green)", fontWeight: 600 }}>（剩{remaining}件）</span> : null}
                           </span>
                           {isSelected && <span style={{ fontSize: 11, color: "var(--c-blue)", fontWeight: 600 }}>装{selectedShipments[s.trackingNo]}件</span>}
-                          <span style={{ fontSize: 12, color: "var(--t-strong)", minWidth: 50 }}>{s.transportMode === "sea" ? "海运" : s.transportMode === "land" ? "陆运" : "—"}</span>
+                          <span style={{ fontSize: 12, color: "var(--t-strong)", minWidth: 50 }}>{MODE_ZH(s.transportMode)}</span>
                           <span style={{ fontSize: 12, color: alreadyIn ? "var(--c-green-3)" : loadedContainer ? "#B45309" : "var(--t-strong)" }}>{alreadyIn ? "已在本柜" : loadedContainer ? `已装柜(${loadedContainer})` : s.currentStatus ? shipmentStatusZh(s.currentStatus) : ""}</span>
                         </div>
+                        {problem && !alreadyIn && remaining > 0 && isLoadingMode(detail.transportMode) && (
+                          <div style={{ paddingLeft: 28, fontSize: 12, color: "var(--c-red-deep)", marginTop: 3 }}>{problem}</div>
+                        )}
                         {loadedChildren.length > 0 && (
                           <div style={{ paddingLeft: 28, fontSize: 11, color: "var(--t-muted)", marginTop: 3 }}>
                             {loadedChildren.map(c => (
@@ -1268,15 +1320,45 @@ export default function StaffContainerLoadingPage() {
       </div>
 
       
-      {unloadDialog && (
+      {unloadDialog && detail && (
         <div style={{ position: "fixed", inset: 0, zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.3)" }} onClick={() => setUnloadDialog(null)}>
-          <div style={{ background: "var(--white)", borderRadius: 10, padding: 20, boxShadow: "0 8px 40px rgba(0,0,0,0.2)", minWidth: 300 }} onClick={e => e.stopPropagation()}>
-            <h4 style={{ margin: "0 0 10px", fontSize: 15 }}>卸柜件数</h4>
-            <input type="number" value={unloadCount} onChange={e => setUnloadCount(e.target.value)} style={{ border: "1px solid var(--l-strong)", borderRadius: 6, padding: "8px 12px", fontSize: 14, width: "100%" }} min="1" max={unloadDialog.loadedPieces} autoFocus />
-            <div style={{ fontSize: 11, color: "var(--t-muted)", marginTop: 4 }}>当前装柜 {unloadDialog.loadedPieces} 件</div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
-              <button onClick={() => setUnloadDialog(null)} style={{ border: "1px solid var(--l-strong)", borderRadius: 6, padding: "6px 14px", background: "var(--white)", cursor: "pointer", fontSize: 13 }}>取消</button>
-              <button onClick={() => { const n = parseInt(unloadCount); if (n > 0 && unloadDialog) { handleRemoveShipment(unloadDialog.itemId, n === unloadDialog.loadedPieces ? undefined : n); } setUnloadDialog(null); }} style={{ border: "none", borderRadius: 6, padding: "6px 14px", background: "var(--c-red-2)", color: "var(--white)", cursor: "pointer", fontSize: 13 }}>确认卸柜</button>
+          <div role="dialog" aria-modal="true" aria-labelledby="unload-heading" style={{ background: "var(--white)", borderRadius: 10, padding: 20, boxShadow: "0 8px 40px rgba(0,0,0,0.2)", width: "min(400px, 92vw)", maxHeight: "90vh", overflow: "auto" }} onClick={e => e.stopPropagation()}>
+            <h4 id="unload-heading" style={{ margin: "0 0 10px", fontSize: 16, overflowWrap: "anywhere" }}>
+              {unloadDialog.kind === "delete" ? "删除柜子 " + detail.manifestNo : "卸柜 · " + (unloadDialog.trackingNo ?? detail.manifestNo)}
+            </h4>
+            {unloadDialog.kind === "item" ? (
+              <label style={{ fontSize: 13 }}>
+                卸柜件数（本柜已装 {unloadDialog.loadedPieces} 件）
+                <input type="number" value={unloadCount} onChange={e => setUnloadCount(e.target.value)} style={{ ...inputStyle, width: "100%", marginTop: 6 }} min="1" max={unloadDialog.loadedPieces} autoFocus />
+              </label>
+            ) : (
+              <p style={{ color: "var(--c-red-deep)", fontSize: 13 }}>将卸下柜内全部 {detail.bills.length} 票并删除此柜，不可撤销。原因不同的货请先逐票卸柜。</p>
+            )}
+            <fieldset style={{ padding: 0, margin: "16px 0", border: 0, fontSize: 14 }}>
+              <legend style={{ fontWeight: 600 }}>请选择卸柜原因</legend>
+              {(["return", "correction"] as const).map(reason => (
+                <label key={reason} style={{ display: "block", padding: 10, marginTop: 8, border: "1px solid var(--l-strong)", borderRadius: 6, cursor: "pointer" }}>
+                  <input type="radio" name="unload-reason" checked={unloadReason === reason} onChange={() => setUnloadReason(reason)} />
+                  {reason === "return" ? " 实际退仓" : " 内部纠错"}
+                  <span style={{ display: "block", fontSize: 12, margin: "4px 0 0 24px", color: "var(--t-muted)" }}>
+                    {reason === "return" ? "货物确实卸回仓库，客户可见退仓记录。" : "录错柜或装错单，纠错记录仅内部可见。"}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button onClick={() => setUnloadDialog(null)} style={inputStyle}>取消</button>
+              <button disabled={!unloadReason || (unloadDialog.kind === "item" && (!Number.isInteger(Number(unloadCount)) || Number(unloadCount) <= 0 || Number(unloadCount) > unloadDialog.loadedPieces))}
+                onClick={() => {
+                  if (!unloadReason) return;
+                  if (unloadDialog.kind === "delete") { void handleDelete(); return; }
+                  const n = Number(unloadCount);
+                  void handleRemoveShipment(unloadDialog.itemId, unloadReason, unloadDialog.loadedPieces, n === unloadDialog.loadedPieces ? undefined : n);
+                  setUnloadDialog(null);
+                }}
+                style={{ ...inputStyle, border: 0, background: unloadReason ? "var(--c-red-2)" : "var(--t-faint)", color: "var(--white)" }}>
+                {unloadDialog.kind === "delete" ? "确认卸货并删除" : "确认卸柜"}
+              </button>
             </div>
           </div>
         </div>

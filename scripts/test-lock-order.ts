@@ -455,6 +455,9 @@ const NO_LOCK_NEEDED: Array<[string, string]> = [
  * 豁免串写死「create了」，同一条路由里冒出 update / delete 会自动变红。
  */
 const WRITE_WITHOUT_LOCK_OK: string[] = [
+  // 普通柜创建和审计同事务；柜尚不存在，柜号由唯一约束保护。仅放行这两处 create，不放行改、删。
+  "containers/routes.ts:%d /admin/containers（create了 containers",
+  "loading-manifests/routes.ts:%d /staff/loading-manifests（create了 containers",
   /**
    * 建派送单：`adminLastmileOrder.create` 插的是**全新的一行**，那行还不存在、锁不到。
    * 这个事务已经先用 lockShipmentsChildrenFirst 锁完了全部运单，并发那面是护住的。
@@ -528,6 +531,12 @@ check("1) 每个会写数据的事务，第一条写语句都排在第一把锁�
    */
   const bad = allBlocks
     .filter((b) => b.firstLockLine === null || b.firstWriteLine! < b.firstLockLine)
+    // 只对新建普通柜 + 审计这两个纯插入事务例外，按完整路由匹配，不能连 /status 等子路径一起放过。
+    .filter((b) => !(
+      ((rel(b.file) === "containers/routes.ts" && b.route === "/admin/containers") ||
+       (rel(b.file) === "loading-manifests/routes.ts" && b.route === "/staff/loading-manifests")) &&
+      /\btx\.container\.create\(/.test(fs.readFileSync(b.file, "utf8").split("\n")[b.firstWriteLine! - 1])
+    ))
     .filter((b) => !NO_LOCK_NEEDED.some(([key]) => `${rel(b.file)}:${b.line} ${b.route}`.includes(key)))
     .filter((b) => !KNOWN_UNFIXED.includes(`${rel(b.file)}:${b.line}`))
     .map((b) => `${rel(b.file)}:${b.line} ${b.route}（首次写 ${b.firstWriteLine}，首把锁 ${b.firstLockLine ?? "无"}）`);

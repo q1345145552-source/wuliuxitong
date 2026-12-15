@@ -1,7 +1,10 @@
 "use client";
 
+import { getOptionalSession } from "../../auth/auth-session";
+import { subscribeRealtime } from "../../services/realtime";
+import { watchTracking } from "./watch-tracking";
 import { createRoot } from "react-dom/client";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { authHeaders, apiBaseUrl, apiRequest, parseApiResponse, fetchWithSession as fetch } from "../../services/core-api";
 import { beijingDate } from "../shared/beijing-date";
 
@@ -20,6 +23,7 @@ interface DeletedLogItem {
 }
 
 interface TimelineItem {
+  internalCorrection?: boolean;
   /**
    * 这条记录在数据库里的 id，删「写错的一条」时靠它定位。
    * 后端只发给员工和管理员，客户端拿到的是空字符串。
@@ -71,6 +75,9 @@ interface ChildShipmentData {
 }
 
 interface TrackData {
+  corrections?: Array<{ kind: "undo" | "unload" | "partial"; removedPieces?: number; trackingNo: string; correctedAt: string; events: Array<{
+    changedAt: string; toStatus: string; remark: string; nextStop: string;
+  }> }>;
   /** 看这个页面的人是什么角色，客户端要隐藏内部信息 */
   viewerRole?: "admin" | "staff" | "client" | "agent";
   trackingNo: string;
@@ -267,6 +274,9 @@ function TimelineNode({ item, isLast, isChild, index, tabTrackingNo, hideOperato
         <span style={{ fontSize: isChild ? 12 : 13, color: "var(--t-faint)" }}>
           {formatTime(item.changedAt)}
         </span>
+        {item.internalCorrection && (
+          <span style={{ fontSize: 12, color: "var(--c-amber-deep)" }}>内部纠错 · 客户不可见</span>
+        )}
         {sourceLabel && (
           <span style={{ fontSize: 12, color: "var(--t-muted)" }}>{sourceLabel}</span>
         )}
@@ -320,7 +330,7 @@ function TimelineNode({ item, isLast, isChild, index, tabTrackingNo, hideOperato
 }
 
 function TrackContent({ data, onReload }: { data: TrackData; onReload?: () => void }) {
-  const [activeTab, setActiveTab] = useState(0); // 0=父运单, 1+=子运单
+  const [activeNo, setActiveNo] = useState(data.trackingNo);
   const [zoomImage, setZoomImage] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   // 管理员：这票货删过的记录（2026-09-17 推进账本，删之前后端存了底，能原样恢复）
@@ -405,7 +415,12 @@ function TrackContent({ data, onReload }: { data: TrackData; onReload?: () => vo
     // 派送信息按页签各看各的（2026-09-28 审查修复 #3）：派送单开在子单上，原来只读 data.lastmile（父单），客户点父单永远看不到司机
     ...(data.children ?? []).map(c => ({ trackingNo: c.trackingNo, currentStatus: c.currentStatus, partialAhead: undefined as string | undefined, timeline: c.timeline, packageCount: c.packageCount, lastmile: c.lastmile ?? null })),
   ];
-  const tab = allTabs[activeTab] ?? allTabs[0];
+  // 卸柜会删子单，不能用旧数组下标切到另一票。
+  const activeTab = Math.max(0, allTabs.findIndex(t => t.trackingNo === activeNo));
+  const tab = allTabs[activeTab];
+  useEffect(() => {
+    if (tab.trackingNo !== activeNo) setActiveNo(tab.trackingNo);
+  }, [activeNo, tab.trackingNo]);
   const currentCfg = statusCfg(tab.currentStatus);
 
   return (
@@ -415,8 +430,8 @@ function TrackContent({ data, onReload }: { data: TrackData; onReload?: () => vo
         <div style={{ display: "flex", gap: 0, marginBottom: 16, border: "1px solid var(--l-soft)", borderRadius: 10, overflow: "hidden" }}>
           {allTabs.map((t, i) => (
             <button
-              key={i}
-              onClick={() => setActiveTab(i)}
+              key={t.trackingNo}
+              onClick={() => setActiveNo(t.trackingNo)}
               style={{
                 flex: 1,
                 border: "none",
@@ -508,6 +523,26 @@ function TrackContent({ data, onReload }: { data: TrackData; onReload?: () => vo
           </div>
         )}
       </div>
+
+      {canEditTimeline && activeTab === 0 && !!data.corrections?.length && (
+        <details style={{ marginBottom: 16, color: "var(--t-body)", fontSize: 13 }}>
+          <summary style={{ cursor: "pointer" }}>撤销与纠错记录（{data.corrections.length} 次，仅内部可见）</summary>
+          {data.corrections.map(entry => (
+            <div key={entry.trackingNo + entry.correctedAt} style={{ marginTop: 10 }}>
+              <strong>
+                {entry.trackingNo} · {formatTime(entry.correctedAt)} {entry.kind === "undo" ? "已撤销推进" : "纠错卸柜"}
+                {entry.kind === "partial" && entry.removedPieces ? "（部分卸下 " + entry.removedPieces + " 件）" : ""}
+              </strong>
+              {entry.events.map((event, i) => (
+                <div key={i} style={{ marginTop: 4 }}>
+                  {formatTime(event.changedAt)} {statusCfg(event.toStatus).zh} {event.remark}
+                  {event.nextStop ? " · 下一站【" + event.nextStop + "】" : ""}
+                </div>
+              ))}
+            </div>
+          ))}
+        </details>
+      )}
 
       {/* Timeline header */}
       {tab.timeline.length > 0 ? (
@@ -634,34 +669,55 @@ function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/tra
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const load = useCallback(() => {
-    setLoading(true);
-    setError("");
-    setData(null);
+  const [attempt, setAttempt] = useState(0);
+  const load = () => setAttempt(n => n + 1);
+  useEffect(() => {
+    const session = getOptionalSession();
+    // 弹窗是独立 React 根，不能带着新登录的身份继续刷新上个账号打开的单子。
+    const changedAccount = () => {
+      if (getOptionalSession()?.token === session?.token) return false;
+      onClose();
+      return true;
+    };
     const params = new URLSearchParams(
       trackingNo !== undefined ? { trackingNo } : { shipmentId: shipmentId! }
     );
-    fetch(`${apiBaseUrl()}${endpoint}?${params.toString()}`, {
-      headers: { ...authHeaders() },
-    })
-      .then(parseApiResponse)
-      .then((data: any) => {
-        if (!data || !data.trackingNo) {
-          setError("未找到该运单");
+    const url = apiBaseUrl() + endpoint + "?" + params.toString();
+    setLoading(true);
+    setError("");
+    setData(null);
+    return watchTracking(async (signal, silent) => {
+      if (changedAccount()) return;
+      let response: Response | undefined;
+      try {
+        response = await fetch(url, {
+          headers: { ...authHeaders() }, cache: "no-store",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+        });
+        const fresh = await parseApiResponse<TrackData>(response);
+        if (signal.aborted || changedAccount()) return;
+        if (!fresh?.trackingNo || (trackingNo && fresh.trackingNo !== trackingNo)) {
           setData(null);
+          setError("未找到该运单");
         } else {
-          setData(data);
+          setData(fresh);
+          setError("");
         }
-        setLoading(false);
-      })
-      .catch((err: any) => {
-        setError(err?.message || "加载失败，请重试");
-        setData(null);
-        setLoading(false);
-      });
-  }, [trackingNo, shipmentId, endpoint]);
-
-  useEffect(() => { load(); }, [load]);
+      } catch (err) {
+        if (signal.aborted || changedAccount()) return;
+        // 断网时不闪屏；撤销后子单消失或已无权限时必须清掉旧内容。
+        if (!silent || (response && [401, 403, 404].includes(response.status))) {
+          setData(null);
+          setError(err instanceof Error ? err.message : "加载失败，请重试");
+        }
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }, {
+      live: session?.role === "client" && endpoint === "/client/shipments/track",
+      subscribe: refresh => subscribeRealtime(["shipping"], refresh),
+    });
+  }, [trackingNo, shipmentId, endpoint, attempt, onClose]);
 
   return (
     <div

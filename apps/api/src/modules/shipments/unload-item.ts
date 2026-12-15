@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { BusinessError } from "../core/business-error";
 import { lockShipmentsChildrenFirst } from "./lock-shipments";
 
@@ -114,6 +115,19 @@ export interface UnloadableItem {
 
 const toNum = (v: unknown): number => (v == null ? 0 : Number(v));
 
+/** 缺省值兼容旧客户端：不能未经明确确认就把真实退仓隐藏。 */
+export function isCorrection(reason: unknown): boolean {
+  if (reason === undefined || reason === "return") return false;
+  if (reason === "correction") return true;
+  throw new BusinessError("请选择内部纠错或实际退仓", 400, "VALIDATION_ERROR");
+}
+
+/** 选择删柜原因时看到的明细；锁柜后复核，避免将整柜纠错套到后来才装进来的货上。 */
+export function cargoRevision(items: readonly { id: string; loadedPieceCount: number }[]): string {
+  const rows = items.map(({ id, loadedPieceCount }) => JSON.stringify([id, loadedPieceCount])).sort();
+  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+}
+
 /**
  * 点「卸柜 / 删柜子」的人。卸柜写的轨迹记这个人（老板 2026-09-17 拍板）。
  *
@@ -122,6 +136,7 @@ const toNum = (v: unknown): number => (v == null ? 0 : Number(v));
  * 「谁能看到操作人」不在这里管 —— 只有超级管理员能看，见 core/operator-visibility.ts。
  */
 export interface UnloadOperator {
+  internalCorrection?: boolean;
   userId: string;
   role: string;
   name?: string | null;
@@ -201,6 +216,7 @@ export async function unloadItemFully(
       }
       await tx.statusLog.create({
         data: {
+          internalCorrection: operator.internalCorrection === true,
           id: `sl_unld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           companyId,
           shipmentId: item.shipment.id,
@@ -277,6 +293,7 @@ export async function unloadItemFully(
       // 写一条轨迹，让客户看得懂「货为什么退回去了」，而不是状态莫名其妙变了
       await tx.statusLog.create({
         data: {
+          internalCorrection: operator.internalCorrection === true,
           id: `sl_unld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           companyId,
           shipmentId: parent.id,
@@ -292,6 +309,20 @@ export async function unloadItemFully(
     }
   }
 
+  // 删除子单会级联清掉它的轨迹。纠错前快照与卸柜同事务保存，不把作废的子单再接到真实业务轨迹上。
+  if (operator.internalCorrection) {
+    const original = await tx.shipment.findFirst({
+      where: { id: item.shipment.id, companyId },
+      select: { id: true, trackingNo: true, parentTrackingNo: true, packageCount: true,
+        statusLogs: { where: { companyId }, orderBy: { changedAt: "asc" } } },
+    });
+    if (!original) throw new BusinessError("原运单不存在，本次纠错未保存", 409, "VALIDATION_ERROR");
+    await tx.auditLog.create({ data: {
+      companyId, actorId: operator.userId, actorRole: operator.role, action: "CORRECTION",
+      resourceType: "Shipment", resourceId: parent?.id ?? original.id,
+      beforeJson: JSON.stringify(original), remark: "内部纠错卸柜 " + original.trackingNo,
+    } });
+  }
   await tx.shipment.delete({ where: { id: item.shipment.id } });
   return { 还给父单: !!parent, 删了子单: true };
 }
@@ -305,12 +336,13 @@ export async function unloadAllItemsOfContainer(
   containerId: string,
   companyId: string,
   operator: UnloadOperator,
+  expectedRevision?: string,
 ): Promise<number> {
   const readItems = async (): Promise<any[]> => {
     const rows = await tx.shipmentContainerItem.findMany({
       where: { containerId },
       select: {
-        id: true,
+        id: true, loadedPieceCount: true,
         shipment: {
           select: { id: true, trackingNo: true, parentTrackingNo: true, packageCount: true, volumeM3: true, weightKg: true },
         },
@@ -319,6 +351,9 @@ export async function unloadAllItemsOfContainer(
     return [...rows].sort((a: any, b: any) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   };
   const preLockItems = await readItems();
+  if (expectedRevision !== undefined && expectedRevision !== cargoRevision(preLockItems)) {
+    throw new BusinessError("柜内货物刚刚发生变化，请刷新后重新核对卸柜原因", 409, "VALIDATION_ERROR");
+  }
   if (preLockItems.length === 0) return 0;
   if (preLockItems.some((it: any) => !it.shipment)) {
     throw new BusinessError("柜内记录指向的运单不存在，请联系技术处理", 400, "VALIDATION_ERROR");

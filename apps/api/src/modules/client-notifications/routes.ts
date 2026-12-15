@@ -24,7 +24,7 @@ export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
       select: {
         parentTrackingNo: true,
         statusLogs: {
-          where: { companyId: auth.companyId, toStatus: { in: NOTIFICATION_STATUSES } },
+          where: { companyId: auth.companyId, internalCorrection: false, toStatus: { in: NOTIFICATION_STATUSES } },
           distinct: ["toStatus"],
           select: { toStatus: true },
         },
@@ -38,6 +38,7 @@ export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
     const logs = await prisma.statusLog.findMany({
       where: {
         companyId: auth.companyId,
+        internalCorrection: false,
         toStatus: { in: NOTIFICATION_STATUSES },
         changedAt: { gte: new Date(serverTime.getTime() - 30 * 24 * 60 * 60 * 1000), lte: serverTime },
         shipment: { companyId: auth.companyId, order: orderScope },

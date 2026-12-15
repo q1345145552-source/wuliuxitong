@@ -114,8 +114,8 @@ const T2 = new Date("2026-09-03T01:00:00Z");
 
 /** 运单轨迹：一条员工写的、一条管理员写的 */
 const shipmentLogs = (shipmentId: string): Row[] => [
-  { id: `${shipmentId}_l1`, companyId: "c1", shipmentId, fromStatus: "created", toStatus: "inWarehouseCN", remark: "入库拍照完成", nextStop: null, changedAt: T0, operatorId: STAFF.userId, operatorRole: "staff", operatorName: STAFF.name },
-  { id: `${shipmentId}_l2`, companyId: "c1", shipmentId, fromStatus: "inWarehouseCN", toStatus: "loaded", remark: "装入柜子 ABCU1234567（分装 2件）", nextStop: null, changedAt: T1, operatorId: ADMIN.userId, operatorRole: "admin", operatorName: ADMIN.name },
+  { id: `${shipmentId}_l1`, companyId: "c1", shipmentId, internalCorrection: false, fromStatus: "created", toStatus: "inWarehouseCN", remark: "入库拍照完成", nextStop: null, changedAt: T0, operatorId: STAFF.userId, operatorRole: "staff", operatorName: STAFF.name },
+  { id: `${shipmentId}_l2`, companyId: "c1", shipmentId, internalCorrection: false, fromStatus: "inWarehouseCN", toStatus: "loaded", remark: "装入柜子 ABCU1234567（分装 2件）", nextStop: null, changedAt: T1, operatorId: ADMIN.userId, operatorRole: "admin", operatorName: ADMIN.name },
 ];
 const trackParent: Row = {
   id: "s1", companyId: "c1", orderId: "o1", trackingNo: "YW0001", parentTrackingNo: null, batchNo: "ABCU1234567", itemName: "鞋",
@@ -190,6 +190,7 @@ const ledgerRow: Row = {
 };
 
 (globalThis as any).__prisma = strict("prisma", {
+  auditLog: strict("auditLog", { findMany: async () => [] }),
   order: strict("order", {
     count: async () => 1,
     findMany: async (args) => shape([orderRow], args),

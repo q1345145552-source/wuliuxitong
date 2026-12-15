@@ -77,6 +77,30 @@ const initialSearch = {
   warehouseId: "",
 };
 
+// 手动查询与实时更新使用同一份筛选，不能拿没提交的输入或整组结果覆盖当前查询。
+function filterQueryOrders(baseOrders: OrderItem[], search: typeof initialSearch) {
+  return baseOrders
+    .filter((item) => !search.batchNo || (item.trackingNo ?? "").toLowerCase().includes(search.batchNo.toLowerCase()))
+    .filter((item) => {
+      const d = beijingDate(item.createdAt); // 按北京时间的日子比（2026-09-29）
+      if (search.arrivedDateFrom && d < search.arrivedDateFrom) return false;
+      if (search.arrivedDateTo && d > search.arrivedDateTo) return false;
+      return true;
+    })
+    .filter((item) => {
+      if (!search.domesticTrackingNo) return true;
+      const kw = search.domesticTrackingNo.toLowerCase();
+      if ((item.domesticTrackingNo ?? "").toLowerCase().includes(kw)) return true;
+      // 同时搜索产品行的国内单号
+      return (item.products ?? []).some((p: any) => (p.domesticTrackingNo ?? "").toLowerCase().includes(kw));
+    })
+    // 2026-08-31（条目18）：先把英文状态码翻成客户看到的中文再比对。
+    // 原来拿下拉值和英文码硬比，客户照着列表抄「已开船」永远查出 0 条。
+    .filter((item) => !search.status || shipmentStatusZh(item.currentStatus, CLIENT_STATUS_ZH_OVERRIDES) === search.status)
+    .filter((item) => !search.transportMode || item.transportMode === search.transportMode)
+    .filter((item) => !search.warehouseId || item.warehouseId === search.warehouseId);
+}
+
 const warehouseOptions = [
   { id: "wh_yiwu_01", label: "义乌仓" },
   { id: "wh_guangzhou_01", label: "广州仓" },
@@ -225,6 +249,7 @@ export default function ClientHomePage() {
   const [phoneMoreFilters, setPhoneMoreFilters] = useState(false);
   const [detailImagesCache, setDetailImagesCache] = useState<Record<string, OrderProductImageItem[]>>({});
   const [search, setSearch] = useState(initialSearch);
+  const [appliedSearch, setAppliedSearch] = useState(initialSearch);
   /* 「导出 Excel」（2026-09-23 老板：客户端也要能导，模版跟管理员那套一样、去掉柜号）。
      弹窗有自己的一套条件，打开时把上面查询区已经填的带进来，可以改、可以清空。 */
   const [exportFilter, setExportFilter] = useState<ShipmentFilterValue>(EMPTY_SHIPMENT_FILTER);
@@ -621,26 +646,8 @@ export default function ClientHomePage() {
           : await fetchClientOrders({ statusGroup: modeAtStart });
       if (!orderListGate.isCurrent(ticket)) return; // 已有更新的请求出发（清空条件/切分组/轮询），这份作废
       if (queryModeRef.current !== modeAtStart) return; // 第二道防线：用户已切分组，这份结果作废
-      const result = baseOrders
-        .filter((item) => !search.batchNo || (item.trackingNo ?? "").toLowerCase().includes(search.batchNo.toLowerCase()))
-        .filter((item) => {
-          const d = beijingDate(item.createdAt); // 按北京时间的日子比（2026-09-29）
-          if (search.arrivedDateFrom && d < search.arrivedDateFrom) return false;
-          if (search.arrivedDateTo && d > search.arrivedDateTo) return false;
-          return true;
-        })
-        .filter((item) => {
-          if (!search.domesticTrackingNo) return true;
-          const kw = search.domesticTrackingNo.toLowerCase();
-          if ((item.domesticTrackingNo ?? "").toLowerCase().includes(kw)) return true;
-          // 同时搜索产品行的国内单号
-          return (item.products ?? []).some((p: any) => (p.domesticTrackingNo ?? "").toLowerCase().includes(kw));
-        })
-        // 2026-08-31（条目18）：先把英文状态码翻成客户看到的中文再比对。
-        // 原来拿下拉值和英文码硬比，客户照着列表抄「已开船」永远查出 0 条。
-        .filter((item) => !search.status || shipmentStatusZh(item.currentStatus, CLIENT_STATUS_ZH_OVERRIDES) === search.status)
-        .filter((item) => !search.transportMode || item.transportMode === search.transportMode)
-        .filter((item) => !search.warehouseId || item.warehouseId === search.warehouseId);
+      const result = filterQueryOrders(baseOrders, search);
+      setAppliedSearch(search);
       setQueriedOrders(result);
       // 2026-08-31（条目19）：换条件重查后页码必须回第 1 页，
       // 否则翻到第 3 页再查、新结果只有 1 页时，表格一片空白像丢了数据。
@@ -695,6 +702,7 @@ export default function ClientHomePage() {
     void loadShipmentOverview(); // 顶上那排数字跟列表一起刷新（2026-09-29）
     setQueryMode(mode);
     setSearch(initialSearch);
+    setAppliedSearch(initialSearch);
     setHasQueried(false);
     hasQueriedRef.current = false;
     setQueriedOrders([]);
@@ -790,21 +798,20 @@ export default function ClientHomePage() {
   /* 2026-10-05（老板要做 app：「不能有延迟」）：运单有变化服务器马上推过来，这里立刻拉，不等 10 秒；
      10 秒一次的轮询照旧留着兜底（推送断了也照样更新）。「同一时间只拉一份、拉的过程中又来了就拉完再拉」由 useLiveRefresh 管，
      原来那条 setTimeout 链换成它，里面每一步照旧（领号验号、核分组、替手动查询收 loading）。 */
-  // 有搜索条件时不自动刷新；纯浏览分组（在途/已完成/全部）正常刷新
-  const queryHasFilter = !!(search.batchNo || search.domesticTrackingNo || search.status || search.transportMode || search.warehouseId || search.arrivedDateFrom || search.arrivedDateTo);
-  const queryHasFilterRef = useRef(queryHasFilter);
-  queryHasFilterRef.current = queryHasFilter;
-  /** 补发的那次（客户点的查询回来以后）：那时候填了筛选条件就不补 —— 补的是不带条件的，回来会把筛好的结果盖掉 */
+  // 已提交的条件跟随撤销实时刷新；正在编辑条件时暂停，避免自动替客户发起新查询。
+  const editingQuery = search !== appliedSearch;
+  const editingQueryRef = useRef(editingQuery);
+  editingQueryRef.current = editingQuery;
   const silentOrderRefreshRef = useRef<(isStillWanted: () => boolean) => Promise<void>>(async () => {});
   useLiveRefresh({
     topics: ["shipping"],
-    enabled: activeSection === "client-query" && !queryHasFilter && !dashboardLoading,
+    enabled: activeSection === "client-query" && !editingQuery && !dashboardLoading,
     pollMs: 10000,
     livePollMs: 10000,
     refresh: (isStillWanted) => silentOrderRefreshRef.current(isStillWanted),
   });
   silentOrderRefreshRef.current = async (isStillWanted) => {
-      if (queryHasFilterRef.current) return;
+      if (editingQueryRef.current) return;
       if (!shipmentOverviewPending.current) void loadShipmentOverview(); // 顶上那排数字跟列表一起刷新（2026-09-29）
       const mode = queryModeRef.current;
       // 2026-08-31（条目23）：分组值改成 statusGroup 四分类，类型对上后不再需要 as 强转
@@ -819,9 +826,12 @@ export default function ClientHomePage() {
           ? await fetchClientOrders()
           : await fetchClientOrders({ statusGroup: mode });
         // 2026-09-01：除「已经切走」外先验号再核分组——极端时序下 cleanup 还没跑、响应先到
-        if (isStillWanted() && orderListGate.isCurrent(ticket) && queryModeRef.current === mode) {
-          setQueriedOrders(orders);
+        if (isStillWanted() && !editingQueryRef.current && orderListGate.isCurrent(ticket) && queryModeRef.current === mode) {
+          const visible = filterQueryOrders(orders, appliedSearch);
+          setQueriedOrders(visible);
+          setCurrentPage(p => Math.max(1, Math.min(p, Math.ceil(visible.length / pageSize))));
           setHasQueried(true);
+          // 只缓存未筛选的全量结果。
           if (mode === "all") saveOrdersToCache(orders);
         }
       } catch { /* silent */ }

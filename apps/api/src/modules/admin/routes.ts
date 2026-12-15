@@ -1,3 +1,4 @@
+import { guardLoadedModeEdit } from "../containers/loading-mode";
 // B-6: 已从 node:sqlite 迁移到 Prisma + PostgreSQL（2026-05-20）
 import { lockShipmentsChildrenFirst } from "../shipments/lock-shipments";
 import { parseNumericStrict, requireNonNegativeInt } from "../core/int-guard";
@@ -1046,6 +1047,7 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
         packageCount !== undefined ||
         (weightKg !== undefined && weightKg !== null) ||
         (volumeM3 !== undefined && volumeM3 !== null) ||
+        transportMode !== undefined ||
         (has("trackingNo") && trackingNo !== null)
       ) {
         const parents = await tx.shipment.findMany({
@@ -1060,8 +1062,9 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
           // trackingNo 可能已经被并发编辑改掉，查子单合计要用锁内的值
           const lockedParents = await tx.shipment.findMany({
             where: { id: { in: parents.map((p) => p.id) }, companyId: auth.companyId },
-            select: { trackingNo: true },
+            select: { trackingNo: true, transportMode: true, order: { select: { transportMode: true } } },
           });
+          await guardLoadedModeEdit(tx, auth.companyId, orderId, transportMode, lockedParents);
           /* 锁里重查新号是不是被另一条到货通知登记着（修复第 3 轮）：事务外那次查完到这里，同事可能刚用这个号登记了一条。
              号锁在手，登记那边要么已经提交（这里查得到）、要么排在后面（它在锁里会查到这张运单的新号）。号没变照旧不查 */
           if (has("trackingNo") && trackingNo !== null && lockedParents.some((p) => p.trackingNo !== trackingNo)) {

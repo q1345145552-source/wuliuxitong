@@ -407,13 +407,16 @@ for (const g of GATES) {
 // ---------------------------------------------------------------------------
 // F3～F9
 // ---------------------------------------------------------------------------
-check("F3 客户首页运单列表：后台刷新先问让不让路、再领号；客户点的两条路都登记让路、收尾注销；补发时填了筛选条件就不发", () => {
+check("F3 客户首页运单列表：后台刷新先问让不让路、再领号；客户点的两条路都登记让路、收尾注销；未提交的筛选条件不补发，已提交的沿用原筛选", () => {
   const src = read("apps/web/src/app/client/page.tsx");
   assert.match(src, /const orderListYield = useRef\(createYieldGuard\(\)\)\.current;/);
   const silentAt = src.indexOf("silentOrderRefreshRef.current = async");
   assert.ok(silentAt > 0, "找不到后台刷新那段");
   const silent = src.slice(silentAt, src.indexOf("\n  };", silentAt));
-  const filterAt = silent.indexOf("if (queryHasFilterRef.current) return;");
+  const filterAt = silent.indexOf("if (editingQueryRef.current) return;");
+  assert.match(src, /const editingQuery = search !== appliedSearch/);
+  assert.match(src, /filterQueryOrders\(baseOrders, search\)/);
+  assert.match(silent, /filterQueryOrders\(orders, appliedSearch\)/);
   const allowAt = silent.indexOf("orderListYield.allowSilent(");
   const beginAt = silent.indexOf("orderListGate.begin()");
   assert.ok(filterAt >= 0, "补发那次没看筛选条件");

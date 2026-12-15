@@ -217,6 +217,8 @@ model StatusLog {
   fromStatus   String   @map("from_status")
   toStatus     String   @map("to_status")
   remark       String?
+  // 仅显式标为内部纠错的退仓不对外展示。默认仍为真实业务记录。
+  internalCorrection Boolean @default(false) @map("internal_correction")
   // 2026-08-06：轨迹上给客户看的「下一站【泰国边境】」。
   // 推进柜子状态时按状态取默认值，员工也可以手填覆盖；空着就不显示这一行。
   nextStop     String?  @map("next_stop")
@@ -587,8 +589,7 @@ model Container {
   containerNo      String    @unique @map("container_no") // 柜号
   containerType    String    @map("container_type") // 20GP | 40HQ
   // sea = 海运 | land = 陆运。null = 2026-08-05 之前建的老柜子，判不出来，由员工自己补。
-  // 柜子和里面装的运单各有各的运输方式，允许不一致（线上真实存在 5 个海陆混装的柜），
-  // 装柜时只提醒不拦截，别改成硬校验。
+  // 新装柜和改柜运输方式必须与运单一致；未标注旧柜须先补齐。历史数据不自动改写。
   transportMode    String?   @map("transport_mode")
   // 2026-08-06：每个状态实际发生的日期，形如 {"SEALED":"2026-07-20T00:00:00.000Z",...}。
   // 柜子原来只存了开船(departure_date)和到港(ata)两个日期，陆运那几步压根没地方存 ——
