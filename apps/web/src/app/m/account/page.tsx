@@ -25,10 +25,9 @@ export default function Page() {
     if (submitting.current) return;
     submitting.current = true;
     setBusy(true);
-    await logoutCustomer();
-    // A fresh document discards all private React/router memory. Older history
-    // entries are still guarded by the local-session check before content paints.
-    window.location.replace("/m/login");
+    // Capture the account page before clearing it. The session event resets
+    // CustomerMemoryBoundary and replaces this route with the login page.
+    await logoutCustomer(clear => navigateWithTransition("tab", clear));
   }
 
   return <main className={s.content}><div className={s.hero}><div className={s.row}><span className={s.avatar}>H</span><div><h2>{customer?.userId}</h2><p>{t("customerCode")}</p></div></div><p>Double H · {t("customerAccount")}</p></div>

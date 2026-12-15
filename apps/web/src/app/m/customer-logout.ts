@@ -4,7 +4,7 @@ import { releasePushDevice } from "./push";
 let pending: Promise<void> | null = null;
 
 // Single flight also covers rapid taps before React has disabled the button.
-export function logoutCustomer(): Promise<void> {
+export function logoutCustomer(transition?: (clear: () => void) => void): Promise<void> {
   try { window.sessionStorage.removeItem("double-h.login-account"); } catch { /* Optional storage. */ }
   if (pending) return pending;
   const session = readCustomerSession();
@@ -22,7 +22,11 @@ export function logoutCustomer(): Promise<void> {
       // Offline or timed out: local sign-out must still finish.
     } finally {
       // A late response must not clear a different account selected elsewhere.
-      if (readCustomerSession()?.token === session.token) clearCustomerSession();
+      const clear = () => {
+        if (readCustomerSession()?.token === session.token) clearCustomerSession("logout");
+      };
+      if (transition) await new Promise<void>(resolve => transition(() => { clear(); resolve(); }));
+      else clear();
     }
   })().finally(() => { pending = null; });
   return pending;

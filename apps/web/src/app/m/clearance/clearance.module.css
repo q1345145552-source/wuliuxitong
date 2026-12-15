@@ -13,6 +13,7 @@
 .guestHint { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: #f6ecdf; color: #6a4a2b; font-size: 13px; line-height: 1.6; }
 
 /* Round 77: "turn on new arrival alerts" banner at the top of the product list */
+.bannerPending ~ * { visibility: hidden; }
 .pushBanner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 14px; padding: 10px 12px; border: 1px solid #60768a; border-radius: 12px; background: #30465d; color: #fff; }
 .pushBanner > p { flex: 1 1 180px; margin: 0; font-size: 13px; line-height: 1.6; }
 .pushBanner > .pushBannerNote { flex-basis: 100%; order: 3; color: #cad6e2; font-size: 12px; }

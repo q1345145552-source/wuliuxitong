@@ -114,7 +114,7 @@ export function useCustomerAccess(pathname: string) {
       // Cross-tab identity changes are handled locally without logging out the website.
       redirect(false);
     };
-    const changed = () => {
+    const changed = (event?: Event) => {
       ++generation;
       controller?.abort();
       pendingToken = null;
@@ -122,7 +122,8 @@ export function useCustomerAccess(pathname: string) {
       if (!readCustomerSession()) {
         previousToken.current = null;
         setState("guest");
-        if (window.location.pathname !== "/m/login") redirect(false);
+        if ((event as CustomEvent | undefined)?.detail === "logout") router.replace("/m/login");
+        else if (window.location.pathname !== "/m/login") redirect(false);
       } else if (window.location.pathname !== "/m/login") {
         void check();
       }

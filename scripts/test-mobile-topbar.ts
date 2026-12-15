@@ -35,7 +35,7 @@ const t = (key: keyof typeof messages.th) => messages[language][key] ?? assert.f
 const useLanguage = () => ({ language, changeLanguage: () => undefined, t });
 const router = { back() {}, replace() {}, push() {} };
 const shell = load("mobile-shell.tsx", {
-  "next/navigation": { usePathname: () => pathname, useRouter: () => router },
+  "next/navigation": { usePathname: () => pathname, useParams: () => ({}), useRouter: () => router },
   "./language-provider": { useLanguage },
   "./services": { mobileServices },
   "./use-customer-access": { useCustomerAccess: () => ({ state: "allowed", guest: false, retry() {} }) },

@@ -27,6 +27,8 @@
  * the blur), and --chat-shrink lets the tabs' room shrink with the keyboard (messages.module.css), so the bar
  * moves one way only. The old one-step shell and iPhone get the same result as before (shrink >= the tab room).
  */
+import { draftCaretAt } from "./chat-caret";
+
 export const KEYBOARD_CLASS = "dh-chat-keyboard";
 const KEYBOARD_MIN = 150; // Same threshold as the app shell's keyboard watch.
 const KEYBOARD_HOLD_MS = 1000; // After a blur, the tabs wait this long at most for the page to grow back.
@@ -163,20 +165,27 @@ const TAP_LONGEST = 600; // ms: longer is a long press (iOS text selection), lea
 
 /**
  * The composer's touchstart / touchend on iPhone: a plain tap on the not-yet-focused input focuses it here with
- * preventScroll and cancels the native focus, so WebKit shows the keyboard without scrolling the page up first.
+ * preventScroll. Cancel the native click and place the caret ourselves after focus.
  * Returns true when it took over the tap. Everywhere else (Android, desktop, a drag, a long press, already
  * focused) it does nothing and the system handles the touch as usual.
  */
 export function focusChatInput(input: HTMLTextAreaElement, start: TouchPoint | null, end: TouchPoint, apple = isAppleTouch(), active: Element | null = document.activeElement) {
   if (!apple || !start || active === input || input.disabled || input.readOnly) return false;
   if (Math.abs(end.x - start.x) > TAP_SLOP || Math.abs(end.y - start.y) > TAP_SLOP || end.at - start.at > TAP_LONGEST) return false;
+  const caret = draftCaretAt(input, end.x, end.y);
   input.focus({ preventScroll: true });
-  // Caret at the end of a saved draft (the tap position is lost with the native focus).
-  const length = input.value.length;
-  try { input.setSelectionRange(length, length); } catch { /* not focusable right now */ }
+  if (caret !== null) input.setSelectionRange(caret, caret);
   return true;
 }
 
+/** Only explicit refocus by the composer moves an iPhone draft to the end. */
+export function refocusChatInput(input: HTMLTextAreaElement | null) {
+  if (!input) return;
+  input.focus({ preventScroll: true });
+  if (!isAppleTouch()) return;
+  const length = input.value.length;
+  try { input.setSelectionRange(length, length); } catch { /* not focusable right now */ }
+}
 
 type Finger = { clientX: number; clientY: number };
 type InputTouch = { currentTarget: HTMLTextAreaElement; touches: ArrayLike<Finger>; changedTouches: ArrayLike<Finger>; timeStamp: number; preventDefault: () => void };

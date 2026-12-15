@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { useParams, usePathname, useRouter } from "next/navigation";
 import { Home, MessageCircle, Bell, UserRound, ArrowLeft } from "lucide-react";
 import { useLanguage } from "./language-provider";
 import { mobileServices } from "./services";
@@ -145,6 +145,10 @@ export function MobileShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const access = useCustomerAccess(pathname);
+  // Only the /m/[...path] catch-all has a path array. For a direct entry
+  // animate the second leg, after Next has put home underneath it.
+  const missing = Array.isArray(useParams().path);
+  const enteringMissing = useRef(false);
   const initialized = useRef(false);
   const pendingEntry = useRef<string | null>(null);
   const unwinding = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -186,6 +190,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
     if (!initialized.current) {
       initialized.current = true;
       if (pathname !== "/m") {
+        enteringMissing.current = missing;
         pendingEntry.current = pathname + window.location.search + window.location.hash;
         router.replace("/m");
         return;
@@ -197,6 +202,12 @@ export function MobileShell({ children }: { children: ReactNode }) {
         pendingEntry.current = null;
         clearTimeout(unwinding.current);
         unwinding.current = undefined;
+        if (enteringMissing.current) {
+          enteringMissing.current = false;
+          setReady(true);
+          navigateWithTransition("forward", () => router.push(target));
+          return;
+        }
         if (target !== "/m") { router.push(target); return; }
       } else {
         // An opened push is stepping back to home from a deeper page.
@@ -205,7 +216,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
       }
     }
     setReady(true);
-  }, [pathname, router, access.state, guest]);
+  }, [pathname, router, access.state, guest, missing]);
 
   // Push: the listeners attach once for the life of the layout, as early as it mounts.
   useEffect(() => {
@@ -298,6 +309,8 @@ export function MobileShell({ children }: { children: ReactNode }) {
 
   // The new route is on screen: a new page starts at the top, Back returns to where the list was; then the transition may run.
   useLayoutEffect(() => {
+    // Login and logout can commit the URL before the customer boundary is ready.
+    if (pendingKind === "tab" && !shown) return;
     const kind = pendingKind;
     pendingKind = null;
     if (kind === "back" || kind === "pop") {
@@ -306,7 +319,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
       if (y !== undefined && !(transitionRunning && y !== 0 && holdScroll(y)) && y !== window.scrollY) window.scrollTo(0, y);
     } else if (kind && window.scrollY !== 0) window.scrollTo(0, 0);
     routeSettled?.();
-  }, [pathname]);
+  }, [pathname, shown]);
 
   // The "checking sign-in" text is for opening the App only, and only when the check is slow. Once a page has been shown,
   // a later wait (an opened notification stepping back to home) keeps the screen plain instead of flashing the text.

@@ -207,6 +207,16 @@ async function testAccessLifecycle() {
   } finally { app.close(); }
   app = await scenario("/m/account");
   try {
+    app.complete(); await app.settle();
+    customerSession.clearCustomerSession("logout");
+    await app.settle();
+    assert.deepEqual(app.redirects, ["/m/login"], "explicit logout replaces the account page once, without a return target");
+    assert.equal(app.state, "checking");
+    app.navigate("/m/login");
+    assert.equal(app.state, "allowed");
+  } finally { app.close(); }
+  app = await scenario("/m/account");
+  try {
     app.clear();
     assert.equal(app.state, "checking", "Cleared identity cannot paint protected content");
     app.complete(); await app.settle();
@@ -379,7 +389,7 @@ async function testLoginOutcomes() {
         };
         if (name === "lucide-react") return {};
         // Round 79: the login page draws the shared language switch itself (the shell's language bar is gone).
-        if (name === "../mobile-shell") return { LanguageSwitch: () => null };
+        if (name === "../mobile-shell") return { LanguageSwitch: () => null, navigateWithTransition(kind: string, navigate: () => void) { assert.equal(kind, "tab"); navigate(); } };
         if (name.endsWith(".css")) return { default: {} };
         throw new Error(`Unexpected module: ${name}`);
       },

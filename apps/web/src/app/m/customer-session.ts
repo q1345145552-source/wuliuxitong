@@ -4,11 +4,11 @@ import { clearNotificationSeen } from "./notification-read";
 
 export const MOBILE_CUSTOMER_CHANGED = "double-h:customer-changed";
 
-export function clearCustomerSession(): void {
+export function clearCustomerSession(reason?: "logout"): void {
   clearNotificationSeen(readCustomerSession());
   clearAuthSession();
   clearClientOrderCaches();
-  window.dispatchEvent(new Event(MOBILE_CUSTOMER_CHANGED));
+  window.dispatchEvent(reason ? new CustomEvent(MOBILE_CUSTOMER_CHANGED, { detail: reason }) : new Event(MOBILE_CUSTOMER_CHANGED));
 }
 
 // Copy only shared identity fields, including when reading legacy session records.
