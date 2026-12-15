@@ -8,22 +8,13 @@ import s from "./clearance.module.css";
 /** Closing the banner is remembered on this phone only (not per account): it never comes back here. */
 export const NEW_ARRIVALS_BANNER_KEY = "double-h.clearance-new-arrivals-banner";
 
-/**
- * Round 82: what the banner decided last time in this App session (kept on window, like the rest of the page memory, for
- * as long as the App stays open). Coming back to the list then shows it, or not, at once instead of pushing the products
- * down a moment later. It is still checked again with the server each time.
- */
+// A cached preference fixes the layout before the first paint.
+const PUSH_STATUS_KEY = "double-h.clearance-push-status";
 type BannerMemo = { on: boolean | null };
-/**
- * Round 82 follow-up: the last answer ("1" new arrivals on, "0" off) is also kept on this phone, so the first visit after
- * opening the App again already knows: no hidden room that then folds away for someone who turned it on. Only the very
- * first visit on a phone (nothing kept yet) still keeps the room until the answer comes. The server is asked every time,
- * and its answer replaces what was kept.
- */
 export const NEW_ARRIVALS_ON_KEY = "double-h.clearance-new-arrivals-on";
 function memo(): BannerMemo {
   const host = window as unknown as { __dhNewArrivalsBanner?: BannerMemo };
-  if (!host.__dhNewArrivalsBanner) {
+  if (host.__dhNewArrivalsBanner?.on == null) {
     let kept: string | null = null;
     try { kept = window.localStorage.getItem(NEW_ARRIVALS_ON_KEY); } catch { /* Storage refused: as if never known. */ }
     host.__dhNewArrivalsBanner = { on: kept === "1" ? true : kept === "0" ? false : null };
@@ -48,34 +39,56 @@ function closedHere(): boolean {
  */
 export function NewArrivalsBanner({ signedIn }: { signedIn: boolean }) {
   const { t } = useLanguage();
-  const { status } = useSyncExternalStore(subscribePush, getPushSnapshot, getServerPushSnapshot);
+  const { status, detecting } = useSyncExternalStore(subscribePush, getPushSnapshot, getServerPushSnapshot);
   const [closed, setClosed] = useState(() => typeof window === "undefined" || closedHere());
-  const [on, setOn] = useState<boolean | null>(() => typeof window === "undefined" ? null : memo().on);
-  const fresh = useRef(false);
-  const [unknown, setUnknown] = useState(false);
+  // Only a first visit with no answer may wait. Older installations can have
+  // a preference but no status key (the preference was fetched on a capable phone).
+  const [visible, setVisible] = useState<boolean | null>(() => {
+    if (!signedIn || closed) return false;
+    const on = memo().on;
+    if (!detecting) return status === "off" ? false : on === null ? null : !on;
+    try {
+      if (window.localStorage.getItem(PUSH_STATUS_KEY) === "off") return false;
+    } catch { /* Use the in-memory preference. */ }
+    return on === null ? null : !on;
+  });
+  const saved = useRef(false);
   const [busy, setBusy] = useState(false);
   const [denied, setDenied] = useState(false);
   const [failed, setFailed] = useState(false);
   const working = useRef(false);
 
-  useEffect(() => { setClosed(closedHere()); }, []);
-
-  const eligible = signedIn && status !== "off" && !closed;
-  useEffect(() => { if (on !== null) remember(on); }, [on]);
+  // One deadline across both bridge detection and the preferences request.
   useEffect(() => {
-    if (!eligible || fresh.current) return;
-    const controller = new AbortController();
-    fetchPushPreferences(controller.signal).then(value => { if (!controller.signal.aborted) { fresh.current = true; setOn(value.newArrivals); } })
-      .catch(() => { if (!controller.signal.aborted) setUnknown(true); }); // Unknown: show nothing rather than ask someone who already turned it on.
-    return () => controller.abort();
-  }, [eligible]);
+    if (visible !== null) return;
+    const timer = setTimeout(() => setVisible(current => current ?? false), 800);
+    return () => clearTimeout(timer);
+  }, [visible]);
 
-  // Round 82: the first time in a session the answer is still on its way: keep the banner's room (it shows by default,
-  // new arrivals start switched off), so the products underneath do not jump down when it appears.
-  if (eligible && on === null && !unknown) return <section className={s.pushBanner} style={{ visibility: "hidden" }} aria-hidden="true" data-skeleton="">
-    <p>{t("clearancePushBanner")}</p><div><button type="button" tabIndex={-1} disabled>{t("pushTurnOn")}</button><button type="button" className={s.pushBannerClose} tabIndex={-1} disabled>×</button></div>
-  </section>;
-  if (!eligible || on !== false) return null;
+  const supported = !detecting && status !== "off";
+  useEffect(() => {
+    if (detecting || !signedIn || closed) return;
+    try { window.localStorage.setItem(PUSH_STATUS_KEY, status); } catch { /* Storage refused. */ }
+    if (status === "off") setVisible(current => current ?? false);
+  }, [detecting, status, signedIn, closed]);
+
+  useEffect(() => {
+    if (!signedIn || closed || !supported) return;
+    const controller = new AbortController();
+    fetchPushPreferences(controller.signal).then(value => {
+      if (controller.signal.aborted || saved.current) return;
+      remember(value.newArrivals);
+      // A late or changed answer is for the next visit only.
+      setVisible(current => current ?? !value.newArrivals);
+    }).catch(() => {
+      if (!controller.signal.aborted) setVisible(current => current ?? false);
+    });
+    return () => controller.abort();
+  }, [signedIn, closed, supported]);
+
+  if (!signedIn || closed) return null;
+  if (visible === null) return <span className={s.bannerPending} aria-busy="true" />;
+  if (!visible) return null;
 
   async function turnOn() {
     if (working.current) return;
@@ -87,7 +100,10 @@ export function NewArrivalsBanner({ signedIn }: { signedIn: boolean }) {
       if (current === "prompt") current = await requestPushPermission();
       if (current === "granted") {
         setDenied(false);
-        setOn((await savePushPreference("newArrivals", true)).newArrivals);
+        const value = await savePushPreference("newArrivals", true);
+        saved.current = true;
+        remember(value.newArrivals);
+        setVisible(!value.newArrivals);
       } else if (current === "denied") setDenied(true);
     } catch {
       setFailed(true);
@@ -107,7 +123,7 @@ export function NewArrivalsBanner({ signedIn }: { signedIn: boolean }) {
     {denied && <p className={s.pushBannerNote} role="status">{t("clearancePushDenied")}</p>}
     {failed && <p className={s.pushBannerNote} role="alert">{t("pushSettingsSaveFailed")}</p>}
     <div>
-      <button type="button" disabled={busy} onClick={() => { void turnOn(); }}>{t("pushTurnOn")}</button>
+      <button type="button" disabled={busy || !supported} onClick={() => { void turnOn(); }}>{t("pushTurnOn")}</button>
       <button type="button" className={s.pushBannerClose} aria-label={t("close")} onClick={close}>×</button>
     </div>
   </section>;

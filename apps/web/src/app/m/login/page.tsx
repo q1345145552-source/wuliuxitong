@@ -4,7 +4,7 @@ import { Suspense, useRef, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff, Package } from "lucide-react";
 import { useLanguage } from "../language-provider";
-import { LanguageSwitch } from "../mobile-shell";
+import { LanguageSwitch, navigateWithTransition } from "../mobile-shell";
 import type { MessageKey } from "../i18n";
 import { clearCustomerSession, safeMobileNext, saveCustomerSession } from "../customer-session";
 import styles from "./page.module.css";
@@ -78,7 +78,8 @@ function MobileLogin() {
       saveCustomerSession({ userId: user.id, companyId: user.companyId, role: "client", token: data.token });
       try { window.sessionStorage.removeItem("double-h.login-account"); } catch { /* Optional storage. */ }
       setPassword("");
-      router.replace(safeMobileNext(new URLSearchParams(window.location.search).get("next")));
+      const next = safeMobileNext(new URLSearchParams(window.location.search).get("next"));
+      navigateWithTransition("tab", () => router.replace(next));
     } catch (cause) {
       setError(cause instanceof SyntaxError ? "loginServer" : "loginNetwork");
     } finally {
@@ -108,13 +109,13 @@ function MobileLogin() {
     {/* Round 75: a weaker second button. Signed-out visitors may browse the clearance list; the login flow above is unchanged. */}
     <button className={styles.browse} type="button" disabled={busy} onClick={() => {
       try { window.sessionStorage.setItem("double-h.login-account", account); } catch { /* Optional storage. */ }
-      router.push("/m/clearance");
+      navigateWithTransition("forward", () => { router.push("/m/clearance"); });
     }}>{t("clearanceBrowse")}</button>
     <p className={styles.privacy}><a href="/m/privacy" onClick={event => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       try { window.sessionStorage.setItem("double-h.login-account", account); } catch { /* Optional storage. */ }
-      router.push("/m/privacy");
+      navigateWithTransition("forward", () => router.push("/m/privacy"));
     }}>{t("privacyTitle")}</a></p>
   </main>;
 }

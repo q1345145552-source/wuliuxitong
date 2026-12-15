@@ -49,13 +49,18 @@ async function main() {
       return new Promise<Response>(resolve => { complete = resolve; });
     };
     temporaryValues.set("double-h.login-account", "test");
-    const first = logoutCustomer();
+    let captured = false;
+    const first = logoutCustomer(clear => {
+      captured = !!readCustomerSession();
+      clear();
+    });
     assert.equal(temporaryValues.has("double-h.login-account"), false, "Logout immediately clears the privacy round-trip account draft");
     assert.equal(logoutCustomer(), first);
     assert.equal(calls, 1);
     assert.ok(readCustomerSession(), "Server notification starts before clearing local identity");
     complete(Response.json({ code: "OK", data: { loggedOut: true } }));
     await first;
+    assert.equal(captured, true, "the transition captures the old page before clearing the customer");
     assert.equal(readCustomerSession(), null);
     assert.equal(temporaryValues.has("double-h.login-account"), false);
     assert.equal(values.size, 1);

@@ -45,7 +45,13 @@ const react = {
 };
 const jsx = (type: unknown, props: Row, key?: unknown): Node => ({ type, props, key });
 let language: "th" | "en" = "en";
-const viewportModule = load(root + "messages/chat-viewport.ts", {});
+const viewportModule = load(root + "messages/chat-viewport.ts", {
+  "./chat-caret": { draftCaretAt: (el: Row, x: number, y: number) => {
+    if (!el.value) return null;
+    assert.deepEqual([x, y], x === 12 ? [12, 11] : [6, 6]);
+    return x === 12 ? 3 : 2;
+  } },
+});
 const composer = load(root + "messages/composer.tsx", {
   react,
   "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
@@ -221,7 +227,7 @@ const focusCalls: Row[] = []; const selections: number[][] = [];
 const input = { value: "draft", disabled: false, readOnly: false, focus: (options: Row) => focusCalls.push(options), setSelectionRange: (a: number, b: number) => selections.push([a, b]) } as Row;
 const at = (x: number, y: number, ms: number) => ({ x, y, at: ms });
 assert.equal(focusChatInput(input, at(10, 10, 0), at(12, 11, 120), true, null), true);
-assert.deepEqual(focusCalls.splice(0), [{ preventScroll: true }]); assert.deepEqual(selections.splice(0), [[5, 5]], "caret at the end of the draft");
+assert.deepEqual(focusCalls.splice(0), [{ preventScroll: true }]); assert.deepEqual(selections.splice(0), [[3, 3]], "place the caret at the measured touchend");
 assert.equal(focusChatInput(input, at(10, 10, 0), at(12, 11, 120), false, null), false, "Android / desktop: system tap");
 assert.equal(focusChatInput(input, at(10, 10, 0), at(12, 11, 120), true, input), false, "already focused: caret placement stays native");
 assert.equal(focusChatInput(input, at(10, 10, 0), at(10, 40, 120), true, null), false, "a drag is not a tap");
@@ -236,6 +242,14 @@ Object.defineProperty(globalThis, "navigator", { value: { userAgent: "iPhone", m
 Object.assign(doc, { activeElement: null });
 let prevented = 0;
 const touch = (x: number, y: number, ms: number, fingers = 1) => ({ currentTarget: input, touches: Array.from({ length: fingers }, () => ({ clientX: x, clientY: y })), changedTouches: [{ clientX: x, clientY: y }], timeStamp: ms, preventDefault: () => { prevented++; } });
+chatInputTouchStart(touch(5, 5, 0)); chatInputTouchEnd(touch(6, 6, 100));
+assert.equal(prevented, 1, "cancel the native draft click"); assert.deepEqual(focusCalls.splice(0), [{ preventScroll: true }]);
+assert.deepEqual(selections.splice(0), [[2, 2]]);
+prevented = 0;
+viewportModule.refocusChatInput(input);
+assert.deepEqual(focusCalls.splice(0), [{ preventScroll: true }]);
+assert.deepEqual(selections.splice(0), [[5, 5]], "programmatic iPhone focus goes to the end");
+input.value = "";
 chatInputTouchStart(touch(5, 5, 0)); chatInputTouchEnd(touch(6, 6, 100));
 assert.equal(prevented, 1); assert.equal(focusCalls.splice(0).length, 1);
 chatInputTouchEnd(touch(6, 6, 200)); assert.equal(prevented, 1, "no start point, no take-over");

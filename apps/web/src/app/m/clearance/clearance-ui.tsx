@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useLanguage } from "../language-provider";
 import type { MessageKey } from "../i18n";
+import { navigateWithTransition } from "../mobile-shell";
 import { safeMobileNext } from "../customer-session";
 import { CLEARANCE_BILLS_PATH, CLEARANCE_INQUIRIES_PATH, CLEARANCE_PATH, fill } from "../clearance-data";
 import { CLEARANCE_BADGES_CHANGED, fetchBillPage, fetchInquiryPage, inquiryUnreadTotal } from "../clearance-orders-data";
@@ -34,7 +35,7 @@ export function LoginPrompt({ next, close }: { next: string; close: () => void }
     <h2 id="clearance-login-title">{t("clearanceLoginPrompt")}</h2>
     <div className={s.dialogActions}>
       <button type="button" className={s.secondaryButton} onClick={close}>{t("close")}</button>
-      <button type="button" className={s.primaryButton} autoFocus onClick={() => router.push(`/m/login?${new URLSearchParams({ next: safeMobileNext(next) })}`)}>{t("clearanceGoLogin")}</button>
+      <button type="button" className={s.primaryButton} autoFocus onClick={() => navigateWithTransition("tab", () => router.push(`/m/login?${new URLSearchParams({ next: safeMobileNext(next) })}`))}>{t("clearanceGoLogin")}</button>
     </div>
   </ClearanceDialog>;
 }

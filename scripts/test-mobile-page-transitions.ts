@@ -5,7 +5,7 @@
 // - The route changes inside the transition, after the old screen is captured; a new page starts at the top; Back returns
 //   to the remembered position; the browser's own scroll restoration is off while the App pages are open.
 // - The "checking sign-in" text only on a slow first open; placeholders of the real size on the loading pages.
-// - The home carousel keeps its pictures for the session; the clearance banner keeps its room while it is being decided.
+// - The home carousel keeps its pictures for the session; the clearance grid waits for the banner decision.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -65,7 +65,7 @@ function fakePage(opts: { supported: boolean; reduce?: boolean; scrollY?: number
 const t = (key: keyof typeof messages.th) => messages.th[key];
 function shellWith(page: ReturnType<typeof fakePage>, access = { state: "allowed", guest: false, retry() {} }, pathname = "/m/orders") {
   return load("mobile-shell.tsx", {
-    "next/navigation": { usePathname: () => pathname, useRouter: () => ({ back() {}, replace() {}, push() {} }) },
+    "next/navigation": { usePathname: () => pathname, useParams: () => ({}), useRouter: () => ({ back() {}, replace() {}, push() {} }) },
     "./language-provider": { useLanguage: () => ({ language: "th", changeLanguage() {}, t }) },
     "./services": { mobileServices },
     "./use-customer-access": { useCustomerAccess: () => access },
@@ -295,11 +295,31 @@ async function main() {
     assert.match(read("customer-memory-boundary.tsx"), /<HomeQueryProvider key=\{generation\}>/);
   });
 
+  await check("找不到页面回首页用后退，直接打开未知地址垫首页后前进，退出登录淡入", () => {
+    const page = fakePage({ supported: true });
+    const shell = shellWith(page);
+    let destination = "";
+    const missing = load("not-found.tsx", {
+      "next/navigation": { useRouter: () => ({ replace: (url: string) => { destination = url; } }) },
+      "./mobile-shell": shell,
+      "./language-provider": { useLanguage: () => ({ t }) },
+    });
+    missing.default().props.children.props.children[1].props.onClick();
+    assert.equal(page.f.dataset.dhNav, "back");
+    assert.equal(destination, "");
+    void page.f.vt!.update();
+    assert.equal(destination, "/m");
+    assert.match(read("mobile-shell.tsx"), /if \(enteringMissing\.current\) \{[^}]*navigateWithTransition\("forward", \(\) => router\.push\(target\)\)/);
+    assert.ok(read("account/page.tsx").includes('logoutCustomer(clear => navigateWithTransition("tab", clear))'));
+  });
+
   console.log("\n【尾货列表的引导条】");
-  await check("第一次进列表还不知道要不要显示：先占好它的位置（看不见），商品不会被往下挤；这次打开 App 里再进直接按上次的结果", () => {
+  await check("首次进尾货等推送能力和偏好确定后一起显示商品与引导条，不先画会折叠的空条", () => {
     const source = read("clearance/new-arrivals-banner.tsx");
-    assert.match(source, /if \(eligible && on === null && !unknown\) return <section className=\{s\.pushBanner\} style=\{\{ visibility: "hidden" \}\} aria-hidden="true"/);
-    assert.match(source, /useState<boolean \| null>\(\(\) => typeof window === "undefined" \? null : memo\(\)\.on\)/);
+    assert.ok(source.includes('if (visible === null) return <span'));
+    assert.ok(source.includes('className={s.bannerPending}'));
+    assert.match(read("clearance/clearance.module.css"), /\.bannerPending ~ \* \{ visibility: hidden; \}/);
+    assert.ok(source.includes("const on = memo().on;"));
   });
 
   await check("（追加）开着上新通知的人：上次的结果记在这台手机，重开 App 第一次进列表也不再先留位再收起", () => {
@@ -307,7 +327,7 @@ async function main() {
     assert.match(source, /export const NEW_ARRIVALS_ON_KEY = "double-h\.clearance-new-arrivals-on";/);
     assert.match(source, /host\.__dhNewArrivalsBanner = \{ on: kept === "1" \? true : kept === "0" \? false : null \};/, "the session memory starts from what this phone kept");
     assert.match(source, /window\.localStorage\.setItem\(NEW_ARRIVALS_ON_KEY, on \? "1" : "0"\)/);
-    assert.match(source, /useEffect\(\(\) => \{ if \(on !== null\) remember\(on\); \}, \[on\]\);/);
+    assert.ok(source.includes("remember(value.newArrivals)"), "refresh the cache without replacing the current layout");
     assert.match(source, /fetchPushPreferences\(controller\.signal\)/, "the server is still asked every time");
   });
 

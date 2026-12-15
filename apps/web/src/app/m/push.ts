@@ -21,7 +21,7 @@ type Bridge = { isNativePlatform?: () => boolean; Plugins?: { DhPush?: Partial<A
 
 /** off: browser, old shell, push unavailable on this phone, or not known yet. */
 export type PushStatus = "off" | "prompt" | "granted" | "denied";
-export type PushSnapshot = { status: PushStatus; asking: boolean; card: boolean };
+export type PushSnapshot = { detecting?: boolean; status: PushStatus; asking: boolean; card: boolean };
 export type PushPreferences = { shipmentStatus: boolean; chatReply: boolean; newArrivals: boolean };
 
 export const PUSH_OPENED = "double-h:push-opened";
@@ -97,7 +97,7 @@ function cardHidden(): boolean {
 let hiddenForVisit = false;
 function publish(status: PushStatus, asking: boolean) {
   const card = status === "prompt" && !hiddenForVisit && !cardHidden();
-  if (snapshot.status === status && snapshot.asking === asking && snapshot.card === card) return;
+  if (!snapshot.detecting && snapshot.status === status && snapshot.asking === asking && snapshot.card === card) return;
   snapshot = { status, asking, card };
   subscribers.forEach(listener => listener());
 }
@@ -215,6 +215,9 @@ export function startPush(): void {
   const plugins = bridge();
   if (started || !plugins) return;
   started = true;
+  // Distinguish the first native check from a phone known to lack push support.
+  snapshot = { ...OFF, detecting: true };
+  subscribers.forEach(listener => listener());
   const listen = (event: string, callback: (payload: unknown) => void) => {
     try { void Promise.resolve(plugins.push.addListener(event, callback)).catch(() => undefined); } catch { /* Listener unavailable. */ }
   };

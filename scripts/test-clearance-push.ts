@@ -60,7 +60,7 @@ function mount(file: string, exportName: string, props: Record<string, unknown>,
   const jsx = (type: unknown, p: Record<string, any> | null) => ({ type, props: p ?? {} });
   const exportsObj: Record<string, any> = {};
   runInNewContext(code, {
-    exports: exportsObj, window, Promise, AbortController,
+    exports: exportsObj, window, Promise, AbortController, setTimeout, clearTimeout,
     require: (id: string) => {
       if (id === "react") return react;
       if (id === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" };
@@ -225,14 +225,14 @@ async function main() {
 
   console.log("\n【尾货列表的引导条】");
   type Status = "off" | "prompt" | "granted" | "denied";
-  function banner(opts: { status: Status; newArrivals?: boolean; signedIn?: boolean; storage?: Map<string, string>; answer?: Status; language?: "th" | "en" }) {
+  function banner(opts: { status: Status; detecting?: boolean; newArrivals?: boolean; signedIn?: boolean; storage?: Map<string, string>; answer?: Status; language?: "th" | "en" }) {
     let status = opts.status;
     const storage = opts.storage ?? new Map<string, string>();
     const log: string[] = [];
     let server = { shipmentStatus: true, chatReply: true, newArrivals: opts.newArrivals ?? false };
     const push = {
       subscribePush: () => () => undefined,
-      getPushSnapshot: () => ({ status, asking: false, card: false }),
+      getPushSnapshot: () => ({ status, detecting: opts.detecting, asking: false, card: false }),
       getServerPushSnapshot: () => ({ status: "off", asking: false, card: false }),
       fetchPushPreferences: async () => { log.push("fetch"); return { ...server }; },
       requestPushPermission: async () => { log.push("ask"); status = opts.answer ?? "granted"; return status; },
@@ -274,6 +274,28 @@ async function main() {
       }
     });
   }
+
+  await check("B 有缓存时首帧直接展示，刷新到相反偏好只影响下次进入", async () => {
+    const key = "double-h.clearance-new-arrivals-on";
+    for (const on of [true, false]) {
+      const storage = new Map([[key, on ? "1" : "0"]]);
+      const b = banner({ status: "denied", storage, newArrivals: !on });
+      const checkLayout = (view: typeof b.view, hidden: boolean) => {
+        if (hidden) assert.equal(view.tree, null);
+        else assert.equal(buttons(view).length, 2);
+      };
+      checkLayout(b.view, on);
+      await b.view.flush();
+      assert.deepEqual(b.log, ["fetch"]);
+      checkLayout(b.view, on);
+      assert.equal(storage.get(key), on ? "0" : "1");
+      checkLayout(banner({ status: "off", detecting: true, storage }).view, !on);
+    }
+    const off = banner({ status: "off" });
+    assert.equal(banner({ status: "off", detecting: true, storage: off.storage }).view.tree, null);
+    const first = banner({ status: "off", detecting: true });
+    assert.ok(first.view.all().some(el => el.props.className === "bannerPending"));
+  });
 
   await check("B 系统还没问过：点打开先走申请权限，同意后把上新开关打开，引导条消失", async () => {
     const b = banner({ status: "prompt", answer: "granted" });
