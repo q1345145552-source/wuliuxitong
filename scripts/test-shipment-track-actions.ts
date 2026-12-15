@@ -247,12 +247,15 @@ async function main() {
   const d=await call("POST /staff/shipments/track/delete-log",{logId:"sl_lm_1"});assert.equal(d.status,409);assert.match(d.raw.message,/尾端派送/);
  });
  check("旧整票纠错后不留错误装柜；实际退仓前后不合并，默认封柜不覆盖船期",async()=>{
-  const base = { fromStatus: "inWarehouseCN", toStatus: "loaded", internalCorrection: false, remark: "预计17号到港", nextStop: "到港" };
+  const publicBase = { fromStatus: "inWarehouseCN", toStatus: "loaded", changedAt: new Date(0), remark: "预计17号到港", nextStop: "到港" };
+  const base = { ...publicBase, internalCorrection: false, id: "private-id", operatorId: "private-user", operatorName: "内部姓名" };
   const seal = { ...base, fromStatus: "loaded", remark: "已封柜", nextStop: "" };
   const unload = { ...seal, toStatus: "inWarehouseCN", remark: "卸柜退仓" };
   const fresh = { ...base, remark: "新船期" };
-  assert.deepEqual(customerTimeline([base, seal, {...unload, internalCorrection: true}, fresh]), [fresh]);
-  assert.deepEqual(customerTimeline([base, seal, unload, fresh]), [base, unload, fresh]);
+  const publicFresh = { ...publicBase, remark: "新船期" };
+  const publicReturn = { ...publicBase, fromStatus: "loaded", toStatus: "inWarehouseCN", remark: "卸柜退仓", nextStop: "" };
+  assert.deepEqual(customerTimeline([base, seal, {...unload, internalCorrection: true}, fresh]), [publicFresh]);
+  assert.deepEqual(customerTimeline([base, seal, unload, fresh]), [publicBase, publicReturn, publicFresh]);
   assert.equal(seal.remark, "已封柜");
  });
  check("刷新队列：同时两条推送只补读一次，后台停读、回前台重读，关闭后终止在途操作",async()=>{

@@ -1,4 +1,4 @@
-import { archivedCorrection, customerTimeline } from "../shipments/customer-timeline";
+import { archivedCorrection, customerTimeline, type CustomerEvent } from "../shipments/customer-timeline";
 import { assertCargoMode, loadCargoModes, recordContainerMode } from "./loading-mode";
 import { requiresLoadingCheck } from "../../../../../packages/shared-types/loading-mode";
 import { partialAheadStatus } from "../../../../../packages/shared-types/shipment-status";
@@ -1669,22 +1669,12 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     const sameStatusCountOf = (logs: TrackLog[], currentStatus: string): number =>
       logs.filter((l) => l.toStatus === currentStatus).length;
     const mapLog = (
-      log: TrackLog,
+      log: TrackLog | CustomerEvent,
       trackingNo: string,
       owner: { currentStatus: string; sameStatusCount: number },
     ) => {
-      // 派送业务的记录本来就不给删，而且推错了要去尾端派送撤，不能提示去装柜管理 —— 不标
-      const managed = isManagedLastmileLog(log);
-      const isCurrentStatus = !managed && isCurrentStatusLog(log, owner.currentStatus, owner.sameStatusCount);
-      // 为什么不能删（2026-09-17）：lastmile 派送记录 / containerPush 柜子推进改了状态的记录 / currentStatus 当前状态最后一条
-      const deleteBlockedReason = deleteBlockedReasonOf(log, owner.currentStatus, owner.sameStatusCount);
-      return hideOperatorIdentity({
+      const fields = {
         trackingNo,
-        // 员工/管理员删「写错的一条」时要靠它定位；跟操作人一样，客户端不下发
-        id: isClient ? "" : log.id,
-        canDelete: !isClient && deleteBlockedReason === null,
-        // 员工/管理员的弹窗在不能删的那条上写原因（当前状态 / 柜子推进记录 / 派送记录）；客户不下发
-        ...(isClient ? {} : { isCurrentStatus, deleteBlockedReason, internalCorrection: log.internalCorrection }),
         fromStatus: log.fromStatus,
         toStatus: log.toStatus,
         remark: sanitizeRemark(log.remark ?? ""),
@@ -1692,6 +1682,19 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         // 这一格员工也是随手写的，柜号照样按号抹（2026-09-28，同 #2；整柜那边 9-24 起就抹了这一格）
         nextStop: sanitizeRemark(log.nextStop ?? ""),
         changedAt: log.changedAt.toISOString(),
+      };
+      // 客户只拿脱敏后的展示列，内部的删除资格和操作人处理只读原始日志。
+      if (isClient || !("id" in log)) return { ...fields, id: "", canDelete: false };
+      // 派送业务的记录本来就不给删，而且推错了要去尾端派送撤，不能提示去装柜管理 —— 不标
+      const managed = isManagedLastmileLog(log);
+      const isCurrentStatus = !managed && isCurrentStatusLog(log, owner.currentStatus, owner.sameStatusCount);
+      // 为什么不能删（2026-09-17）：lastmile 派送记录 / containerPush 柜子推进改了状态的记录 / currentStatus 当前状态最后一条
+      const deleteBlockedReason = deleteBlockedReasonOf(log, owner.currentStatus, owner.sameStatusCount);
+      return hideOperatorIdentity({
+        ...fields,
+        id: log.id,
+        canDelete: deleteBlockedReason === null,
+        isCurrentStatus, deleteBlockedReason, internalCorrection: log.internalCorrection,
         /**
          * 操作人是内部信息：只有超级管理员拿得到（2026-09-15 老板拍板，员工也不行）。
          * 原来只对客户清空，员工照样拿到名字、轨迹弹窗也显示。
