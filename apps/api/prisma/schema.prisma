@@ -1114,14 +1114,14 @@ model ClearanceProductImage {
 }
 
 /// 员工功能权限（2026-12-14 尾货清仓第 70 轮，modules/clearance/permissions.ts）。不改用户表，单独一张。
-/// 只认 clearance_publish（尾货发布）、clearance_review（尾货审核）。只有 staff 会有行；admin 默认全有，不用勾。
+/// 尾货和货源的发布、审核权限独立。只有 staff 会有行；admin 默认全有，不用勾。
 /// 关掉 = 删掉这一行（审计里留着谁、什么时候关的）；每次调用现读，关掉以后下一次调用就被拒。
 model StaffPermission {
   id         String   @id @default(cuid())
   companyId  String   @map("company_id")
   /// 哪个员工
   userId     String   @map("user_id")
-  /// clearance_publish | clearance_review
+  /// clearance_publish | clearance_review | sourcing_publish | sourcing_review
   permission String
   /// 谁给的（管理员账号）
   grantedBy  String   @map("granted_by")
@@ -2311,4 +2311,91 @@ model WalletAdjustment {
 
   @@index([companyId, clientId, createdAt])
   @@map("wallet_adjustments")
+}
+
+/// Double H 工厂货源（第 84 轮），独立分类，人民币出厂价按分存。
+model SourcingCategory {
+  id           String    @id @default(cuid())
+  companyId    String    @map("company_id")
+  categoryName String    @map("name")
+  sortOrder    Int       @map("sort_order")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  products SourcingProduct[]
+
+  @@index([companyId, sortOrder])
+  @@map("sourcing_categories")
+}
+
+model SourcingFactory {
+  id           String    @id @default(cuid())
+  companyId    String    @map("company_id")
+  factoryName  String    @map("name")
+  contactName  String?   @map("contact_name")
+  phone        String?
+  wechat       String?
+  address      String?
+  internalNote String?   @map("internal_note")
+  city         String
+  foundedYear  Int       @map("founded_year")
+  createdBy    String    @map("created_by")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  products SourcingProduct[]
+
+  @@index([companyId, deletedAt])
+  @@map("sourcing_factories")
+}
+
+model SourcingProduct {
+  manufacturerId String    @map("factory_id")
+  nameZh         String?   @map("name_zh")
+  priceUpdatedAt DateTime  @default(now()) @map("price_updated_at")
+  id             String    @id @default(cuid())
+  companyId      String    @map("company_id")
+  nameTh         String    @map("name")
+  categoryId     String    @map("category_id")
+  unitPriceFen   Int       @map("unit_price_fen")
+  unit           String
+  minOrderQty    Int       @map("min_order_qty")
+  specText       String?   @map("spec_text")
+  internalNote   String?   @map("internal_note")
+  status         String    @default("draft")
+  offlineReason  String?   @map("offline_reason")
+  rejectComment  String?   @map("reject_comment")
+  createdBy      String    @map("created_by")
+  reviewedBy     String?   @map("reviewed_by")
+  reviewedAt     DateTime? @map("reviewed_at")
+  listedAt       DateTime? @map("listed_at")
+  viewCount      Int       @default(0) @map("view_count")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  factory  SourcingFactory        @relation(fields: [manufacturerId], references: [id])
+  category SourcingCategory       @relation(fields: [categoryId], references: [id])
+  images   SourcingProductImage[]
+
+  @@index([companyId, status, listedAt])
+  @@index([companyId, createdBy])
+  @@index([manufacturerId])
+  @@index([categoryId])
+  @@map("sourcing_products")
+}
+
+model SourcingProductImage {
+  id        String   @id @default(cuid())
+  productId String   @map("product_id")
+  imagePath String   @map("image_path")
+  sortOrder Int      @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  product SourcingProduct @relation(fields: [productId], references: [id])
+
+  @@index([productId, sortOrder])
+  @@map("sourcing_product_images")
 }

@@ -19,6 +19,7 @@ export const REALTIME_TOPICS = [
   "accounts", // 账号、代理、代理返佣
   "config", // 运费 / 状态名 / 清关等配置
   "ai", // AI 知识库、知识缺口、会话记忆（只给员工 / 管理员；客户问 AI 也会写知识缺口和会话记忆）
+  "sourcing", // Double H 工厂货源
   "clearance", // Double H App 尾货清仓：商品、分类、员工尾货权限（2026-12-14 第 70 轮；第 72、73 轮的询单、账单也归这一类）
 ] as const;
 
@@ -26,7 +27,7 @@ export type RealtimeTopic = (typeof REALTIME_TOPICS)[number];
 
 /** 客户能收到的分类（账号类、AI 后台是员工管的，客户收了也没页面用） */
 export const CLIENT_TOPICS: ReadonlySet<RealtimeTopic> = new Set<RealtimeTopic>([
-  "shipping", "consolidation", "whr", "fcl", "chat", "wallet", "config", "clearance",
+  "shipping", "consolidation", "whr", "fcl", "chat", "wallet", "config", "clearance", "sourcing",
 ]);
 
 /** 代理能收到的分类（代理端只有客户、价格、返佣、查运单） */
@@ -58,6 +59,7 @@ const SKIP_EXACT: ReadonlySet<string> = new Set([
 /** 改数据接口 → 分类；返回 null 表示不推 */
 export function topicForWrite(path: string): RealtimeTopic | null {
   if (SKIP_EXACT.has(path)) return null;
+  if (/^\/(admin|staff)\/sourcing-/.test(path)) return "sourcing";
   // Double H App 尾货清仓（2026-12-14 第 70 轮）：/admin|staff|client/clearance-xxx/…。上架、下架、改价改库存客户的 App 列表看得到，员工的商品 / 审核页也要跟着变
   if (/^\/(admin|staff|client)\/clearance-/.test(path)) return "clearance";
   if (/^\/(client|staff)\/chat\//.test(path)) return "chat";

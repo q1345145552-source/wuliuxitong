@@ -170,6 +170,8 @@
     "test:app-banners": "tsx scripts/test-app-banners.ts",
     "test:app-banners-db": "tsx scripts/test-app-banners-db.ts",
     "test:admin-app-banners-page": "tsx scripts/test-admin-app-banners-page.ts",
+    "test:sourcing": "tsx scripts/test-sourcing.ts",
+    "test:sourcing-db": "tsx scripts/test-sourcing-db.ts",
     "test:clearance": "tsx scripts/test-clearance.ts",
     "test:clearance-db": "tsx scripts/test-clearance-db.ts",
     "test:clearance-inquiries": "tsx scripts/test-clearance-inquiries.ts",

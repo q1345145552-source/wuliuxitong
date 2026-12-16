@@ -7,6 +7,7 @@ import { registerAuthRoutes } from "./modules/auth/routes";
 import { registerClientNotificationRoutes } from "./modules/client-notifications/routes";
 import { registerPushDeviceRoutes } from "./modules/push-devices/routes";
 import { registerAppBannerRoutes } from "./modules/app-banners/routes";
+import { registerSourcingRoutes } from "./modules/sourcing/routes";
 import { registerClearanceRoutes } from "./modules/clearance/routes";
 import { startInquiryExpiryScheduler, stopInquiryExpiryScheduler } from "./modules/clearance/inquiry-expiry";
 import { logPushChannelStatus } from "./modules/push-devices/config";
@@ -76,6 +77,7 @@ registerPushDeviceRoutes(app);
 registerAppBannerRoutes(app);
 // Double H App 尾货清仓（2026-12-14 第 70 轮）：员工发布 / 审核尾货商品、管理员管分类和员工权限、客户看上架的商品
 registerClearanceRoutes(app);
+registerSourcingRoutes(app);
 // 尾货询单超时扫描（2026-12-14 第 72 轮）：每分钟把冻结到期、还在进行中的询单改成已超时、写一条系统提示；读的时候本来就按到期时间算。
 // 开关 CLEARANCE_INQUIRY_EXPIRY=off 整个关掉（默认开）；出任何错都自己接住
 startInquiryExpiryScheduler();

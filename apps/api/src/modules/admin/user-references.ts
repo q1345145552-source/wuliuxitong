@@ -90,6 +90,9 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   // 2026-12-14 Double H App 尾货清仓（第 70 轮）：谁发布的、谁审的商品；给了哪个员工权限、谁给的
   ["clearance_products", "created_by"],
   ["clearance_products", "reviewed_by"],
+  ["sourcing_factories", "created_by"],
+  ["sourcing_products", "created_by"],
+  ["sourcing_products", "reviewed_by"],
   ["staff_permissions", "user_id"],
   ["staff_permissions", "granted_by"],
   // 2026-12-14 Double H App 尾货清仓（第 72 轮）：询单是哪个客户的、谁接的单、谁取消的；询单消息谁发的（超时扫描写的是 system，不是账号）
