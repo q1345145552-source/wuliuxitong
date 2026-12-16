@@ -19,7 +19,7 @@ import { InquiryCountdown } from "./Countdown";
 import { InquiryThread } from "./InquiryThread";
 import { unitLabel } from "./ProductDetails";
 import { ClearanceFrame, ErrorLine, Thumb, btnGhost, inputStyle, type ClearanceCtx } from "./ui";
-import { INQUIRY_TABS, inquiryTabOf, isActiveInquiry, matchesInquirySearch, mergeClosedInquiries, remainingMs, type InquiryTab } from "./workbench-rules";
+import { handlerText, INQUIRY_TABS, inquiryTabOf, isActiveInquiry, matchesInquirySearch, mergeClosedInquiries, remainingMs, type InquiryTab } from "./workbench-rules";
 
 export default function ClearanceInquiryWorkbenchView() {
   return (
@@ -178,7 +178,7 @@ function WorkbenchBody({ ctx }: { ctx: ClearanceCtx }) {
                     {isActiveInquiry(x.status) && ms > 0 ? <InquiryCountdown ctx={ctx} ms={ms} /> : <span style={{ whiteSpace: "nowrap" }}>{t(`istatus_${isActiveInquiry(x.status) ? "expired" : x.status}` as Parameters<typeof t>[0])}</span>}
                   </div>
                   <div style={{ fontSize: 11, color: x.handler ? "var(--t-muted)" : "var(--c-amber-deep)", marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {x.handler ? t("handlerIs", { name: x.handler.isMe ? t("me") : x.handler.name }) : t("noHandler")}
+                    {handlerText(x.handler, t)}
                   </div>
                 </div>
               </button>

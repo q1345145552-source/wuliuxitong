@@ -16,12 +16,12 @@ for (const role of ["admin", "staff"] as const) {
     assert.equal(item.id, role + "-func-sourcing-" + page);
     return canOpen(role, p, page);
   }).map(i => i.label);
-  if (role === "admin") assert.deepEqual(access([]), ["工厂", "产品", "审核", "分类"]);
+  if (role === "admin") assert.deepEqual(access([]), ["询价工作台", "报价单", "工厂", "产品", "审核", "分类"]);
   else {
-    assert.deepEqual(access([]), []);
-    assert.deepEqual(access(["sourcing_publish"]), ["工厂", "产品"]);
-    assert.deepEqual(access(["sourcing_review"]), ["工厂", "审核"]);
-    assert.deepEqual(access(["sourcing_publish", "sourcing_review"]), ["工厂", "产品", "审核"]);
+    assert.deepEqual(access([]), ["询价工作台", "报价单"]);
+    assert.deepEqual(access(["sourcing_publish"]), ["询价工作台", "报价单", "工厂", "产品"]);
+    assert.deepEqual(access(["sourcing_review"]), ["询价工作台", "报价单", "工厂", "审核"]);
+    assert.deepEqual(access(["sourcing_publish", "sourcing_review"]), ["询价工作台", "报价单", "工厂", "产品", "审核"]);
     assert.equal(canOpen(role, ["sourcing_review", "sourcing_publish"], "categories"), false);
   }
 }

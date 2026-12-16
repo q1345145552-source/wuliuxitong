@@ -17,11 +17,11 @@ function Price({ ctx, item }: { ctx: Ctx; item: api.Product }) {
 
 type Done = (status: ClearanceStatus, message: ClearanceMsgKey) => void;
 
-function Details({ ctx, item, review, close, done }: {
-  ctx: Ctx; item: api.Detail; review: boolean; close: () => void; done: Done;
+export function Details({ ctx, item, review, close, done, suppliedFactory }: {
+  ctx: Ctx; item: api.Detail; review: boolean; close: () => void; done?: Done; suppliedFactory?: api.Factory;
 }) {
   const { t } = ctx;
-  const factory = useQuery(useCallback(() => api.factory(item.factoryId), [item.factoryId]));
+  const factory = useQuery(useCallback(() => suppliedFactory ? Promise.resolve(suppliedFactory) : api.factory(item.factoryId), [item.factoryId, suppliedFactory]));
   const [zoom, setZoom] = useState<number>();
   const [comment, setComment] = useState("");
   const [confirm, setConfirm] = useState(false);
@@ -33,7 +33,7 @@ function Details({ ctx, item, review, close, done }: {
     action.run(async () => {
       setConfirm(false);
       await api.review(item.id, approve ? undefined : comment.trim());
-      done(approve ? "listed" : "offline", approve ? "tApproved" : "tRejected");
+      done?.(approve ? "listed" : "offline", approve ? "tApproved" : "tRejected");
     });
   }
   return <Modal wide onClose={() => { if (!action.busy && !confirm && zoom === undefined) close(); }}>

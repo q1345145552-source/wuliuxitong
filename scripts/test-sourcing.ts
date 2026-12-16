@@ -50,7 +50,8 @@ async function main() {
   const handlers = new Map<string, Parameters<MinimalHttpApp["post"]>[1]>();
   const register: MinimalHttpApp["post"] = (path, handler) => { handlers.set(path, handler); };
   registerSourcingRoutes({ get: register, post: register, delete: register, listen() {} });
-  assert.equal(handlers.size, 58); // 产品等 30 个、询价 14 个、报价 14 个
+  assert.equal(handlers.size, 59); // 产品等 30 个、询价 14 个、报价 15 个
+  assert.ok(handlers.has("/staff/sourcing-quotes/products"));
   let grants: string[] = ["clearance_publish", "clearance_review"];
   Object.assign(prisma.staffPermission, { findMany: async () => grants.map(permission => ({ permission })) });
   async function status(path: string, role: "admin" | "staff" | "client" | "agent") {

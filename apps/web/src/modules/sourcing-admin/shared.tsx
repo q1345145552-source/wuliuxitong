@@ -23,27 +23,33 @@ export function useQuery<T>(fetcher: () => Promise<T>, live = false) {
     const stop = live ? subscribeRealtime(["sourcing"], reload) : undefined;
     return () => { ++sequence.current; stop?.(); };
   }, [reload, live]);
-  return { ...(result?.source === fetcher ? result : {}), reload };
+  // 写接口已返回完整详情时直接展示，并作废写入前发出的读取。
+  function apply(data: T) {
+    ++sequence.current;
+    setResult({ source: fetcher, data });
+  }
+  return { ...(result?.source === fetcher ? result : {}), reload, apply };
 }
 
 export function useAction(ctx: Ctx) {
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [problem, invalid] = useState<ClearanceMsgKey>();
+  const [problem, setProblem] = useState<{ key: ClearanceMsgKey; file?: string }>();
+  function invalid(key: ClearanceMsgKey, file?: string) { setProblem({ key, file }); }
+  function clear() { setProblem(undefined); setError(undefined); }
   function run(work: () => Promise<void>) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
-    invalid(undefined);
-    setError(undefined);
+    clear();
     void work().catch(setError).finally(() => {
       lock.current = false;
       setBusy(false);
     });
   }
-  const message = problem ? ctx.t(problem, { year: thaiYear() }) : error ? ctx.err(error) : "";
-  return { busy, run, invalid, message };
+  const message = problem ? ctx.t(problem.key, { year: thaiYear(), name: problem.file ?? "" }) : error ? ctx.err(error) : "";
+  return { busy, run, invalid, message, clear };
 }
 
 export function Loading({ ctx, query }: { ctx: Ctx; query: { data?: unknown; error?: unknown; reload: () => void } }) {

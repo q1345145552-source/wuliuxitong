@@ -473,6 +473,14 @@ export default function RoleShell(props: {
           {chatUnread > 99 ? "99+" : chatUnread}
         </span>
       ) : null}
+      {item.id.endsWith("-func-sourcing-inquiries") && sourcing.inquiries > 0 ? (
+        <span
+          aria-label={`${sourcing.inquiries} 张待接单或未读询价`}
+          style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
+        >
+          {sourcing.inquiries > 99 ? "99+" : sourcing.inquiries}
+        </span>
+      ) : null}
       {item.id.endsWith("-func-sourcing-review") && sourcing.pending > 0 ? (
         <span
           aria-label={`${sourcing.pending} 件待审核`}
@@ -593,6 +601,9 @@ export default function RoleShell(props: {
                 {/* 组收起来时，组名旁边也冒个红点，免得未读消息藏在收起的组里 */}
                 {!isExpanded && chatUnread > 0 && items.some((it) => CHAT_MENU_IDS.includes(it.id)) ? (
                   <span aria-label="有未读消息" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
+                ) : null}
+                {!isExpanded && sourcing.inquiries > 0 && items.some((it) => it.id.endsWith("-func-sourcing-inquiries")) ? (
+                  <span aria-label="有待接单或未读询价" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block" }} />
                 ) : null}
                 {!isExpanded && sourcing.pending > 0 && items.some((it) => it.id.endsWith("-func-sourcing-review")) ? (
                   <span aria-label="有待审核的货源产品" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block" }} />

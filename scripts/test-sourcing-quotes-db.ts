@@ -14,6 +14,20 @@ export async function testSourcingQuotes(f: Parameters<typeof testSourcingInquir
     } });
   };
   const p = await product(), foreign = await product(OTHER_CO), offline = await product(CO, "offline");
+  await test("无货源权限可选本公司上架产品，双语搜索、同厂优先且分页不重漏", async () => {
+    const second = await product();
+    const url = s + "products?companyId=" + OTHER_CO + "&factoryId=" + p.manufacturerId;
+    for (const who of [C1, f.AGENT]) await expectFail("GET", url, who, undefined, 403);
+    for (const q of ["内部品名", "สินค้า"]) {
+      const path = url + "&q=" + encodeURIComponent(q) + "&pageSize=1";
+      const result = await must("GET", path, staff);
+      assert.equal(result.total, 2);
+      assert.deepEqual(result.items, [{ id: p.id, nameZh: p.nameZh, nameTh: p.nameTh, factoryId: p.manufacturerId,
+        unit: p.unit, unitPriceFen: p.unitPriceFen, minOrderQty: 1, mainImageUrl: "/images/first.jpg" }]);
+      assert.equal((await must("GET", path + "&page=2", ADMIN)).items[0].id, second.id);
+    }
+    assert.equal((await must("GET", url + "&q=doesNotExist", staff)).total, 0);
+  });
   const inquiry = async () => (await must("POST", "/client/sourcing-inquiries/create", C1, { productId: p.id, qty: 2 })).item.id;
   const inquiryId = await inquiry();
   const item = { type: "product", productId: p.id, qty: 2 };

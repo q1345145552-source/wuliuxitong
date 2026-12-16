@@ -498,6 +498,8 @@ jobs:
         run: npm run test:sourcing-inquiries
       - name: Test sourcing quotes
         run: npm run test:sourcing-quotes
+      - name: Test sourcing inquiry workbench and quote tracking
+        run: npm run test:sourcing-workbench
       - name: Test sourcing admin pages
         run: npm run test:sourcing-admin-pages
       # Double H App 尾货清仓第 72 轮（2026-12-14）不连库那一半：询单数量只收正整数、不够起批量只能一次买走全部、到期即超时、取消必须写原因、

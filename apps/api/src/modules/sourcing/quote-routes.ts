@@ -4,6 +4,7 @@
  * GET  /client/sourcing-quotes/list
  * GET  /client/sourcing-quotes/detail
  * POST /client/sourcing-quotes/confirm { id }
+ * GET  /staff/sourcing-quotes/products ?q=&factoryId=&page=&pageSize=
  * GET  /staff/sourcing-quotes/list
  * GET  /staff/sourcing-quotes/detail
  * POST /staff/sourcing-quotes/create { inquiryId, depositPercent=30, deliveryNote?, remark?, lines }
@@ -22,6 +23,7 @@ import type { HttpRequest, HttpResponse, MinimalHttpApp } from "../../server";
 import { BusinessError } from "../core/business-error";
 import { ok, requireRole } from "../core/http-utils";
 import { changeQuote, createQuote, getQuote, listQuotes } from "./quotes";
+import { quoteProducts } from "./quote-products";
 import type { Action, Body } from "./quote-rules";
 
 function endpoint(action: Exclude<Action, "expire"> | "create" | "list" | "detail", client = false) {
@@ -42,6 +44,10 @@ export function registerSourcingQuoteRoutes(app: MinimalHttpApp) {
   app.get("/client/sourcing-quotes/list", endpoint("list", true));
   app.get("/client/sourcing-quotes/detail", endpoint("detail", true));
   app.post("/client/sourcing-quotes/confirm", endpoint("confirm", true));
+  app.get("/staff/sourcing-quotes/products", async (req, res) => {
+    const auth = requireRole(req, res, ["staff", "admin"]);
+    if (auth) ok(res, await quoteProducts(auth.companyId, req.query));
+  });
   app.get("/staff/sourcing-quotes/list", endpoint("list"));
   app.get("/staff/sourcing-quotes/detail", endpoint("detail"));
   app.post("/staff/sourcing-quotes/create", endpoint("create"));

@@ -110,6 +110,8 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
     {
       groupLabel: "工厂货源",
       items: [
+        { id: "admin-func-sourcing-inquiries", label: "询价工作台", href: "/staff/sourcing/inquiries" },
+        { id: "admin-func-sourcing-quotes", label: "报价单", href: "/staff/sourcing/quotes" },
         { id: "admin-func-sourcing-factories", label: "工厂", href: "/staff/sourcing/factories" },
         { id: "admin-func-sourcing-products", label: "产品", href: "/staff/sourcing/products" },
         { id: "admin-func-sourcing-review", label: "审核", href: "/staff/sourcing/review" },
@@ -200,6 +202,8 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
     {
       groupLabel: "工厂货源",
       items: [
+        { id: "staff-func-sourcing-inquiries", label: "询价工作台", href: "/staff/sourcing/inquiries" },
+        { id: "staff-func-sourcing-quotes", label: "报价单", href: "/staff/sourcing/quotes" },
         { id: "staff-func-sourcing-factories", label: "工厂", href: "/staff/sourcing/factories" },
         { id: "staff-func-sourcing-products", label: "产品", href: "/staff/sourcing/products" },
         { id: "staff-func-sourcing-review", label: "审核", href: "/staff/sourcing/review" },
