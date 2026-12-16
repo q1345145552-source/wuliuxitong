@@ -27,7 +27,16 @@ export default function ClearanceCategoriesView() {
   );
 }
 
-function CategoriesBody({ ctx }: { ctx: ClearanceCtx }) {
+const clearanceApi = {
+  list: fetchClearanceCategories, create: createClearanceCategory, rename: renameClearanceCategory,
+  reorder: reorderClearanceCategories, remove: deleteClearanceCategory,
+};
+
+export function CategoriesBody({ ctx, api = clearanceApi, topic = "clearance" }: {
+  ctx: Pick<ClearanceCtx, "t" | "err">;
+  api?: Omit<typeof clearanceApi, "remove"> & { remove: (id: string) => Promise<unknown> };
+  topic?: "clearance" | "sourcing";
+}) {
   const { t, err } = ctx;
   const show = (n: Note | null): string => renderNote(n, t, err);
   const [items, setItems] = useState<ClearanceStaffCategory[] | null>(null);
@@ -44,17 +53,17 @@ function CategoriesBody({ ctx }: { ctx: ClearanceCtx }) {
   const load = useCallback(async () => {
     const ticket = gate.begin();
     try {
-      const list = await fetchClearanceCategories();
+      const list = await api.list();
       if (!gate.isCurrent(ticket)) return;
       setItems(list);
       setLoadError(null);
     } catch (e) {
       if (gate.isCurrent(ticket)) setLoadError(e);
     }
-  }, [gate]);
+  }, [gate, api]);
   useEffect(() => { void load(); }, [load]);
   // 别人加了商品（件数变了）或者另一位管理员改了分类：重拉；正在做事时不重拉，免得盖掉页面上刚换好的顺序
-  useEffect(() => subscribeRealtime(["clearance"], () => { if (!busyRef.current) void load(); }), [load]);
+  useEffect(() => subscribeRealtime([topic], () => { if (!busyRef.current) void load(); }), [load, topic]);
 
   const run = useCallback(async (tag: string, work: () => Promise<void>) => {
     if (busyRef.current) return;
@@ -71,7 +80,7 @@ function CategoriesBody({ ctx }: { ctx: ClearanceCtx }) {
     if (!c.ok) { setToast(null); setError(note(c.error)); return; }
     void run("add", async () => {
       try {
-        const item = await createClearanceCategory(c.name);
+        const item = await api.create(c.name);
         setItems((cur) => [...(cur ?? []).filter((x) => x.id !== item.id), item]);
         setNewName("");
         setToast(note("tCategoryAdded"));
@@ -88,7 +97,7 @@ function CategoriesBody({ ctx }: { ctx: ClearanceCtx }) {
     if (!c.ok) { setToast(null); setError(note(c.error)); return; }
     void run(`rename:${target.id}`, async () => {
       try {
-        const r = await renameClearanceCategory(target.id, c.name);
+        const r = await api.rename(target.id, c.name);
         setItems((cur) => (cur ?? []).map((x) => (x.id === r.id ? { ...x, name: r.name } : x)));
         setEditing(null);
         setToast(note("tRenamed"));
@@ -106,7 +115,7 @@ function CategoriesBody({ ctx }: { ctx: ClearanceCtx }) {
     void run(`move:${items[index].id}`, async () => {
       setItems(next);
       try {
-        setItems(await reorderClearanceCategories(next.map((x) => x.id)));
+        setItems(await api.reorder(next.map((x) => x.id)));
         setToast(note("tReordered"));
       } catch (e) {
         setItems(before);
@@ -120,7 +129,7 @@ function CategoriesBody({ ctx }: { ctx: ClearanceCtx }) {
     if (!target || busyRef.current) return;
     void run(`delete:${target.id}`, async () => {
       try {
-        await deleteClearanceCategory(target.id);
+        await api.remove(target.id);
         setItems((cur) => (cur ?? []).filter((x) => x.id !== target.id));
         setToast(note("tDeleted"));
       } catch (e) {

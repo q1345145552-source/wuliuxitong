@@ -166,8 +166,9 @@ function stampEnvelope(payload: unknown, requestId: string): unknown {
   };
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  const maxBytes = 20 * 1024 * 1024; // 20MB 限制
+async function readJsonBody(req: IncomingMessage, path: string): Promise<unknown> {
+  // 找货最多 9 张 2 MiB 图，转 base64 后约 24 MiB，另留 JSON 空间。
+  const maxBytes = (path === "/client/sourcing-inquiries/find" ? 25 : 20) * 1024 * 1024;
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   for await (const chunk of req) {
@@ -282,7 +283,7 @@ export function createApp(): MinimalHttpApp {
           path,
           query,
           headers: rawReq.headers,
-          body: method === "POST" || method === "DELETE" ? await readJsonBody(rawReq) : undefined,
+          body: method === "POST" || method === "DELETE" ? await readJsonBody(rawReq, path) : undefined,
           /* 拆派仓那两个对接接口（2026-10-12）不是用户登录：带的 Bearer 是对接密钥，接口自己核对。
              只对这两条精确路径不跑登录解析（免得每次都记一条「认证失败：令牌没通过」），别的路照旧。 */
           auth: INTEGRATION_PATHS.has(path) ? undefined : await parseAuth(rawReq.headers, path),

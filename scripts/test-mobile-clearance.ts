@@ -48,7 +48,7 @@ async function main() {
   console.log("App 尾货栏目（第 75 轮）");
 
   await check("宫格：第 3 格是尾货清仓（开放、绿色、自己的图标），其他格子顺序不变", () => {
-    assert.deepEqual(mobileServices.map(s => s.path), ["orders", "china-warehouse", "clearance", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
+    assert.deepEqual(mobileServices.map(s => s.path), ["orders", "china-warehouse", "clearance", "sourcing", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
     const entry = mobileServices[2];
     assert.equal(entry.key, "clearance"); assert.equal(entry.open, true); assert.equal(entry.icon, "clearance"); assert.equal(entry.tone, "green");
     assert.equal(messages.th.clearance, "สินค้าโละสต็อก"); assert.equal(messages.en.clearance, "Clearance");
@@ -222,7 +222,7 @@ async function main() {
     const detail = read("clearance/products/[id]/page.tsx");
     assert.match(detail, /if \(submitting\.current \|\| issue\) return;\n\s+submitting\.current = true;/, "double taps submit once");
     assert.match(detail, /aria-label=\{t\("clearanceQtyDecrease"\)\}/); assert.match(detail, /aria-label=\{t\("clearanceQtyIncrease"\)\}/);
-    assert.match(detail, /aria-roledescription="slide" aria-label=\{fill\(t\("clearanceImageOf"\), \{ n: n \+ 1, total \}\)\}/);
+    assert.match(read("clearance/product-gallery.tsx"), /aria-roledescription="slide" aria-label=\{fill\(t\("clearanceImageOf"\), \{ n: n \+ 1, total \}\)\}/);
     assert.match(detail, /error\.status === 404 \? "offline"/);
     assert.equal(messages.th.clearanceImageOf, "รูปที่ {n} จาก {total}"); assert.equal(messages.en.clearanceImageOf, "Image {n} of {total}");
     for (const file of walk(root + "clearance").concat(root + "clearance-data.ts")) {
@@ -249,7 +249,7 @@ async function main() {
   });
 
   await check("轮播图：共享清单多一个 clearance，App 点了去 /m/clearance，后台下拉中文名“尾货清仓”", () => {
-    assert.equal(APP_BANNER_LINK_TARGETS.at(-1), "clearance");
+    assert.equal(APP_BANNER_LINK_TARGETS.at(-2), "clearance");
     assert.equal(bannerHref("clearance"), "/m/clearance");
     assert.equal(BANNER_LINK_PATHS.clearance, "/m/clearance");
     assert.equal(APP_BANNER_LINK_LABELS.clearance, "尾货清仓");

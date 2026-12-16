@@ -13,10 +13,14 @@ const keys = (entries: Record<string, string>) => Object.keys(entries).filter(ke
 assert.deepEqual(keys(messages.th), keys(messages.en), "Both languages must have every corresponding heading and paragraph");
 for (const language of [messages.th, messages.en]) {
   const paragraphs = keys(language).filter(key => key !== "privacyTitle" && key !== "privacyEffective" && !key.endsWith("Title"));
-  assert.equal(paragraphs.length, 12);
+  assert.equal(paragraphs.length, 13);
   assert.match((language as Record<string, string>).privacyPush, /Apple.*Google/s);
   for (const key of keys(language)) assert.ok((language as Record<string, string>)[key].trim(), key);
 }
+assert.equal(messages.en.privacySourcingTitle, "6. Factory Direct");
+assert.equal(messages.th.privacySourcingTitle, "6. สินค้าตรงจากโรงงานจีน");
+assert.match(messages.en.privacySourcing, /inquiries you submit.*photos and descriptions.*Find it for me.*text and images.*quotes and order progress.*purchase goods on your behalf.*while your account is active.*required by law/);
+assert.match(messages.th.privacySourcing, /คำขอราคา.*รูปภาพและคำอธิบาย.*ช่วยหาสินค้า.*ข้อความและรูปภาพ.*ใบเสนอราคา.*ความคืบหน้า.*จัดซื้อสินค้าแทนท่าน.*บัญชีของท่านยังใช้งานอยู่.*กฎหมายกำหนด/);
 // Round 77: the clearance paragraph (inquiries, chat text and images, purchase bills, viewed products; purpose; retention)
 // and the push paragraph's new sentence (new arrival notifications are off by default and can be turned on in Account).
 assert.equal(messages.en.privacyClearanceTitle, "5. Clearance sales");
@@ -30,8 +34,8 @@ for (const language of [messages.en, messages.th]) {
 }
 assert.match(messages.en.privacyPush, /New arrival notifications are off by default; you can turn them on on the Account page of the App\./);
 assert.match(messages.th.privacyPush, /การแจ้งเตือนสินค้าใหม่ปิดไว้เป็นค่าเริ่มต้น ท่านสามารถเปิดได้ในหน้าบัญชีของแอป/);
-const titleOrder = (language: Record<string, string>) => ["Who", "Collect", "No", "Use", "Clearance", "Push", "Share", "Keep", "Rights", "Children", "Changes", "Contact"].map(s => language[`privacy${s}Title`].split(".")[0]);
-for (const language of [messages.th, messages.en]) assert.deepEqual(titleOrder(language), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]);
+const titleOrder = (language: Record<string, string>) => ["Who", "Collect", "No", "Use", "Clearance", "Sourcing", "Push", "Share", "Keep", "Rights", "Children", "Changes", "Contact"].map(s => language[`privacy${s}Title`].split(".")[0]);
+for (const language of [messages.th, messages.en]) assert.deepEqual(titleOrder(language), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"]);
 assert.deepEqual(legalInfo, {
   companyEn: "Double H Cargo (Thailand) Co., Ltd.",
   companyTh: "บริษัท ดับเบิ้ล เอช คาร์โก (ประเทศไทย) จำกัด",
@@ -39,7 +43,7 @@ assert.deepEqual(legalInfo, {
   addressEn: "44/34 Moo 5, Nong Pa Khrang, Mueang Chiang Mai, Chiang Mai",
   email: "admin@doublehcargo.com",
   website: "https://doublehcargo.com",
-  effectiveDate: "2026-12-14",
+  effectiveDate: "2026-12-16",
 });
 for (const [key, value] of Object.entries(legalInfo)) {
   assert.ok(value.trim(), key);
@@ -64,6 +68,7 @@ for (const language of ["th", "en"] as const) {
     },
   });
   const html: string = renderToStaticMarkup(pageExports.default());
+  assert.ok(html.includes(messages[language].privacySourcingTitle) && html.includes(messages[language].privacySourcing));
   const who = html.match(/<section>(.*?)<\/section>/)?.[1] ?? assert.fail("Missing who section");
   assert.ok(who.includes(language === "th" ? legalInfo.companyTh : legalInfo.companyEn));
   assert.ok(who.includes(language === "th" ? legalInfo.addressTh : legalInfo.addressEn));
@@ -77,4 +82,4 @@ for (const path of ["login/page.tsx", "account/page.tsx"]) assert.match(readFile
 const access = readFileSync(root + "use-customer-access.ts", "utf8");
 assert.match(access, /if \(window.location.pathname === "\/m\/privacy"\) return;/);
 assert.match(readFileSync(root + "mobile-shell.tsx", "utf8"), /useChatUnread\(pathname, access.state === "allowed" && !isPrivacy && !guest\)/);
-console.log("✓ Public privacy page, twelve bilingual paragraphs (including clearance sales and push notifications with new arrivals off by default), exact non-placeholder company details, rendered Thai/English addresses and names, website/mailto links and public request guards");
+console.log("✓ Public privacy page, thirteen bilingual paragraphs (including clearance sales and push notifications with new arrivals off by default), exact non-placeholder company details, rendered Thai/English addresses and names, website/mailto links and public request guards");

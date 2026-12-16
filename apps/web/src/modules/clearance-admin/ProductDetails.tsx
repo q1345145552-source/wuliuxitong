@@ -7,6 +7,7 @@
 import { useState, type ReactNode } from "react";
 import type { ClearanceStaffProductDetail } from "../../services/clearance-admin-api";
 import type { ClearanceMsgKey } from "./i18n";
+import { productName } from "./workbench-rules";
 import { formatSatang } from "./rules";
 import { ImageLightbox, MineTag, StatusBadge, Thumb, formatTime, type ClearanceCtx } from "./ui";
 
@@ -42,7 +43,7 @@ export function ProductDetails({ ctx, item }: { ctx: ClearanceCtx; item: Clearan
           </div>
         ))}
       </div>
-      {row(t("fName"), <>{item.name}{!item.createdByName && item.isMine && ctx.role !== "admin" ? <MineTag t={t} /> : null}</>, "name")}
+      {row(t("fName"), <>{productName(item)}{!item.createdByName && item.isMine && ctx.role !== "admin" ? <MineTag t={t} /> : null}</>, "name")}
       {row(t("colStatus"), <><StatusBadge status={item.status} t={t} />{item.status === "offline" && item.offlineReason ? <span style={{ marginLeft: 6, fontSize: 12, color: "var(--t-muted)" }}>{offlineReasonLabel(ctx, item.offlineReason)}</span> : null}</>, "status")}
       {item.rejectComment ? row(t("rejectComment"), <span style={{ color: "var(--c-red-deep)" }}>{item.rejectComment}</span>, "rejectComment") : null}
       {row(t("fCategory"), item.categoryName, "category")}

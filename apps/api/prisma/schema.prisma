@@ -1114,14 +1114,14 @@ model ClearanceProductImage {
 }
 
 /// 员工功能权限（2026-12-14 尾货清仓第 70 轮，modules/clearance/permissions.ts）。不改用户表，单独一张。
-/// 只认 clearance_publish（尾货发布）、clearance_review（尾货审核）。只有 staff 会有行；admin 默认全有，不用勾。
+/// 尾货和货源的发布、审核权限独立。只有 staff 会有行；admin 默认全有，不用勾。
 /// 关掉 = 删掉这一行（审计里留着谁、什么时候关的）；每次调用现读，关掉以后下一次调用就被拒。
 model StaffPermission {
   id         String   @id @default(cuid())
   companyId  String   @map("company_id")
   /// 哪个员工
   userId     String   @map("user_id")
-  /// clearance_publish | clearance_review
+  /// clearance_publish | clearance_review | sourcing_publish | sourcing_review
   permission String
   /// 谁给的（管理员账号）
   grantedBy  String   @map("granted_by")
@@ -2311,4 +2311,218 @@ model WalletAdjustment {
 
   @@index([companyId, clientId, createdAt])
   @@map("wallet_adjustments")
+}
+
+/// Double H 工厂货源（第 84 轮），独立分类，人民币出厂价按分存。
+model SourcingCategory {
+  id           String    @id @default(cuid())
+  companyId    String    @map("company_id")
+  categoryName String    @map("name")
+  sortOrder    Int       @map("sort_order")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  products SourcingProduct[]
+
+  @@index([companyId, sortOrder])
+  @@map("sourcing_categories")
+}
+
+model SourcingFactory {
+  id           String    @id @default(cuid())
+  companyId    String    @map("company_id")
+  factoryName  String    @map("name")
+  contactName  String?   @map("contact_name")
+  phone        String?
+  wechat       String?
+  address      String?
+  internalNote String?   @map("internal_note")
+  city         String
+  foundedYear  Int       @map("founded_year")
+  createdBy    String    @map("created_by")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  products SourcingProduct[]
+
+  @@index([companyId, deletedAt])
+  @@map("sourcing_factories")
+}
+
+model SourcingProduct {
+  manufacturerId String    @map("factory_id")
+  nameZh         String?   @map("name_zh")
+  priceUpdatedAt DateTime  @default(now()) @map("price_updated_at")
+  id             String    @id @default(cuid())
+  companyId      String    @map("company_id")
+  nameTh         String    @map("name")
+  categoryId     String    @map("category_id")
+  unitPriceFen   Int       @map("unit_price_fen")
+  unit           String
+  minOrderQty    Int       @map("min_order_qty")
+  specText       String?   @map("spec_text")
+  internalNote   String?   @map("internal_note")
+  status         String    @default("draft")
+  offlineReason  String?   @map("offline_reason")
+  rejectComment  String?   @map("reject_comment")
+  createdBy      String    @map("created_by")
+  reviewedBy     String?   @map("reviewed_by")
+  reviewedAt     DateTime? @map("reviewed_at")
+  listedAt       DateTime? @map("listed_at")
+  viewCount      Int       @default(0) @map("view_count")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  factory  SourcingFactory        @relation(fields: [manufacturerId], references: [id])
+  category SourcingCategory       @relation(fields: [categoryId], references: [id])
+  images   SourcingProductImage[]
+  inquiries SourcingInquiry[]
+  quoteLines SourcingQuoteLine[]
+
+  @@index([companyId, status, listedAt])
+  @@index([companyId, createdBy])
+  @@index([manufacturerId])
+  @@index([categoryId])
+  @@map("sourcing_products")
+}
+
+model SourcingProductImage {
+  id        String   @id @default(cuid())
+  productId String   @map("product_id")
+  imagePath String   @map("image_path")
+  sortOrder Int      @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  product SourcingProduct @relation(fields: [productId], references: [id])
+
+  @@index([productId, sortOrder])
+  @@map("sourcing_product_images")
+}
+
+// 工厂货源询价。迁移另有进行中产品的部分唯一索引和类型约束。
+model SourcingInquiry {
+  id            String    @id @default(cuid())
+  companyId     String    @map("company_id")
+  clientId      String    @map("client_id")
+  type          String
+  productId     String?   @map("product_id")
+  qty           Int?
+  description   String?
+  status        String    @default("open")
+  claimedBy     String?   @map("claimed_by")
+  claimedAt     DateTime? @map("claimed_at")
+  cancelledAt   DateTime? @map("cancelled_at")
+  cancelReason  String?   @map("cancel_reason")
+  cancelledBy   String?   @map("cancelled_by")
+  clientReadAt  DateTime? @map("client_read_at")
+  staffReadAt   DateTime? @map("staff_read_at")
+  lastMessageAt DateTime  @map("last_message_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  product  SourcingProduct? @relation(fields: [productId], references: [id], onDelete: Restrict)
+  messages SourcingInquiryMessage[]
+  quotes   SourcingQuote[]
+
+  @@index([companyId, status, lastMessageAt])
+  @@index([companyId, clientId, createdAt])
+  @@map("sourcing_inquiries")
+}
+
+model SourcingInquiryMessage {
+  id         String   @id @default(cuid())
+  companyId  String   @map("company_id")
+  inquiryId  String   @map("inquiry_id")
+  senderId   String   @map("sender_id")
+  senderRole String   @map("sender_role")
+  senderName String?  @map("sender_name")
+  kind       String   @default("text")
+  content    String?
+  imagePath  String?  @map("image_path")
+  quoteId    String?  @map("quote_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  inquiry SourcingInquiry @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+
+  @@index([inquiryId, createdAt])
+  @@map("sourcing_inquiry_messages")
+}
+
+model SourcingQuote {
+  id                String    @id @default(cuid())
+  companyId         String    @map("company_id")
+  quoteNo           String    @map("quote_no")
+  inquiryId         String    @map("inquiry_id")
+  clientId          String    @map("client_id")
+  status            String    @default("pending")
+  totalFen          Int       @map("total_fen")
+  depositPercent    Int       @default(30) @map("deposit_percent")
+  depositFen        Int       @map("deposit_fen")
+  balanceFen        Int       @map("balance_fen")
+  deliveryNote      String?   @map("delivery_note")
+  remark            String?
+  expiresAt         DateTime  @map("expires_at")
+  createdBy         String    @map("created_by")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  voidedAt          DateTime? @map("voided_at")
+  voidedBy          String?   @map("voided_by")
+  voidReason        String?   @map("void_reason")
+  progress          String?
+  trackingNo        String?   @map("tracking_no")
+  confirmedAt       DateTime? @map("confirmed_at")
+  confirmedBy       String?   @map("confirmed_by")
+  depositPaidAt     DateTime? @map("deposit_paid_at")
+  depositPaidBy     String?   @map("deposit_paid_by")
+  orderedAt         DateTime? @map("ordered_at")
+  orderedBy         String?   @map("ordered_by")
+  producingAt       DateTime? @map("producing_at")
+  producingBy       String?   @map("producing_by")
+  leftFactoryAt     DateTime? @map("left_factory_at")
+  leftFactoryBy     String?   @map("left_factory_by")
+  inWarehouseAt     DateTime? @map("in_warehouse_at")
+  inWarehouseBy     String?   @map("in_warehouse_by")
+  shippedAt         DateTime? @map("shipped_at")
+  shippedBy         String?   @map("shipped_by")
+  balancePaidAt     DateTime? @map("balance_paid_at")
+  balancePaidBy     String?   @map("balance_paid_by")
+
+  inquiry SourcingInquiry @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+  lines   SourcingQuoteLine[]
+
+  @@unique([companyId, quoteNo])
+  @@index([companyId, clientId, createdAt])
+  @@index([status, expiresAt])
+  @@index([inquiryId])
+  @@map("sourcing_quotes")
+}
+
+model SourcingQuoteLine {
+  id                String    @id @default(cuid())
+  quoteId           String    @map("quote_id")
+  sortOrder         Int       @map("sort_order")
+  type              String
+  productId         String?   @map("product_id")
+  name              String
+  mainImageUrl      String?   @map("main_image_url")
+  qty               Int
+  unit              String
+  unitPriceFen      Int       @map("unit_price_fen")
+  subtotalFen       Int       @map("subtotal_fen")
+
+  quote   SourcingQuote    @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+  product SourcingProduct? @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([quoteId, sortOrder])
+  @@map("sourcing_quote_lines")
+}
+
+/// 与 clearance_new_arrival_batches 同时写入，固定归批时的货源件数，跨扫描不重算。
+model SourcingArrivalBatch {
+  batchId       String @id @map("batch_id")
+  sourcingCount Int    @map("sourcing_count")
+
+  @@map("sourcing_arrival_batches")
 }

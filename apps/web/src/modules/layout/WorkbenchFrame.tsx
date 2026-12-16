@@ -51,6 +51,12 @@ const PAGE_TITLES: Record<string, string> = {
   "/staff/client-accounts": "客户账号",
   // Double H App 尾货清仓（第 71 轮）：页面里另有泰语 / 中文切换，顶栏标题两种都写
   // 尾货清仓三页：这里是兜底（中文，和左侧菜单一致）；实际显示跟着页面右上角的「ไทย / 中文」切换，见下面 CLEARANCE_TITLE_KEYS
+  "/staff/sourcing/quotes": "报价单",
+  "/staff/sourcing/inquiries": "询价工作台",
+  "/staff/sourcing/factories": "货源工厂",
+  "/staff/sourcing/products": "货源产品",
+  "/staff/sourcing/review": "货源审核",
+  "/staff/sourcing/categories": "货源分类",
   "/staff/clearance/products": "尾货商品",
   "/staff/clearance/review": "尾货审核",
   "/staff/clearance/categories": "尾货分类",
@@ -70,6 +76,12 @@ const PAGE_TITLES: Record<string, string> = {
 
 /** 尾货清仓三页的顶栏标题跟着这一组页面自己的语言切换走（泰语时全泰语、中文时全中文，第 71 轮） */
 const CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
+  "/staff/sourcing/quotes": "src_quotes",
+  "/staff/sourcing/inquiries": "src_inquiries",
+  "/staff/sourcing/factories": "src_factories",
+  "/staff/sourcing/products": "src_products",
+  "/staff/sourcing/review": "src_review",
+  "/staff/sourcing/categories": "src_categories",
   "/staff/clearance/products": "productsTitle",
   "/staff/clearance/review": "reviewTitle",
   "/staff/clearance/categories": "categoriesTitle",

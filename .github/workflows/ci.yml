@@ -492,6 +492,18 @@ jobs:
       # 客户详情没有内部备注等、改数据的入口归 clearance、迁移 / 设计图 / 体检清单逐列一致、三把排队锁登记且不撞号、冻结数量和卖完下架留好了
       - name: Test Double H clearance (source)
         run: npm run test:clearance
+      - name: Test Double H sourcing (source)
+        run: npm run test:sourcing
+      - name: Test sourcing inquiries
+        run: npm run test:sourcing-inquiries
+      - name: Test sourcing quotes
+        run: npm run test:sourcing-quotes
+      - name: Test sourcing push notifications
+        run: npm run test:sourcing-push
+      - name: Test sourcing inquiry workbench and quote tracking
+        run: npm run test:sourcing-workbench
+      - name: Test sourcing admin pages
+        run: npm run test:sourcing-admin-pages
       # Double H App 尾货清仓第 72 轮（2026-12-14）不连库那一半：询单数量只收正整数、不够起批量只能一次买走全部、到期即超时、取消必须写原因、
       # 发消息照客服对话的规矩且不能关联运单；13 个入口（客户只给 client、客服只给 admin / staff 不看尾货权限）、改数据的归 clearance；
       # 迁移 / 设计图 / 体检清单逐列一致、询单锁登记；客户拿不到员工名字；提交先拿商品锁再数冻结；不碰原来的客服对话表；每分钟扫描接上、能关
@@ -527,6 +539,10 @@ jobs:
       # 后台拒绝的原因换成泰 / 英文；轮播图跳转键 clearance；页面里没有浏览器自带弹窗
       - name: Test Double H clearance section
         run: npm run test:mobile-clearance
+      - name: Test mobile factory sourcing
+        run: npm run test:mobile-sourcing
+      - name: Test mobile sourcing inquiries and quotes
+        run: npm run test:mobile-sourcing-orders
       # 第 76 轮（2026-12-15）App 尾货：我的询单（状态、冻结倒计时、未读）、询单对话（沿用消息页组件，客服只叫 Double H、没有关联运单、菜单只有复制、
       # 系统提示居中、账单卡片、结束的只能看）、我的账单（分组、确认只在截止前、防连点、拒绝原因换成泰 / 英文、复制账号）、
       # 账单图片（全泰语、泰文换行不拆字、10 件不截断、作废 / 失效标出）；不碰原来的消息、通知和它们的未读数
@@ -853,6 +869,14 @@ jobs:
       # 客户：不登录五个字段、登录多三项、详情没有内部备注等、下架删除别家公司找不到、10 分钟内浏览只加 1、不登录限流；每个改动各一条审计
       - name: Test Double H clearance (real DB)
         run: bash .github/scripts/run-db-test.sh test:clearance-db
+      - name: Test Double H sourcing (real DB)
+        run: bash .github/scripts/run-db-test.sh test:sourcing-db
+      - name: Test sourcing inquiries
+        run: bash .github/scripts/run-db-test.sh test:sourcing-inquiries-db
+      - name: Test sourcing quotes
+        run: bash .github/scripts/run-db-test.sh test:sourcing-quotes-db
+      - name: Test sourcing push notifications
+        run: bash .github/scripts/run-db-test.sh test:sourcing-push-db
       # Double H App 尾货清仓第 72 轮（2026-12-14）：迁移连跑两遍零差异、体检不报；提交询单数量反面全拒、下架 / 别家公司的拒、成功后可选数量马上少、冻结 24 小时；
       # 起批量 500 可选 300 只收 300；同一件第二张拒；10 个客户真并发抢最后一批只成一个；到期不等扫描就解冻、扫描只写一条提示连扫不重复；「已有 X 件被冻结」真测；
       # 延长只一次、到期的不能延长；取消必须写原因、马上解冻；A 接 B 再接；互发文字图片、客户拿不到员工名字、别的客户读不到、已取消的只能看；未读和菜单数字；

@@ -39,10 +39,10 @@ export function isCustomerSessionExpired(session: AuthSession): boolean {
   }
 }
 
-// Round 75: the clearance product list is the one page a signed-out visitor may browse (besides the privacy policy).
+// Only public product lists allow guest browsing.
 // Only the list itself: product details, "My inquiries" and "My bills" still require sign-in.
 export function isGuestBrowsePath(pathname: string): boolean {
-  return pathname === "/m/clearance";
+  return pathname === "/m/clearance" || pathname === "/m/sourcing";
 }
 
 export function safeMobileNext(value: string | null): string {

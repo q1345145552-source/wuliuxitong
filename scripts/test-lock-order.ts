@@ -177,6 +177,12 @@ const LOCK_HELPERS: Record<string, string[]> = {
    *   lockStaffPermission     83112 + 公司:员工：开关员工权限
    * 先后只有一种：分类 → 商品。第 10 项会去函数体里核实锁在。
    */
+  // 货源先锁公司目录（分类和工厂，83120），再锁产品（83121）。权限沿用 lockStaffPermission。
+  lockSourcingCatalog: ["advisory_sourcing_catalog"],
+  lockSourcingProduct: ["advisory_sourcing_product"],
+  // 产品 → 客户提交额度（83122）。已有询价的写操作只锁询价（83123）。
+  lockSourcingSubmissions: ["advisory_sourcing_submissions"],
+  lockSourcingInquiry: ["advisory_sourcing_inquiry"],
   lockClearanceCategories: ["advisory_clearance_categories"],
   lockClearanceProduct: ["advisory_clearance_product"],
   lockStaffPermission: ["advisory_staff_permission"],

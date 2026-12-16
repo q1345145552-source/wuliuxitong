@@ -17,6 +17,7 @@ export const APP_BANNER_LINK_TARGETS = [
   "notifications", // 通知
   "account", // 账户
   "clearance", // 尾货清仓（2026-12-15 第 75 轮加）
+  "sourcing", // 工厂货源
 ] as const;
 
 export type AppBannerLinkTarget = (typeof APP_BANNER_LINK_TARGETS)[number];

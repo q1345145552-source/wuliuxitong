@@ -274,3 +274,12 @@ export function isInquiryEvent(e: string | null): e is (typeof INQUIRY_EVENTS)[n
 export function isInquiryStatus(s: string): s is InquiryStatus {
   return (INQUIRY_STATUSES as readonly string[]).includes(s);
 }
+
+// 两个工作台共用。客户只展示唛头，跟进人和产品分别要求员工、产品字段。
+export function handlerText(handler: { name: string; isMe: boolean } | null, t: (key: ClearanceMsgKey, vars?: Record<string, string>) => string) {
+  return handler ? t("handlerIs", { name: handler.isMe ? t("me") : handler.name }) : t("noHandler");
+}
+
+export function productName(item: { name: string; unit: string; id: string }) {
+  return item.name;
+}
