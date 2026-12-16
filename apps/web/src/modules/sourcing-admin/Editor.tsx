@@ -1,3 +1,4 @@
+import { History } from "./History";
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../../services/sourcing-admin-api";
 import { ClearanceImageError, prepareClearanceImage, type PreparedImage } from "../clearance-admin/image-prepare";
@@ -53,6 +54,7 @@ export function Editor({ ctx, initial, close, done }: {
     price: initial ? (initial.unitPriceFen / 100).toFixed(2) : "", unit: initial?.unit ?? "piece",
     minOrderQty: initial ? String(initial.minOrderQty) : "", specText: initial?.specText ?? "", internalNote: initial?.internalNote ?? "",
   });
+  const [reason, setReason] = useState("");
   const [confirm, ask] = useState<"offline" | "discard">();
   const [dirty, change] = useState(false);
   const [partial, setPartial] = useState(false);
@@ -226,6 +228,9 @@ export function Editor({ ctx, initial, close, done }: {
       <label>{t("fNote")} · {t("noteHint")}<textarea rows={3} {...props("internalNote")} /></label>
     </section>
     <p className="src-panel src-private">{t("srcNotice")}</p>
+    {locked && <label>{t("srcOfflineReason")}
+      <textarea style={inputStyle} maxLength={500} rows={2} disabled={busy} value={reason} onChange={e => setReason(e.target.value)} />
+    </label>}
     <ErrorLine text={partial && action.message ? t("srcPartial", { reason: action.message }) : action.message} />
     <div className="src-row">
       {!pending && <button style={btnGhost} disabled={busy} onClick={() => save(false)}>{t(status === "draft" ? "saveDraft" : "saveChanges")}</button>}
@@ -233,6 +238,7 @@ export function Editor({ ctx, initial, close, done }: {
       {locked && <button style={btnDanger} disabled={busy} onClick={() => ask("offline")}>{t("takeOffline")}</button>}
       {busy && t("processing")}
     </div>
+    {item && <History ctx={ctx} kind="products" id={item.id} />}
     {confirm && <ConfirmDialog title={t(confirm === "offline" ? "confirmOfflineTitle" : "confirmDiscardTitle")}
       text={confirm === "offline" ? t("confirmOfflineText", { name: form.nameTh }) : t("confirmDiscardText")}
       confirmLabel={t(confirm === "offline" ? "takeOffline" : "discard")} cancelLabel={t("cancel")} busy={busy} danger
@@ -240,7 +246,7 @@ export function Editor({ ctx, initial, close, done }: {
         if (confirm === "discard") return close();
         start(async () => {
           ask(undefined);
-          await api.changeProduct("offline", { id: item?.id });
+          await api.changeProduct("offline", { id: item?.id, reason: reason.trim() });
           done("offline", "tOffline");
         });
       }} />}

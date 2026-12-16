@@ -2,24 +2,26 @@
  * Double H App 工厂货源的入口（2026-12-16，工厂货源第 84 轮）。说明见 common.ts / products.ts / permissions.ts / factories.ts / categories.ts / client.ts。
  *
  * 后台（只放 admin、staff；客户、代理一律 403，没登录 401；公司只从登录信息里取，请求里带的公司一概不认）：
- *   GET  /staff/sourcing-permissions/mine        自己有哪几项权限 { permissions: [...] }（admin 两项全有）
+ *   GET  /staff/sourcing-permissions/mine        自己有哪几项权限 { permissions: [...] }（admin 和 staff 两项全有）
  *   GET  /staff/sourcing-categories/list         分类列表（带在用的产品件数）           —— 发布或审核权限
- *   GET  /staff/sourcing-factories/list          ?q=&page=&pageSize= 发布或审核权限
+ *   GET  /staff/sourcing-factories/list          ?q=&page=&pageSize=&deleted=1（仅已删除） 发布或审核权限
+ *   GET  /staff/sourcing-factories/history       ?id= 工厂操作记录（含已删除工厂）
+ *   GET  /staff/sourcing-products/history        ?id= 产品操作记录
  *   GET  /staff/sourcing-factories/detail        ?id= 同上
  *   POST /staff/sourcing-factories/create        { factoryName, city, foundedYear, contactName?, phone?, wechat?, address?, internalNote? } 发布权限
  *   POST /staff/sourcing-factories/update        { id, ...要改的栏目 } 发布权限
  *   POST /staff/sourcing-factories/delete        { id } 发布权限
- *   GET  /staff/sourcing-products/list           ?status=&q=&page=&pageSize=          —— 发布或审核权限；只有发布的只看自己的
+ *   GET  /staff/sourcing-products/list           ?status=&q=&page=&pageSize=          —— 发布或审核权限；本公司全部
  *   GET  /staff/sourcing-products/detail         ?id=                                 —— 同上
  *   POST /staff/sourcing-products/create         { nameTh, nameZh?, factoryId, categoryId, unitPriceFen, unit, minOrderQty, specText?, internalNote? } 发布权限
- *   POST /staff/sourcing-products/update         { id, ...要改的栏目 }                 —— 发布权限，只能改自己的
- *   POST /staff/sourcing-products/images/upload  { productId, image: { mime, base64 } } —— 发布权限，只能改自己的
+ *   POST /staff/sourcing-products/update         { id, ...要改的栏目 }                 —— 发布权限，员工只能改自己的
+ *   POST /staff/sourcing-products/images/upload  { productId, image: { mime, base64 } } —— 发布权限，员工只能改自己的
  *   POST /staff/sourcing-products/images/delete  { productId, imageId }               —— 同上
  *   POST /staff/sourcing-products/images/reorder { productId, ids }                   —— 同上
- *   POST /staff/sourcing-products/submit         { id } 提交审核                       —— 发布权限，只能交自己的
- *   POST /staff/sourcing-products/offline        { id } 下架                           —— 发布权限，只能下架自己的
+ *   POST /staff/sourcing-products/submit         { id } 提交审核                       —— 发布权限，员工只能交自己的
+ *   POST /staff/sourcing-products/offline        { id, reason? } 下架                           —— 发布权限，员工只能下架自己的
  *   GET  /staff/sourcing-review/pending          ?page=&pageSize= 待审核列表           —— 审核权限
- *   POST /staff/sourcing-review/approve          { id }                               —— 审核权限，不能审自己发的
+ *   POST /staff/sourcing-review/approve          { id }                               —— 审核权限，员工不能审自己发的
  *   POST /staff/sourcing-review/reject           { id, comment }                      —— 同上
  * 只给 admin：
  *   GET  /admin/sourcing-permissions/list        本公司全部员工的两项权限
@@ -45,7 +47,8 @@ import { registerSourcingQuoteRoutes } from "./quote-routes";
 import { registerSourcingInquiryRoutes } from "./inquiry-routes";
 import { parseImageDelete, parseImageOrder, parseImageUpload } from "../clearance/products";
 import { parseClientListQuery, resolvePublicClearanceCompanyId } from "../clearance/client";
-import { createFactory, updateFactory, deleteFactory, listFactories, getFactory } from "./factories";
+import { sourcingHistory } from "./history";
+import { AUDIT_FACTORY, createFactory, updateFactory, deleteFactory, listFactories, getFactory } from "./factories";
 import type { HttpRequest, HttpResponse, MinimalHttpApp } from "../../server";
 import { fail, ok, requireRole } from "../core/http-utils";
 import { checkRateLimit, getClientIp, rateLimitKey } from "../core/rate-limit";
@@ -56,7 +59,7 @@ import {
 import {
   getClientSourcingDetail, listClientSourcing, listPublicSourcing,
 } from "./client";
-import { MSG, parseId, parsePaging, type SourcingActor, type SourcingPermission } from "./common";
+import { AUDIT_PRODUCT, charCount, REJECT_COMMENT_MAX, MSG, parseId, parsePaging, type SourcingActor, type SourcingPermission } from "./common";
 import {
   listStaffSourcingPermissions, loadSourcingPermissions, mySourcingPermissions, parsePermissionChange, setStaffSourcingPermission,
 } from "./permissions";
@@ -72,7 +75,7 @@ export const PUBLIC_SOURCING_RATE_LIMIT = 120;
 type Gate = { actor: SourcingActor; perms: Set<SourcingPermission> };
 
 /**
- * 后台入口的门：先要 admin / staff，再现读权限（关掉以后下一次调用就被拒）。
+ * 后台入口的门：按 admin / staff 角色授权。
  * need = "publish" | "review" | "any"（两项有一项就行）。没有就 403。
  */
 async function gate(req: HttpRequest, res: HttpResponse, need: "publish" | "review" | "any"): Promise<Gate | null> {
@@ -168,6 +171,16 @@ export function registerSourcingRoutes(app: MinimalHttpApp): void {
     if (g) ok(res, await listFactories(g.actor, req.query));
   });
 
+  app.get("/staff/sourcing-factories/history", async (req, res) => {
+    const g = await gate(req, res, "any");
+    if (g) ok(res, { items: await sourcingHistory(g.actor, AUDIT_FACTORY, req.query.id) });
+  });
+
+  app.get("/staff/sourcing-products/history", async (req, res) => {
+    const g = await gate(req, res, "any");
+    if (g) ok(res, { items: await sourcingHistory(g.actor, AUDIT_PRODUCT, req.query.id) });
+  });
+
   app.get("/staff/sourcing-factories/detail", async (req, res) => {
     const g = await gate(req, res, "any");
     if (g) ok(res, { item: await getFactory(g.actor, req.query.id) });
@@ -259,7 +272,12 @@ export function registerSourcingRoutes(app: MinimalHttpApp): void {
     if (!g) return;
     const p = parseProductIdOnly(req.body);
     if ("error" in p) { bad(res, p.error); return; }
-    ok(res, { item: await offlineProduct(g.actor, g.perms, p.id) });
+    const reason = (req.body as { reason?: unknown }).reason ?? "";
+    if (typeof reason !== "string" || charCount(reason.trim()) > REJECT_COMMENT_MAX) {
+      bad(res, "下架原因请填写不超过 500 字的文字");
+      return;
+    }
+    ok(res, { item: await offlineProduct(g.actor, g.perms, p.id, reason.trim()) });
   });
 
   /* ─────────── 审核 ─────────── */

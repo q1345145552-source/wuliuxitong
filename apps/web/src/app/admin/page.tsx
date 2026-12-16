@@ -110,7 +110,7 @@ import {
 import { beijingDate, beijingToday } from "../../modules/shared/beijing-date";
 import { waybillArrivalComparator } from "../../modules/shipment/waybill-sort";
 // 员工管理里每个员工的两个尾货勾选（2026-12-14，Double H App 尾货清仓第 71 轮）
-import { StaffClearancePermissionChecks, useStaffClearancePermissions, useStaffSourcingPermissions } from "../../components/admin/StaffClearancePermissions";
+import { StaffClearancePermissionChecks, useStaffClearancePermissions } from "../../components/admin/StaffClearancePermissions";
 import {
   createKnowledgeItem,
   deleteKnowledgeItem,
@@ -567,7 +567,6 @@ export default function AdminHomePage() {
 
   // 员工管理：「尾货发布」「尾货审核」两个勾选（打开这一栏、员工名单变了时拉一次）
   const clearancePerms = useStaffClearancePermissions(staffList.map((u) => u.id).join(","), activeSection === "staff");
-  const sourcingPerms = useStaffSourcingPermissions(staffList.map((u) => u.id).join(","), activeSection === "staff");
 
   // 复用 staff/utils 中的状态/运输方式/仓库标签函数
   const shipmentStatusLabel = shipmentStatusZh;
@@ -1763,7 +1762,6 @@ export default function AdminHomePage() {
           </button>
           <span style={{ marginLeft: 8, fontSize: 12, color: "var(--t-strong)" }}>需使用管理员身份登录</span>
         </div>
-        {sourcingPerms.loadError ? <div role="alert" style={{ color: "var(--c-red-deep)" }}>{sourcingPerms.loadError}</div> : null}
         {clearancePerms.loadError ? (
           <div role="alert" style={{ marginBottom: 8, padding: "6px 10px", background: "var(--c-red-bg)", color: "var(--c-red-deep)", borderRadius: 8, fontSize: 13 }}>{clearancePerms.loadError}</div>
         ) : null}
@@ -1818,7 +1816,6 @@ export default function AdminHomePage() {
                   </div>
                 </div>
                 <StaffClearancePermissionChecks userId={u.id} state={clearancePerms} />
-                <StaffClearancePermissionChecks userId={u.id} state={sourcingPerms} />
                 {convertError?.id === u.id ? (
                   <div role="alert" style={{ marginTop: 10, padding: "6px 10px", background: "var(--c-red-bg)", color: "var(--c-red-deep)", borderRadius: 8, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{convertError.text}</div>
                 ) : null}

@@ -1,17 +1,11 @@
 import { isKnownServerError, translateServerError } from "../clearance-admin/server-errors";
 import { TH, ZH, type ClearanceLang } from "../clearance-admin/messages";
 
-export type Permission = "sourcing_publish" | "sourcing_review";
 export const pages = ["inquiries", "quotes", "factories", "products", "review", "categories"] as const;
 export type Page = typeof pages[number];
 
-export function canOpen(role: string, permissions: readonly Permission[], page: Page) {
-  if (role === "admin") return true;
-  if (role !== "staff" || page === "categories") return false;
-  if (page === "inquiries" || page === "quotes") return true;
-  const publish = permissions.includes("sourcing_publish");
-  const review = permissions.includes("sourcing_review");
-  return page === "factories" ? publish || review : page === "products" ? publish : review;
+export function canOpen(role: string, page: Page) {
+  return role === "admin" || (role === "staff" && page !== "categories");
 }
 
 export const units = ["piece", "set", "box", "kg", "meter"] as const;
@@ -69,6 +63,7 @@ const thaiErrors: Record<string, string> = {
   [ZH.sqFirstDeposit]: TH.sqFirstDeposit,
   [ZH.sqFirstBalance]: TH.sqFirstBalance,
   [ZH.sqUndoFirst]: TH.sqUndoFirst,
+  [ZH.srcReasonInvalid]: TH.srcReasonInvalid,
   [ZH.sqLocked]: TH.sqLocked,
   [ZH.sqAdmin]: TH.sqAdmin,
   [ZH.sqLimit]: TH.sqLimit,

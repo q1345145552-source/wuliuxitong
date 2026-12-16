@@ -1,11 +1,4 @@
-/**
- * 员工功能权限（2026-12-16，工厂货源第 84 轮）：sourcing_publish 货源发布、sourcing_review 货源审核。
- *
- *   · admin 默认两个都有，不用勾；staff 只有被勾了才有；别的角色一律没有（路由那一步就拒了）。
- *   · 每次调用现读 staff_permissions（不放进令牌、不缓存）：管理员一关，这个员工下一次调用就被拒，不用重新登录。
- *   · 只有 admin 能开关；只能开关本公司 role=staff 的账号（别家公司的、客户、代理、管理员的编号一律「找不到这个员工」）。
- *   · 开 = 插一行；关 = 删掉那一行。每次真的改了都在 audit_logs 写一条（resourceType = StaffPermission，resourceId = 员工编号）。
- */
+// 工厂货源按角色授权。管理员仍能读写旧勾选记录，但这些记录不再决定货源访问权限。
 import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import {
@@ -15,15 +8,8 @@ import {
 
 type Auth = { companyId: string; userId: string; role: string };
 
-/** 这个人现在有哪几项（admin 全有；staff 现读；别的角色空） */
-export async function loadSourcingPermissions(auth: Auth, db: Pick<Tx, "staffPermission"> = prisma): Promise<Set<SourcingPermission>> {
-  if (auth.role === "admin") return new Set(SOURCING_PERMISSIONS);
-  if (auth.role !== "staff") return new Set();
-  const rows = await db.staffPermission.findMany({
-    where: { userId: auth.userId, companyId: auth.companyId },
-    select: { permission: true },
-  });
-  return new Set(rows.map((r) => r.permission).filter((p): p is SourcingPermission => isOneOf(SOURCING_PERMISSIONS, p)));
+export async function loadSourcingPermissions(auth: Auth): Promise<Set<SourcingPermission>> {
+  return new Set(auth.role === "admin" || auth.role === "staff" ? SOURCING_PERMISSIONS : []);
 }
 
 /** 自己查自己：按固定顺序列出有的几项 */

@@ -1,3 +1,4 @@
+import { History } from "./History";
 import { useCallback, useEffect, useState } from "react";
 import { Modal } from "../../components/admin/agents/agent-ui";
 import * as api from "../../services/sourcing-admin-api";
@@ -26,7 +27,8 @@ export function Details({ ctx, item, review, close, done, suppliedFactory }: {
   const [comment, setComment] = useState("");
   const [confirm, setConfirm] = useState(false);
   const action = useAction(ctx);
-  const blocked = action.busy || item.isMine || !factory.data;
+  const selfReview = ctx.role === "staff" && item.isMine;
+  const blocked = action.busy || selfReview || !factory.data;
   const reason = checkRejectComment(comment);
   function decide(approve: boolean) {
     if (blocked || (!approve && !reason.ok)) return;
@@ -59,7 +61,7 @@ export function Details({ ctx, item, review, close, done, suppliedFactory }: {
     </div>
     {review && item.status === "pending" && <>
       <ErrorLine text={action.message} />
-      {item.isMine ? <p className="src-warning">{t("selfReview")}</p> :
+      {selfReview ? <p className="src-warning">{t("selfReview")}</p> :
         <label>{t("rejectLabel")}<textarea style={inputStyle} value={comment} disabled={blocked}
           placeholder={t("rejectPlaceholder")} onChange={e => setComment(e.target.value)} /></label>}
       {!reason.ok && comment.trim() && <ErrorLine text={t(reason.error)} />}
@@ -68,6 +70,7 @@ export function Details({ ctx, item, review, close, done, suppliedFactory }: {
         <button disabled={blocked || !reason.ok} style={dim(btnDanger, blocked || !reason.ok)} onClick={() => decide(false)}>{t("reject")}</button>
       </div>
     </>}
+    {!suppliedFactory && <History ctx={ctx} kind="products" id={item.id} />}
     {confirm && <ConfirmDialog title={t("approve")} text={t("srcApprove", { product: item.nameTh })} busy={action.busy}
       confirmLabel={t("approve")} cancelLabel={t("cancel")} onCancel={() => setConfirm(false)} onConfirm={() => decide(true)} />}
     {zoom !== undefined && <ImageLightbox urls={item.images.map(i => i.imageUrl)} index={zoom} onIndex={setZoom} onClose={() => setZoom(undefined)} t={t} />}
@@ -96,7 +99,7 @@ export function Products({ ctx, review }: { ctx: Ctx; review: boolean }) {
     if (review || (next === status && !q && page === 1)) query.reload();
     refreshMenu();
   };
-  if (current && !review && (current === "new" || current.isMine)) {
+  if (current && !review && (current === "new" || admin || current.isMine)) {
     return <Editor ctx={ctx} initial={current === "new" ? undefined : current} close={() => { open(undefined); query.reload(); }} done={done} />;
   }
   const tabs = review ? (["pending", "listed"] as const) : CLEARANCE_STATUSES;
@@ -128,7 +131,7 @@ export function Products({ ctx, review }: { ctx: Ctx; review: boolean }) {
           <td style={tdStyle}><button style={btnSmall} disabled={action.busy} onClick={() => action.run(async () => {
             notify(undefined);
             open(await api.product(p.id));
-          })}>{t(!review && p.isMine && p.status !== "pending" ? "edit" : "viewDetail")}</button></td>
+          })}>{t(!review && (admin || p.isMine) && p.status !== "pending" ? "edit" : "viewDetail")}</button></td>
         </tr>)}</tbody>
       </table></div>
       <Pager ctx={ctx} list={list} go={go} />
