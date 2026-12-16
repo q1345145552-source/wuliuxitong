@@ -64,8 +64,9 @@ function Product({ id }: { id: string }) {
 
   const card = state ?? cache.items.find(row => row.id === id);
   const name = <h2 className={s.detailName}>{card ? card.productName : <i className={s.bone} style={{ width: "70%" }} />}</h2>;
-  const price = <p className={s.detailPrice}>{card
-    ? <>{yuan(card.unitPriceFen)} <small>/ {t(unitKey(card.unit))}</small></> : <i className={s.bone} style={{ width: "70%" }} />}</p>;
+  const price = <p className={card ? `${s.detailPrice} ${s.priceLine}` : s.detailPrice}>{card
+    ? <><span className={s.priceTag}>{t("sourceExFactory")}</span><span className={s.priceAmount}>{yuan(card.unitPriceFen)}</span><small>/ {t(unitKey(card.unit))}</small></>
+    : <i className={s.bone} style={{ width: "70%" }} />}</p>;
   if (!state) return <main className={s.content}>
     <p className={s.visuallyHidden} role="status" aria-busy="true">{t("clearanceDetailLoading")}</p>
     <div className={`${s.skeleton} ${s.detailSkeleton}`} data-skeleton="" aria-hidden="true">

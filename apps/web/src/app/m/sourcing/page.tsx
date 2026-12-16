@@ -110,7 +110,7 @@ export default function Products() {
       <ClearanceThumb className={s.thumb} src={item.mainImageUrl} />
       <span className={s.cardText}>
         <strong className={s.cardName}>{item.productName}</strong>
-        <span className={s.price}>{yuan(item.unitPriceFen)} <small>/ {unit}</small></span>
+        <span className={`${s.price} ${s.priceLine}`}><span className={s.priceTag}>{t("sourceExFactory")}</span><span className={s.priceAmount}>{yuan(item.unitPriceFen)}</span><small>/ {unit}</small></span>
         <span className={s.meta}>{fill(t("sourceMin"), { qty: formatQty(item.minOrderQty), unit: t(unitKey(item.unit, item.minOrderQty)) })}</span>
       </span>
     </>;
