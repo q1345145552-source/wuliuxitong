@@ -496,6 +496,8 @@ jobs:
         run: npm run test:sourcing
       - name: Test sourcing inquiries
         run: npm run test:sourcing-inquiries
+      - name: Test sourcing quotes
+        run: npm run test:sourcing-quotes
       - name: Test sourcing admin pages
         run: npm run test:sourcing-admin-pages
       # Double H App 尾货清仓第 72 轮（2026-12-14）不连库那一半：询单数量只收正整数、不够起批量只能一次买走全部、到期即超时、取消必须写原因、
@@ -863,6 +865,8 @@ jobs:
         run: bash .github/scripts/run-db-test.sh test:sourcing-db
       - name: Test sourcing inquiries
         run: bash .github/scripts/run-db-test.sh test:sourcing-inquiries-db
+      - name: Test sourcing quotes
+        run: bash .github/scripts/run-db-test.sh test:sourcing-quotes-db
       # Double H App 尾货清仓第 72 轮（2026-12-14）：迁移连跑两遍零差异、体检不报；提交询单数量反面全拒、下架 / 别家公司的拒、成功后可选数量马上少、冻结 24 小时；
       # 起批量 500 可选 300 只收 300；同一件第二张拒；10 个客户真并发抢最后一批只成一个；到期不等扫描就解冻、扫描只写一条提示连扫不重复；「已有 X 件被冻结」真测；
       # 延长只一次、到期的不能延长；取消必须写原因、马上解冻；A 接 B 再接；互发文字图片、客户拿不到员工名字、别的客户读不到、已取消的只能看；未读和菜单数字；

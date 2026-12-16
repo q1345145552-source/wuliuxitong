@@ -74,6 +74,9 @@ export const OPERATOR_IDENTITY_FIELDS = [
   // ClearanceBill 尾货采购账单：谁作废的（2026-12-14 尾货清仓第 73 轮）。谁出的、谁记的收款走上面的 createdBy / paidBy；
   // 收款账户谁改的走上面的 updatedBy。接口逐字段下发、只给超管（员工只拿到「是不是我」），这里登记兜底
   "voidedBy",
+  // SourcingQuote 货源报价单的确认、收款和各步跟单操作人
+  "confirmedBy", "depositPaidBy", "orderedBy", "producingBy",
+  "leftFactoryBy", "inWarehouseBy", "shippedBy", "balancePaidBy",
 ] as const;
 
 export type OperatorIdentityField = (typeof OPERATOR_IDENTITY_FIELDS)[number];

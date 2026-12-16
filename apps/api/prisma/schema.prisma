@@ -2380,6 +2380,7 @@ model SourcingProduct {
   category SourcingCategory       @relation(fields: [categoryId], references: [id])
   images   SourcingProductImage[]
   inquiries SourcingInquiry[]
+  quoteLines SourcingQuoteLine[]
 
   @@index([companyId, status, listedAt])
   @@index([companyId, createdBy])
@@ -2424,6 +2425,7 @@ model SourcingInquiry {
 
   product  SourcingProduct? @relation(fields: [productId], references: [id], onDelete: Restrict)
   messages SourcingInquiryMessage[]
+  quotes   SourcingQuote[]
 
   @@index([companyId, status, lastMessageAt])
   @@index([companyId, clientId, createdAt])
@@ -2447,4 +2449,72 @@ model SourcingInquiryMessage {
 
   @@index([inquiryId, createdAt])
   @@map("sourcing_inquiry_messages")
+}
+
+model SourcingQuote {
+  id                String    @id @default(cuid())
+  companyId         String    @map("company_id")
+  quoteNo           String    @map("quote_no")
+  inquiryId         String    @map("inquiry_id")
+  clientId          String    @map("client_id")
+  status            String    @default("pending")
+  totalFen          Int       @map("total_fen")
+  depositPercent    Int       @default(30) @map("deposit_percent")
+  depositFen        Int       @map("deposit_fen")
+  balanceFen        Int       @map("balance_fen")
+  deliveryNote      String?   @map("delivery_note")
+  remark            String?
+  expiresAt         DateTime  @map("expires_at")
+  createdBy         String    @map("created_by")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  voidedAt          DateTime? @map("voided_at")
+  voidedBy          String?   @map("voided_by")
+  voidReason        String?   @map("void_reason")
+  progress          String?
+  trackingNo        String?   @map("tracking_no")
+  confirmedAt       DateTime? @map("confirmed_at")
+  confirmedBy       String?   @map("confirmed_by")
+  depositPaidAt     DateTime? @map("deposit_paid_at")
+  depositPaidBy     String?   @map("deposit_paid_by")
+  orderedAt         DateTime? @map("ordered_at")
+  orderedBy         String?   @map("ordered_by")
+  producingAt       DateTime? @map("producing_at")
+  producingBy       String?   @map("producing_by")
+  leftFactoryAt     DateTime? @map("left_factory_at")
+  leftFactoryBy     String?   @map("left_factory_by")
+  inWarehouseAt     DateTime? @map("in_warehouse_at")
+  inWarehouseBy     String?   @map("in_warehouse_by")
+  shippedAt         DateTime? @map("shipped_at")
+  shippedBy         String?   @map("shipped_by")
+  balancePaidAt     DateTime? @map("balance_paid_at")
+  balancePaidBy     String?   @map("balance_paid_by")
+
+  inquiry SourcingInquiry @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+  lines   SourcingQuoteLine[]
+
+  @@unique([companyId, quoteNo])
+  @@index([companyId, clientId, createdAt])
+  @@index([status, expiresAt])
+  @@index([inquiryId])
+  @@map("sourcing_quotes")
+}
+
+model SourcingQuoteLine {
+  id                String    @id @default(cuid())
+  quoteId           String    @map("quote_id")
+  sortOrder         Int       @map("sort_order")
+  type              String
+  productId         String?   @map("product_id")
+  name              String
+  mainImageUrl      String?   @map("main_image_url")
+  qty               Int
+  unit              String
+  unitPriceFen      Int       @map("unit_price_fen")
+  subtotalFen       Int       @map("subtotal_fen")
+
+  quote   SourcingQuote    @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+  product SourcingProduct? @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([quoteId, sortOrder])
+  @@map("sourcing_quote_lines")
 }

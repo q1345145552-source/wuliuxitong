@@ -174,6 +174,8 @@
     "test:sourcing-admin-pages": "tsx scripts/test-sourcing-admin-pages.ts",
     "test:sourcing-inquiries": "tsx scripts/test-sourcing-inquiries.ts",
     "test:sourcing-inquiries-db": "tsx scripts/test-sourcing-db.ts --inquiries",
+    "test:sourcing-quotes": "tsx scripts/test-sourcing-quotes.ts",
+    "test:sourcing-quotes-db": "tsx scripts/test-sourcing-db.ts --quotes",
     "test:sourcing-db": "tsx scripts/test-sourcing-db.ts",
     "test:clearance": "tsx scripts/test-clearance.ts",
     "test:clearance-db": "tsx scripts/test-clearance-db.ts",
