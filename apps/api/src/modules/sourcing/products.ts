@@ -328,7 +328,7 @@ export async function listPendingProducts(actor: SourcingActor, paging: { page: 
 async function loadOwnLocked(tx: Tx, actor: SourcingActor, perms: Perms, id: string): Promise<SnapRow> {
   const row = await tx.sourcingProduct.findFirst({ where: { id, ...visibleWhere(actor, perms) }, select: SNAP_SELECT });
   if (!row) throw new BusinessError(MSG.productNotFound, 404, "NOT_FOUND");
-  if (row.createdBy !== actor.userId) throw new BusinessError(MSG.notOwner, 403, "FORBIDDEN");
+  if (actor.role === "staff" && row.createdBy !== actor.userId) throw new BusinessError(MSG.notOwner, 403, "FORBIDDEN");
   return row;
 }
 
@@ -400,14 +400,14 @@ export async function submitProduct(actor: SourcingActor, perms: Perms, id: stri
 /**
  * 下架（原因：手动）：上架中、待审核的都能下（待审核的下架 = 撤回来再改）。
  */
-export async function offlineProduct(actor: SourcingActor, perms: Perms, id: string): Promise<StaffProductDetail> {
+export async function offlineProduct(actor: SourcingActor, perms: Perms, id: string, reason = ""): Promise<StaffProductDetail> {
   await prisma.$transaction(async (tx: Tx) => {
     await lockSourcingProduct(tx, id);
     const before = await loadOwnLocked(tx, actor, perms, id);
     if (before.status === "offline") return;
     if (before.status !== "listed" && before.status !== "pending") throw new BusinessError(MSG.offlineState);
     const after = await tx.sourcingProduct.update({ where: { id }, data: { status: "offline", offlineReason: "manual" }, select: SNAP_SELECT });
-    await writeSourcingAudit(tx, actor, { action: "OFFLINE", resourceType: AUDIT_PRODUCT, resourceId: id, before: snapshot(before), after: snapshot(after), remark: "货源产品下架（手动）" });
+    await writeSourcingAudit(tx, actor, { action: "OFFLINE", resourceType: AUDIT_PRODUCT, resourceId: id, before: snapshot(before), after: snapshot(after), remark: reason ? `货源产品下架：${reason}` : "货源产品下架（手动）" });
   });
   return detailOf(actor, id);
 }
@@ -418,7 +418,7 @@ async function loadForReview(tx: Tx, actor: SourcingActor, id: string): Promise<
   const row = await tx.sourcingProduct.findFirst({ where: { id, companyId: actor.companyId, deletedAt: null }, select: SNAP_SELECT });
   if (!row) throw new BusinessError(MSG.productNotFound, 404, "NOT_FOUND");
   if (row.status !== "pending") throw new BusinessError(MSG.notPending);
-  if (row.createdBy === actor.userId) throw new BusinessError(MSG.selfReview, 403, "FORBIDDEN");
+  if (actor.role === "staff" && row.createdBy === actor.userId) throw new BusinessError(MSG.selfReview, 403, "FORBIDDEN");
   return row;
 }
 

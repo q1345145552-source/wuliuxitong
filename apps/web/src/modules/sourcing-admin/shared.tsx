@@ -5,7 +5,7 @@ import { btnGhost, dim, ErrorLine, inputStyle, type ClearanceCtx } from "../clea
 import { thaiYear } from "./rules";
 import type { ClearanceMsgKey } from "../clearance-admin/messages";
 
-export type Ctx = Pick<ClearanceCtx, "role" | "err" | "t"> & { publish: boolean };
+export type Ctx = Pick<ClearanceCtx, "role" | "err" | "t">;
 
 export function useQuery<T>(fetcher: () => Promise<T>, live = false) {
   const [result, setResult] = useState<{ source: typeof fetcher; data?: T; error?: unknown }>();

@@ -1,5 +1,5 @@
 import { apiBaseUrl, apiRequest } from "./core-api";
-import type { Permission, units } from "../modules/sourcing-admin/rules";
+import type { units } from "../modules/sourcing-admin/rules";
 import type { ClearanceProductImage } from "./clearance-admin-api";
 import type { ClearanceStatus } from "../modules/clearance-admin/rules";
 
@@ -39,17 +39,16 @@ export interface Product {
 export type Detail = Product & { images: ClearanceProductImage[] };
 export type List<T> = { items: T[]; total: number; page: number; pageSize: number };
 type Category = { id: string; categoryName: string; sortOrder: number; productCount: number };
-type Row = { userId: string; permissions: Record<Permission, boolean> };
-
 const get = <T>(path: string) => apiRequest<T>(apiBaseUrl() + path);
 const post = <T>(path: string, body: unknown) => apiRequest<T>(apiBaseUrl() + path, {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
 
-export const permissions = async () => (await get<{ permissions: Permission[] }>("/staff/sourcing-permissions/mine")).permissions;
-export const staffPermissions = async () => (await get<{ items: Row[] }>("/admin/sourcing-permissions/list")).items;
-export const setPermission = async (userId: string, permission: Permission, enabled: boolean) =>
-  (await post<{ item: Row }>("/admin/sourcing-permissions/set", { userId, permission, enabled })).item;
+export type HistoryItem = {
+  createdAt: string; action: string; relisted: boolean; reason: string | null; isMine: boolean; actorName?: string;
+};
+export const history = async (kind: "products" | "factories", id: string) =>
+  (await get<{ items: HistoryItem[] }>(`/staff/sourcing-${kind}/history?id=${encodeURIComponent(id)}`)).items;
 
 const category = (row: Category) => ({ ...row, name: row.categoryName });
 export const categories = async () => (await get<{ items: Category[] }>("/staff/sourcing-categories/list")).items.map(category);
@@ -64,8 +63,8 @@ export const categoryApi = {
   remove: (id: string) => post("/admin/sourcing-categories/delete", { id }),
 };
 
-export const factories = (q: string, page: number) =>
-  get<List<FactoryRow>>(`/staff/sourcing-factories/list?q=${encodeURIComponent(q)}&page=${page}&pageSize=30`);
+export const factories = (q: string, page: number, deleted = false) =>
+  get<List<FactoryRow>>(`/staff/sourcing-factories/list?q=${encodeURIComponent(q)}&page=${page}&pageSize=30${deleted ? "&deleted=1" : ""}`);
 export const factory = async (id: string) => (await get<{ item: Factory }>(`/staff/sourcing-factories/detail?id=${encodeURIComponent(id)}`)).item;
 export const saveFactory = async (fields: Omit<Factory, "id">, id?: string) =>
   (await post<{ item: Factory }>(id ? "/staff/sourcing-factories/update" : "/staff/sourcing-factories/create", { ...fields, id })).item;

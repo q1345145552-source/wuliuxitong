@@ -305,7 +305,7 @@ const STAFF_SELECT = {
 
 type StaffRow = SnapRow & { viewCount: number; createdAt: Date; updatedAt: Date; category: { name: string }; _count: { images: number } };
 
-async function namesOf(companyId: string, ids: Array<string | null>): Promise<Map<string, string>> {
+export async function namesOf(companyId: string, ids: Array<string | null>): Promise<Map<string, string>> {
   const want = [...new Set(ids.filter((x): x is string => !!x))];
   if (want.length === 0) return new Map();
   const rows = await prisma.user.findMany({ where: { companyId, id: { in: want } }, select: { id: true, name: true } });

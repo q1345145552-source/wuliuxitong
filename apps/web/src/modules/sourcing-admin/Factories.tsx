@@ -1,3 +1,4 @@
+import { History } from "./History";
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { deleteFactory, factories, saveFactory, type Factory, type FactoryRow } from "../../services/sourcing-admin-api";
 import { btnGhost, btnPrimary, btnSmall, ConfirmDialog, dim, ErrorLine, inputStyle, tdStyle, thStyle, ToastLine } from "../clearance-admin/ui";
@@ -63,23 +64,28 @@ export function FactoryForm({ ctx, item, cancel, saved }: {
 }
 
 export function Factories({ ctx }: { ctx: Ctx }) {
-  const { t, publish } = ctx;
+  const { t } = ctx;
+  const [deleted, showDeleted] = useState(false);
   const [q, search] = useState("");
   const [page, go] = useState(1);
   const [editing, edit] = useState<Factory | "new">();
   const [target, remove] = useState<FactoryRow>();
   const [toast, notify] = useState<"tSaved" | "tDeleted">();
   const action = useAction(ctx);
-  const query = useQuery(useCallback(() => factories(q, page), [q, page]), true);
+  const query = useQuery(useCallback(() => factories(q, page, deleted), [q, page, deleted]), true);
   const list = query.data;
   useEffect(() => { if (page > 1 && list?.items.length === 0) go(page - 1); }, [page, list]);
   if (editing) {
-    if (!publish && editing !== "new") return <><button style={btnGhost} onClick={() => edit(undefined)}>{t("backToList")}</button><FactoryInfo ctx={ctx} item={editing} /></>;
-    return <FactoryForm ctx={ctx} item={editing === "new" ? undefined : editing} cancel={() => edit(undefined)}
-      saved={() => { edit(undefined); notify("tSaved"); search(""); go(1); if (!q && page === 1) query.reload(); }} />;
+    if (deleted && editing !== "new") return <><button style={btnGhost} onClick={() => edit(undefined)}>{t("backToList")}</button><h3>{editing.factoryName}</h3><History ctx={ctx} kind="factories" id={editing.id} /></>;
+    return <><FactoryForm ctx={ctx} item={editing === "new" ? undefined : editing} cancel={() => edit(undefined)}
+      saved={() => { edit(undefined); notify("tSaved"); search(""); go(1); if (!q && page === 1) query.reload(); }} />
+      {editing !== "new" && <History ctx={ctx} kind="factories" id={editing.id} />}</>;
   }
   return <>
-    {publish && <button style={btnPrimary} onClick={() => edit("new")}>+ {t("factoryNew")}</button>}
+    <div className="src-row">
+      {!deleted && <button style={btnPrimary} onClick={() => edit("new")}>+ {t("factoryNew")}</button>}
+      <button style={btnGhost} onClick={() => { showDeleted(!deleted); go(1); }}>{t(deleted ? "backToList" : "srcDeletedFactories")}</button>
+    </div>
     <Search ctx={ctx} factory value={q} search={v => { search(v); go(1); }} refresh={query.reload} />
     <ToastLine text={toast ? t(toast) : ""} onClose={() => notify(undefined)} />
     <ErrorLine text={action.message} />
@@ -91,8 +97,8 @@ export function Factories({ ctx }: { ctx: Ctx }) {
           <td style={tdStyle}>{row.factoryName}</td><td style={tdStyle}>{row.city}</td><td style={tdStyle}>{row.foundedYear}</td>
           <td style={tdStyle}>{t("productCount", { n: row.productCount })}</td>
           <td style={tdStyle}><div className="src-row">
-            <button style={btnSmall} onClick={() => edit(row)}>{t(publish ? "edit" : "view")}</button>
-            {publish && <><button style={dim(btnSmall, row.productCount !== 0)} disabled={row.productCount !== 0 || action.busy}
+            <button style={btnSmall} onClick={() => edit(row)}>{t(deleted ? "srcHistory" : "edit")}</button>
+            {!deleted && <><button style={dim(btnSmall, row.productCount !== 0)} disabled={row.productCount !== 0 || action.busy}
               onClick={() => remove(row)}>{t("factoryDelete")}</button>
               {row.productCount > 0 && <small>{t("inUse", { n: row.productCount })}</small>}</>}
           </div></td>
