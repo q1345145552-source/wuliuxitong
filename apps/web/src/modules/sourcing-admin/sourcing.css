@@ -1,0 +1,17 @@
+[data-sourcing-page] { padding: 16px 24px; font-size: 14px; max-width: 100%; overflow-wrap: anywhere; }
+[data-sourcing-page] .src-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+[data-sourcing-page] .src-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px,100%), 1fr)); gap: 14px; align-items: start; }
+[data-sourcing-page] .src-panel { border: 1px solid var(--l-soft); background: var(--white); border-radius: 10px; padding: 16px; margin: 10px 0; }
+[data-sourcing-page] .src-private { background: var(--c-amber-bg); color: var(--c-amber-deep); }
+[data-sourcing-page] .src-warning { color: var(--c-red-deep); font-size: 13px; white-space: pre-wrap; }
+[data-sourcing-page] .src-fields label { display: grid; gap: 5px; margin-block: 10px; font-weight: 600; font-size: 13px; }
+[data-sourcing-page] .src-fields :is(input,select,textarea):disabled { background: var(--s-sunken) !important; color: var(--t-muted); cursor: not-allowed; }
+[data-sourcing-page] .src-fields button:disabled { opacity: .5; cursor: not-allowed !important; }
+[data-sourcing-page] .src-fields { max-width: 1060px; }
+[data-sourcing-page] .src-table { overflow-x: auto; }
+[data-sourcing-page] .src-table table { width: 100%; border-collapse: collapse; }
+[data-sourcing-page] .src-table th { background: var(--s-alt); }
+[data-sourcing-page] .src-table td { min-width: 76px; max-width: 270px; }
+[data-sourcing-page] .src-info { display: grid; grid-template-columns: minmax(100px, auto) 1fr; gap: 6px 16px; white-space: pre-wrap; }
+[data-sourcing-page] .src-info dd { margin: 0; font-weight: 600; }
+@media (max-width: 650px) { [data-sourcing-page] { padding: 10px; } }

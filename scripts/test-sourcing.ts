@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../apps/api/src/db/prisma";
-import { approveProduct, offlineProduct, rejectProduct, submitProduct, updateProduct, parseProductCreate, parseProductUpdate, parseReject } from "../apps/api/src/modules/sourcing/products";
-import { factoryFields } from "../apps/api/src/modules/sourcing/factories";
+import { listStaffProducts, approveProduct, offlineProduct, rejectProduct, submitProduct, updateProduct, parseProductCreate, parseProductUpdate, parseReject } from "../apps/api/src/modules/sourcing/products";
+import { factoryFields, listFactories } from "../apps/api/src/modules/sourcing/factories";
 import { loadSourcingPermissions, parsePermissionChange } from "../apps/api/src/modules/sourcing/permissions";
 import { loadClearancePermissions } from "../apps/api/src/modules/clearance/permissions";
 import { parseImageUpload, parseImageOrder } from "../apps/api/src/modules/clearance/products";
@@ -110,6 +110,34 @@ async function main() {
   const publisher = { ...actor, userId: "publisher" };
   const reviewer = { ...actor, userId: "reviewer" };
   const publish = new Set(["sourcing_publish"] as const);
+  // 工厂件数看全公司未删除产品，产品搜索则保留发布人的可见范围、状态和分页。
+  Object.assign(prisma.sourcingFactory, {
+    count: async () => 1,
+    findMany: async ({ select }: { select: { _count: { select: { products: { where: unknown } } } } }) => {
+      assert.deepEqual(select._count.select.products.where, { companyId: "c", deletedAt: null });
+      return [{ ...f, id: "f", _count: { products: 7 } }];
+    },
+  });
+  const factory = (await listFactories(publisher, {})).items[0];
+  assert.equal(factory.productCount, 7);
+  assert.ok(!("_count" in factory));
+  const search = { contains: "中文", mode: "insensitive" };
+  const filter = {
+    companyId: "c", createdBy: publisher.userId, deletedAt: null, status: "draft",
+    OR: [{ nameTh: search }, { nameZh: search }],
+  };
+  Object.assign(prisma.sourcingProduct, {
+    count: async ({ where }: { where: unknown }) => { assert.deepEqual(where, filter); return 0; },
+    findMany: async ({ where, take, skip }: { where: unknown; take: number; skip: number }) => {
+      assert.deepEqual(where, filter);
+      assert.equal(take, 20);
+      assert.equal(skip, 40);
+      return [];
+    },
+    groupBy: async () => [],
+  });
+  await listStaffProducts(publisher, publish, { status: "draft", q: "中文", page: 3, pageSize: 20 });
+
   const events: string[] = [];
   let images = 0;
   const product = {

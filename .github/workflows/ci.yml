@@ -494,6 +494,8 @@ jobs:
         run: npm run test:clearance
       - name: Test Double H sourcing (source)
         run: npm run test:sourcing
+      - name: Test sourcing admin pages
+        run: npm run test:sourcing-admin-pages
       # Double H App 尾货清仓第 72 轮（2026-12-14）不连库那一半：询单数量只收正整数、不够起批量只能一次买走全部、到期即超时、取消必须写原因、
       # 发消息照客服对话的规矩且不能关联运单；13 个入口（客户只给 client、客服只给 admin / staff 不看尾货权限）、改数据的归 clearance；
       # 迁移 / 设计图 / 体检清单逐列一致、询单锁登记；客户拿不到员工名字；提交先拿商品锁再数冻结；不碰原来的客服对话表；每分钟扫描接上、能关

@@ -627,6 +627,15 @@ async function main(): Promise<void> {
 
     await test("L 价格超 90 天标记、上架编辑、权限和工厂删除限制", async () => {
       const count = await raw.sourcingProduct.count({ where: { manufacturerId: factoryId, deletedAt: null } });
+      const factories = await must("GET", F+"list", STAFF_P);
+      assert.equal(factories.items.find((i: Row) => i.id === factoryId).productCount, count);
+      assert.ok(count > (await must("GET", P.list, STAFF_P)).total);
+      for (const q of ["中文产", "เสื้อ"]) {
+        const hits = await must("GET", P.list+"?q="+encodeURIComponent(q), STAFF_P);
+        assert.ok(hits.items.some((i: Row) => i.id === pA));
+        assert.ok(hits.items.every((i: Row) => i.isMine));
+      }
+      assert.equal((await must("GET", P.list+"?q=no-match-r85", STAFF_P)).total, 0);
       await expectFail("POST", F+"delete", ADMIN, { id: factoryId }, 400, `还有 ${count} 件产品属于这个工厂`);
       await expectFail("GET", P.detail+"?id="+pSelfPR, STAFF_P, undefined, 404);
       await expectFail("GET", P.detail+"?id="+pA, STAFF_X, undefined, 404);

@@ -20,7 +20,7 @@ import { getOptionalSession, AUTH_SESSION_STORAGE_KEY } from "../auth/auth-sessi
  */
 
 // clearance：Double H App 尾货清仓（后端第 70 轮已推，第 71 轮后台页面开始收）
-export type RealtimeTopic = "shipping" | "consolidation" | "whr" | "fcl" | "chat" | "wallet" | "accounts" | "config" | "ai" | "clearance";
+export type RealtimeTopic = "shipping" | "consolidation" | "whr" | "fcl" | "chat" | "wallet" | "accounts" | "config" | "ai" | "clearance" | "sourcing";
 
 /** 后端那条连接的地址（Next 已经把 /auth/* 转给接口） */
 export const REALTIME_PATH = "/auth/events";

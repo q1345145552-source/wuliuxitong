@@ -1,7 +1,7 @@
 /**
- * 系统后台「尾货清仓」这一组页面专用的泰语 / 中文词条（2026-12-14，尾货清仓第 71 轮；第 74 轮加询单工作台、账单、收款账户；需求见 开发队列/需求定稿_尾货清仓.md 第 6 条）。
+ * 系统后台「尾货清仓」与「工厂货源」共用的泰语 / 中文词条（2026-12-14，尾货清仓第 71 轮；第 74 轮加询单工作台、账单、收款账户；需求见 开发队列/需求定稿_尾货清仓.md 第 6 条）。
  *
- * - 只给 /staff/clearance/ 下面这几页用；后台别的老页面照旧是中文，不读这里。
+ * - 给 /staff/clearance/ 和 /staff/sourcing/ 共用；后台别的老页面照旧是中文，不读这里。
  * - 默认泰语（发布的是泰国员工）；选过以后记在浏览器本地（LANG_STORAGE_KEY），刷新、换页都还是那个语言。
  * - 两份词条键必须一样：中文那份的类型写成 Record<键, string>，少一个、多一个都编译不过。
  * - 商品内容（品名、规格、分类名）本身是泰语，切换时不翻译；这里只放页面上固定的文字。
@@ -14,6 +14,47 @@ export const DEFAULT_CLEARANCE_LANG: ClearanceLang = "th";
 export const LANG_STORAGE_KEY = "dh_clearance_admin_lang";
 
 export const TH = {
+  /* 工厂货源 */
+  src_factories: "โรงงาน",
+  src_products: "สินค้าจากโรงงาน",
+  src_review: "ตรวจสอบสินค้าจากโรงงาน",
+  src_categories: "หมวดหมู่สินค้าจากโรงงาน",
+  factoryName: "ชื่อโรงงาน",
+  factorySearch: "ค้นหาชื่อโรงงานหรือเมือง",
+  factoryNew: "เพิ่มโรงงาน",
+  factoryEdit: "แก้ไขโรงงาน",
+  factorySelect: "กรุณาเลือกโรงงาน",
+  factoryDelete: "ลบโรงงาน",
+  factoryConfirm: "ต้องการลบโรงงาน “{factory}” ใช่หรือไม่",
+  factoryEmpty: "ไม่พบโรงงาน",
+  city: "เมือง",
+  foundedYear: "ปีที่ก่อตั้ง (ค.ศ.)",
+  contactName: "ผู้ติดต่อ",
+  phone: "โทรศัพท์",
+  wechat: "วีแชต",
+  address: "ที่อยู่",
+  internalNote: "หมายเหตุภายใน",
+  privateBlock: "เฉพาะระบบหลังบ้าน · ลูกค้ามองไม่เห็น",
+  publicBlock: "ลูกค้ามองเห็น",
+  previewCard: "ตัวอย่างข้อมูลโรงงานในแอป",
+  ageYears: "ก่อตั้ง {n} ปี",
+  thisYear: "ก่อตั้งปีนี้",
+  factoryRequired: "กรุณากรอกชื่อโรงงานและเมือง",
+  yearInvalid: "กรุณากรอกปี ค.ศ. 1900 ถึง {year}",
+  srcSearch: "ค้นหาชื่อภาษาไทยหรือภาษาจีน",
+  nameTh: "ชื่อสินค้า (ภาษาไทย)",
+  nameZh: "ชื่อภาษาจีน (เฉพาะระบบหลังบ้าน)",
+  srcPrice: "ราคาต่อหน่วย (หยวน)",
+  srcQty: "จำนวนสั่งขั้นต่ำ",
+  srcQtyInvalid: "จำนวนสั่งขั้นต่ำต้องเป็นจำนวนเต็มระหว่าง 1 ถึง 2147483647",
+  srcPriceInvalid: "ราคาต้องอยู่ระหว่าง 0.01 ถึง 1,000,000 หยวน ทศนิยมไม่เกิน 2 ตำแหน่ง",
+  srcStale: "ไม่ได้อัปเดตราคาเกิน 90 วัน",
+  srcNotice: "ห้ามลงสินค้าที่มีโลโก้แบรนด์ สินค้าลอกเลียนแบบแบรนด์ แบตเตอรี่ ของเหลว อาหาร ยา และเครื่องสำอาง ต้องได้รับอนุญาตจากโรงงานก่อนใช้รูปโรงงาน",
+  unit_set: "ชุด",
+  unit_meter: "เมตร",
+  srcApprove: "ยืนยันอนุมัติและเปิดขาย “{product}” ใช่หรือไม่",
+  srcPartial: "บันทึกสินค้าแล้ว แต่ขั้นตอนถัดไปไม่สำเร็จ {reason}",
+
   langTh: "ไทย",
   langZh: "中文",
   langSwitchLabel: "เลือกภาษา",
@@ -412,6 +453,47 @@ export const TH = {
 export type ClearanceMsgKey = keyof typeof TH;
 
 export const ZH: Record<ClearanceMsgKey, string> = {
+  /* 工厂货源 */
+  src_factories: "工厂",
+  src_products: "货源产品",
+  src_review: "货源审核",
+  src_categories: "货源分类",
+  factoryName: "工厂名",
+  factorySearch: "搜索工厂名或城市",
+  factoryNew: "新建工厂",
+  factoryEdit: "编辑工厂",
+  factorySelect: "请选择工厂",
+  factoryDelete: "删除工厂",
+  factoryConfirm: "确定删除「{factory}」吗？",
+  factoryEmpty: "没有符合条件的工厂",
+  city: "城市",
+  foundedYear: "成立年份（公历）",
+  contactName: "联系人",
+  phone: "电话",
+  wechat: "微信",
+  address: "地址",
+  internalNote: "内部备注",
+  privateBlock: "只在后台 · 客户看不到",
+  publicBlock: "客户能看到",
+  previewCard: "App 工厂卡片预览",
+  ageYears: "成立 {n} 年",
+  thisYear: "今年成立",
+  factoryRequired: "请填写工厂名和城市",
+  yearInvalid: "请填写 1900 至 {year} 的年份",
+  srcSearch: "搜索品名或中文名",
+  nameTh: "品名（泰语）",
+  nameZh: "中文名（只在后台）",
+  srcPrice: "单价（人民币）",
+  srcQty: "起订量",
+  srcQtyInvalid: "起订量必须是 1 至 2147483647 的整数",
+  srcPriceInvalid: "单价应为 0.01 至 1,000,000 元，最多两位小数",
+  srcStale: "价格久未更新",
+  srcNotice: "不得发布带品牌标志、仿冒品牌的产品，也不得发布电池、液体、食品、药品、化妆品。工厂照片须经工厂同意。",
+  unit_set: "套",
+  unit_meter: "米",
+  srcApprove: "确定审核通过并上架「{product}」吗？",
+  srcPartial: "产品已保存，后续操作未完成。{reason}",
+
   langTh: "ไทย",
   langZh: "中文",
   langSwitchLabel: "切换语言",

@@ -108,6 +108,15 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
       ],
     },
     {
+      groupLabel: "工厂货源",
+      items: [
+        { id: "admin-func-sourcing-factories", label: "工厂", href: "/staff/sourcing/factories" },
+        { id: "admin-func-sourcing-products", label: "产品", href: "/staff/sourcing/products" },
+        { id: "admin-func-sourcing-review", label: "审核", href: "/staff/sourcing/review" },
+        { id: "admin-func-sourcing-categories", label: "分类", href: "/staff/sourcing/categories" },
+      ],
+    },
+    {
       groupLabel: "财务",
       items: [
         { id: "admin-func-finance", label: "财务管理", href: "/admin/finance" },
@@ -186,6 +195,14 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
         { id: "staff-func-clearance-review", label: "审核", href: "/staff/clearance/review" },
         { id: "staff-func-clearance-inquiries", label: "询单工作台", href: "/staff/clearance/inquiries" },
         { id: "staff-func-clearance-bills", label: "账单", href: "/staff/clearance/bills" },
+      ],
+    },
+    {
+      groupLabel: "工厂货源",
+      items: [
+        { id: "staff-func-sourcing-factories", label: "工厂", href: "/staff/sourcing/factories" },
+        { id: "staff-func-sourcing-products", label: "产品", href: "/staff/sourcing/products" },
+        { id: "staff-func-sourcing-review", label: "审核", href: "/staff/sourcing/review" },
       ],
     },
     {

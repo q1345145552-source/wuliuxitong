@@ -40,10 +40,20 @@ export async function listFactories(actor: SourcingActor, query: Record<string, 
   const search = { contains, mode: "insensitive" as const };
   const where = { companyId: actor.companyId, deletedAt: null, ...(contains ? { OR: [{ factoryName: search }, { city: search }] } : {}) };
   const [items, total] = await Promise.all([
-    prisma.sourcingFactory.findMany({ where, select: SELECT, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
+    prisma.sourcingFactory.findMany({ where, select: {
+      ...SELECT, _count: { select: { products: { where: { companyId: actor.companyId, deletedAt: null } } } },
+    }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
     prisma.sourcingFactory.count({ where }),
   ]);
-  return { items, total, page, pageSize };
+  return {
+    items: items.map(row => ({
+      id: row.id, factoryName: row.factoryName, city: row.city, foundedYear: row.foundedYear,
+      contactName: row.contactName, phone: row.phone, wechat: row.wechat, address: row.address,
+      internalNote: row.internalNote, createdAt: row.createdAt, updatedAt: row.updatedAt,
+      productCount: row._count.products,
+    })),
+    total, page, pageSize,
+  };
 }
 
 export async function getFactory(actor: SourcingActor, raw: unknown, db: Tx = prisma) {

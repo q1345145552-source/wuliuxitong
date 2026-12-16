@@ -284,10 +284,11 @@ export function parseStaffListQuery(query: Record<string, string | undefined>): 
 /** 产品列表（按状态、按品名搜）。顺带回各状态的件数（页面标签上用），都是在「看得到的」范围里数 */
 export async function listStaffProducts(actor: SourcingActor, perms: Perms, query: StaffListQuery) {
   const base = visibleWhere(actor, perms);
+  const search = { contains: query.q, mode: "insensitive" as const };
   const where = {
     ...base,
     ...(query.status ? { status: query.status } : {}),
-    ...(query.q ? { nameTh: { contains: query.q, mode: "insensitive" as const } } : {}),
+    ...(query.q ? { OR: [{ nameTh: search }, { nameZh: search }] } : {}),
   };
   const [total, rows, grouped] = await Promise.all([
     prisma.sourcingProduct.count({ where }),
