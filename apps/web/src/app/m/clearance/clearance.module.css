@@ -42,6 +42,12 @@
 .price { color: #a2622a; font-weight: 700; font-size: 16px; line-height: 1.5; }
 .price small, .detailPrice small { color: #607786; font-weight: 400; font-size: 12px; }
 .meta { color: #607786; font-size: 12px; line-height: 1.5; }
+/* Round 94: sourcing prices say "ex-factory" in front. Label, amount and unit wrap as whole pieces, so on a 360px
+   phone a long price drops under the label instead of being cut mid-number. Clearance prices do not use these. */
+.priceLine { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 5px; min-width: 0; }
+.priceTag { color: #607786; font-weight: 400; font-size: 12px; white-space: nowrap; }
+.priceAmount { white-space: nowrap; }
+.detailPrice .priceTag { font-size: 13px; }
 
 .status { margin: 18px 0; text-align: center; color: #607786; font-size: 13px; }
 .empty { margin: 16px 0; padding: 32px 16px; text-align: center; color: #607786; background: #fff; border: 1px solid #e2e8ed; border-radius: 14px; }

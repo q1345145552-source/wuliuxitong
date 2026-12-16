@@ -85,6 +85,14 @@ async function main() {
     const text = readFileSync(`apps/web/src/app/m/sourcing/${file}.tsx`, "utf8");
     assert.doesNotMatch(text, /\b(?:alert|prompt|confirm)\(|฿|บาท|exchange rate|formatBaht/i);
   }
+  // Round 94: list cards and the product page both say the price is ex-factory, right before the amount.
+  assert.equal(messages.th.sourceExFactory, "ราคาโรงงาน");
+  assert.equal(messages.en.sourceExFactory, "Ex-factory");
+  for (const file of ["page", "products/[id]/page"]) {
+    const text = readFileSync(`apps/web/src/app/m/sourcing/${file}.tsx`, "utf8");
+    assert.match(text, /<span className=\{s\.priceTag\}>\{t\("sourceExFactory"\)\}<\/span><span className=\{s\.priceAmount\}>\{yuan\(/);
+  }
+  assert.doesNotMatch(readFileSync("apps/web/src/app/m/clearance/page.tsx", "utf8"), /sourceExFactory|priceTag/);
   console.log("Mobile sourcing routes, bilingual prices, dates, guest fields, inquiry and image requests passed");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
