@@ -28,3 +28,19 @@
 .track { display: block; margin-top: 16px; padding: 12px; border-radius: 10px; background: #f6ecdf; color: #75441a !important; font-weight: 600; }
 
 .openChat { display: inline-block; text-decoration: none; text-align: center; }
+
+/* Round 97: shipping estimate card on the product page (between the factory line and the ex-factory notice).
+   Amounts are whole pieces that wrap between, never inside, so a long total on a 360px phone drops to the next line. */
+.freight { margin: 12px 0; padding: 12px 14px; background: #fff; border: 1px solid #e2e8ed; border-left: 3px solid #a96f37; border-radius: 14px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.freight h3 { margin: 0 0 6px; font-size: 14px; color: #8a5525; }
+.freight p { margin: 0; }
+.freightHint { color: #607786; }
+.freightVolume { color: #24394e; font-weight: 600; }
+.freightGoods { display: flex; justify-content: space-between; gap: 10px; margin-top: 4px !important; color: #607786; }
+.freightGoods b { color: #24394e; white-space: nowrap; }
+.freightLines { list-style: none; margin: 8px 0 0; padding: 0; }
+.freightLines li { padding: 8px 0; border-top: 1px dashed #e2e8ed; }
+.freightMode { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+.freightMode span { color: #607786; font-size: 13px; }
+.freightLines small { display: block; color: #a2622a; font-size: 12px; line-height: 1.5; }
+.freightNote { padding-top: 8px; border-top: 1px solid #eef2f5; color: #607786; font-size: 12px; line-height: 1.5; }

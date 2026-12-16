@@ -11,9 +11,10 @@ import { fill, formatQty } from "../../../clearance-data";
 import { ClearanceDialog, showIfLoaded, showLoaded } from "../../../clearance/clearance-ui";
 import { Gallery } from "../../../clearance/product-gallery";
 import {
-  factoryAge, failure, fetchProduct, inquire, limitText, MAX_QTY, priceDate, qtyProblem,
-  unitKey, yuan, type Detail, type Problem,
+  factoryAge, failure, fetchProduct, formatCbm, freightQuote, inquire, limitText, MAX_QTY, priceDate, qtyProblem,
+  unitKey, yuan, type Detail, type Freight, type Problem,
 } from "../../../sourcing-data";
+import { warehouseKeys } from "../../../prealert-data";
 import { useSection } from "../../state";
 import s from "../../../clearance/clearance.module.css";
 import styles from "../../sourcing.module.css";
@@ -116,6 +117,7 @@ function Product({ id }: { id: string }) {
     <p className={s.meta}>{fill(t("sourceUpdated"), { date: priceDate(state.priceUpdatedAt, language) })}</p>
     <p className={styles.factory}><ServiceIcon name="factory" />
       {fill(t(years === 1 ? "sourceFactoryYear" : "sourceFactory"), { city: factory.city, years })}</p>
+    {state.freight && <FreightCard freight={state.freight} qty={qty} unitPriceFen={state.unitPriceFen} unit={unit} />}
     <p className={s.notice}>{t("sourceNotice")}</p>
     <div className={s.buyBar}>
       {sent ? <div className={s.buyDone}>
@@ -154,4 +156,29 @@ function Product({ id }: { id: string }) {
       </div>
     </ClearanceDialog>}
   </main>;
+}
+
+/* Round 97: shipping estimate for the quantity in the bottom bar. Only shown once the detail has arrived and the
+   product has a complete carton spec plus at least one priced mode (parseFreight returns null otherwise). */
+function FreightCard({ freight, qty, unitPriceFen, unit }: { freight: Freight; qty: string; unitPriceFen: number; unit: string }) {
+  const { t } = useLanguage();
+  const quote = freightQuote(freight, qty, unitPriceFen);
+  const per = t(unitKey(unit));
+  return <section className={styles.freight} aria-labelledby="freight-title" aria-live="polite">
+    <h3 id="freight-title">{t("sourceFreightTitle")}</h3>
+    {typeof quote === "string" ? <p className={styles.freightHint}>{t(quote === "empty" ? "sourceFreightEnterQty" : "sourceFreightTooLarge")}</p> : <>
+      <p className={styles.freightVolume}>{fill(t("sourceFreightVolume"), {
+        qty: formatQty(Number(qty)), unit: t(unitKey(unit, Number(qty))), cartons: formatQty(quote.cartons),
+        cbm: formatCbm(quote.cbm), warehouse: t(warehouseKeys[freight.warehouseId]),
+      })}</p>
+      <p className={styles.freightGoods}><span>{t("sourceFreightGoods")}</span><b>{yuan(quote.goodsFen)}</b></p>
+      <ul className={styles.freightLines}>{quote.lines.map(line => <li key={line.mode} data-mode={line.mode}>
+        <p className={styles.freightMode}><b>{t(line.mode === "sea" ? "sea" : "road")}</b>
+          {line.days && <span>{fill(t("sourceFreightDays"), { days: line.days })}</span>}</p>
+        <p>{fill(t("sourceFreightLine"), { freight: yuan(line.freightFen), total: yuan(line.totalFen), per: yuan(line.perUnitFen), unit: per })}</p>
+        {line.minCbm !== null && <small>{fill(t("sourceFreightMin"), { cbm: formatCbm(line.minCbm) })}</small>}
+      </li>)}</ul>
+    </>}
+    <p className={styles.freightNote}>{t("sourceFreightNote")}</p>
+  </section>;
 }
