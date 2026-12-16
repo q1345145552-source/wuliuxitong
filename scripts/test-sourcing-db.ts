@@ -23,6 +23,7 @@ const DRIFT = path.join(ROOT, "scripts/check-schema-drift.sql");
 const INQUIRY_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261219_sourcing_inquiries/migration.sql");
 const PUSH_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261221_sourcing_arrivals/migration.sql");
 const QUOTE_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261220_sourcing_quotes/migration.sql");
+const FREIGHT_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261222_sourcing_freight/migration.sql");
 const NEW_TABLES = ["sourcing_categories", "sourcing_factories", "sourcing_inquiries", "sourcing_inquiry_messages", "sourcing_product_images", "sourcing_products"];
 const DEFAULT_CATEGORIES = ["เสื้อผ้า รองเท้า กระเป๋า", "ของใช้ในบ้าน", "อุปกรณ์เสริมอิเล็กทรอนิกส์", "ของเล่นและเครื่องเขียน", "อื่นๆ"];
 const MB2 = 2 * 1024 * 1024;
@@ -98,7 +99,7 @@ async function main(): Promise<void> {
 
   try {
     const baseline = path.join(imagesDir, "before.prisma");
-    const schema = readFileSync(SCHEMA, "utf8").replace(/^model Sourcing(?:ArrivalBatch|Category|Product|ProductImage|Factory|Inquiry|InquiryMessage|Quote|QuoteLine) \{[\s\S]*?^\}/gm, "");
+    const schema = readFileSync(SCHEMA, "utf8").replace(/^model Sourcing(?:ArrivalBatch|Category|Product|ProductImage|Factory|FreightRate|FreightTransit|Inquiry|InquiryMessage|Quote|QuoteLine) \{[\s\S]*?^\}/gm, "");
     writeFileSync(baseline, schema);
     const ddl = runPrisma(["migrate", "diff", "--from-empty", "--to-schema-datamodel", baseline, "--script"], tmpUrl);
     assert.equal(ddl.code, 0, ddl.out.slice(-400));
@@ -148,6 +149,7 @@ async function main(): Promise<void> {
 
     for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", QUOTE_MIGRATION], tmpUrl));
     for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", PUSH_MIGRATION], tmpUrl));
+    for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", FREIGHT_MIGRATION], tmpUrl));
     process.env.DATABASE_URL = tmpUrl;
     process.env.NODE_ENV = "test";
     process.env.IMAGES_DIR = imagesDir;
@@ -218,7 +220,8 @@ async function main(): Promise<void> {
     let factoryId = "", deletedFactory = "", otherFactory = "";
     const goodBody = (over: Row = {}) => ({
       nameTh: "test r84 ทดสอบ เสื้อยืด", categoryId: CAT1, unitPriceFen: 850, unit: "piece", minOrderQty: 10, factoryId,
-      specText: "ไซส์ M-XL test r84", nameZh: "中文产品", internalNote: "โรงงาน 138-0000-0000（内部）", ...over,
+      specText: "ไซส์ M-XL test r84", nameZh: "中文产品", internalNote: "โรงงาน 138-0000-0000（内部）",
+      cartonLengthCm: 60, cartonWidthCm: 40, cartonHeightCm: 35.5, unitsPerCarton: 100, cargoType: "normal", shipWarehouseId: "wh_yiwu_01", ...over,
     });
     const imageBody = (productId: string, kind: "jpeg" | "png" | "webp" = "jpeg", buf = fakeImage(kind)) => ({ productId, image: { mime: MIME[kind], base64: buf.toString("base64") } });
 
@@ -233,15 +236,27 @@ async function main(): Promise<void> {
       const drift = await raw.$queryRawUnsafe<Row[]>(readFileSync(DRIFT, "utf8"));
       assert.equal(drift.length, 0, `上线体检报了：${JSON.stringify(drift).slice(0, 300)}`);
       const tablesAfter = (await raw.$queryRawUnsafe<Row[]>(`SELECT table_name::text AS t FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1`)).map((r) => r.t);
-      assert.deepEqual(tablesAfter.filter((t) => !tablesBefore.includes(t)), ["sourcing_arrival_batches", ...NEW_TABLES, "sourcing_quote_lines", "sourcing_quotes"]);
+      assert.deepEqual(tablesAfter.filter((t) => !tablesBefore.includes(t)), ["sourcing_arrival_batches", "sourcing_categories", "sourcing_factories",
+        "sourcing_freight_rates", "sourcing_freight_transit", ...NEW_TABLES.slice(2), "sourcing_quote_lines", "sourcing_quotes"]);
       assert.deepEqual(tablesBefore.filter((t) => !tablesAfter.includes(t)), []);
-      const sql = readFileSync(MIGRATION, "utf8").replace(/--.*$/gm, "");
-      assert.doesNotMatch(sql, /DROP (TABLE|COLUMN)|TRUNCATE|DELETE FROM/i);
-      assert.ok(!/\bUPDATE\s+"?\w+"?\s+SET\b/i.test(sql), "迁移里改了已有数据");
-      const checks = (await raw.$queryRawUnsafe<Row[]>(`SELECT conname::text AS n FROM pg_constraint WHERE conname IN ('sourcing_products_values_check','staff_permissions_permission_check') ORDER BY 1`)).map((r) => r.n);
-      assert.deepEqual(checks, ["sourcing_products_values_check", "staff_permissions_permission_check"]);
+      for (const file of [MIGRATION, FREIGHT_MIGRATION]) {
+        const sql = readFileSync(file, "utf8").replace(/--.*$/gm, "");
+        assert.doesNotMatch(sql, /DROP (TABLE|COLUMN)|TRUNCATE|DELETE FROM/i);
+        assert.ok(!/\bUPDATE\s+"?\w+"?\s+SET\b/i.test(sql), "迁移里改了已有数据");
+      }
+      const checks = (await raw.$queryRawUnsafe<Row[]>(`SELECT conname::text AS n FROM pg_constraint WHERE conname IN ('sourcing_products_values_check','staff_permissions_permission_check',
+        'sourcing_products_carton_check','sourcing_freight_rates_values_check','sourcing_freight_transit_values_check') ORDER BY 1`)).map((r) => r.n);
+      assert.deepEqual(checks, ["sourcing_freight_rates_values_check", "sourcing_freight_transit_values_check", "sourcing_products_carton_check",
+        "sourcing_products_values_check", "staff_permissions_permission_check"]);
     });
 
+    if (process.argv.includes("--freight")) {
+      const { testSourcingFreight } = await import("./test-sourcing-freight-db");
+      await testSourcingFreight({ db, raw, test, must, expectFail, files, http, factory, CO, OTHER_CO, ADMIN, ADMIN_X, CX,
+        C1, C2, STAFF_N, STAFF_R, STAFF_X, AGENT, BANNED, CAT1, otherCategory: otherCats[0].id });
+      await prisma.$disconnect();
+      return;
+    }
     if (process.argv.includes("--push") || process.argv.includes("--inquiries") || process.argv.includes("--quotes")) {
       const run = process.argv.includes("--push") ? (await import("./test-sourcing-push-db")).testSourcingPush
         : process.argv.includes("--quotes") ? (await import("./test-sourcing-quotes-db")).testSourcingQuotes
@@ -677,7 +692,10 @@ async function main(): Promise<void> {
       const response = await http("GET", detail, C1);
       assert.equal(response.status, 200);
       const item = response.body.data.item;
-      assert.deepEqual(Object.keys(item).sort(), ["categoryName","factory","id","images","minOrderQty","name","priceUpdatedAt","specText","unit","unitPriceFen"]);
+      assert.deepEqual(Object.keys(item).sort(), ["categoryName","factory","freight","id","images","minOrderQty","name","priceUpdatedAt","specText","unit","unitPriceFen"]);
+      // 第 95 轮：规格齐、运价表还没设 → 两种方式都是 null
+      assert.deepEqual(item.freight, { cartonLengthCm: 60, cartonWidthCm: 40, cartonHeightCm: 35.5, unitsPerCarton: 100, cargoType: "normal",
+        warehouseId: "wh_yiwu_01", sea: null, land: null });
       assert.deepEqual(item.factory, { city: factory.city, foundedYear: factory.foundedYear });
       assert.equal(item.images.length, 9);
       for (const k of ["factoryName","contactName","phone","wechat","address","internalNote","nameZh","createdBy","reviewedBy","viewCount"]) {

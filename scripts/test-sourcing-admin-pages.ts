@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { roleFunctionGroups } from "../apps/web/src/modules/layout/menu-config";
 import { TH, ZH, DEFAULT_CLEARANCE_LANG } from "../apps/web/src/modules/clearance-admin/messages";
 import { canOpen, factoryAge, pages, priceFen, sourcingError, thaiYear, units } from "../apps/web/src/modules/sourcing-admin/rules";
-import { MSG, SOURCING_UNITS, categoryInUseMessage } from "../apps/api/src/modules/sourcing/common";
+import { MSG, SOURCING_UNITS, cartonIncompleteMessage, categoryInUseMessage } from "../apps/api/src/modules/sourcing/common";
+import { CARTON_SPEC_ZH } from "../packages/shared-types/sourcing-freight";
 
 assert.equal(DEFAULT_CLEARANCE_LANG, "th");
 for (const role of ["admin", "staff"] as const) {
@@ -40,9 +41,12 @@ assert.equal(factoryAge(String(thaiYear() - 10)), 10);
 for (const year of ["1899", "2020.1", String(thaiYear() + 1)]) assert.equal(factoryAge(year), null);
 
 const errors = [ZH.srcReasonInvalid, ...Object.values(MSG), categoryInUseMessage(7), "还有 3 件产品属于这个工厂",
+  cartonIncompleteMessage(Object.values(CARTON_SPEC_ZH)), cartonIncompleteMessage(["发货仓"]),
+  "外箱长要填大于 0、不超过 9999.9 的数（厘米，最多 1 位小数）", "外箱高要填大于 0、不超过 9999.9 的数（厘米，最多 1 位小数）",
+  "每箱个数要填 1 到 1000000 的整数",
   "成立年份必须是 1900 到 2026 的整数", "工厂名请填写 1 到 120 个字", "城市请填写 1 到 40 个字",
   "起订量最多 2147483647", "规格说明最多 1000 个字", "退回意见最多 500 个字"];
-for (const file of ["factories", "categories", "products", "permissions"]) {
+for (const file of ["factories", "categories", "products", "permissions", "freight"]) {
   const code = readFileSync(`apps/api/src/modules/sourcing/${file}.ts`, "utf8");
   for (const m of code.matchAll(/(?:BusinessError\(|error: )"([^"]+)"/g)) errors.push(m[1]);
 }

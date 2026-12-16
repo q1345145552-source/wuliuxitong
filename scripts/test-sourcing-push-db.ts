@@ -55,6 +55,7 @@ export async function testSourcingPush(f: Parameters<typeof testSourcingInquirie
     const p = await db.sourcingProduct.create({ data: {
       companyId, manufacturerId: factory.id, categoryId: f.CAT1, nameTh, nameZh: "内部", status: "pending",
       createdBy: STAFF_N, unitPriceFen: 100, minOrderQty: 1, unit: "piece",
+      cartonLengthCm: 50, cartonWidthCm: 40, cartonHeightCm: 30, unitsPerCarton: 10, cargoType: "normal", shipWarehouseId: "wh_yiwu_01",
       images: { create: { imagePath: "/images/r91.jpg", sortOrder: 0 } },
     } });
     await approve(p.id);

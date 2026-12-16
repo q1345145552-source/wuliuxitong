@@ -2,6 +2,7 @@ import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { VIEW_DEDUPE_MS, type ClientListQuery } from "../clearance/client";
 import { AUDIT_PRODUCT, MSG, safeImageUrl, writeSourcingAudit } from "./common";
+import { getProductFreight } from "./freight";
 
 const imageOrder = [{ sortOrder: "asc" as const }, { createdAt: "asc" as const }, { id: "asc" as const }];
 const publicFields = { id: true, nameTh: true, unitPriceFen: true, unit: true, minOrderQty: true } as const;
@@ -42,6 +43,7 @@ export async function getClientSourcingDetail(companyId: string, clientId: strin
     where: { id, ...listed(companyId) },
     select: {
       ...publicFields, specText: true, priceUpdatedAt: true,
+      cartonLengthCm: true, cartonWidthCm: true, cartonHeightCm: true, unitsPerCarton: true, cargoType: true, shipWarehouseId: true,
       category: { select: { categoryName: true } },
       factory: { select: { city: true, foundedYear: true } },
       images: { select: { imagePath: true }, orderBy: imageOrder },
@@ -73,10 +75,17 @@ export async function getClientSourcingDetail(companyId: string, clientId: strin
       throw error;
     }
   }
+  const cm = (v: { toString(): string } | number | null | undefined) => (v === null || v === undefined ? null : Number(v.toString()));
+  // 运费估算（第 95 轮）：只给本产品所在仓 + 货型的两格价，规格不齐为 null
+  const freight = await getProductFreight(companyId, {
+    cartonLengthCm: cm(row.cartonLengthCm), cartonWidthCm: cm(row.cartonWidthCm), cartonHeightCm: cm(row.cartonHeightCm),
+    unitsPerCarton: row.unitsPerCarton ?? null, cargoType: row.cargoType ?? null, shipWarehouseId: row.shipWarehouseId ?? null,
+  });
   return {
     id: row.id, images: row.images.map((i) => safeImageUrl(i.imagePath)).filter((u): u is string => !!u),
     name: row.nameTh, unitPriceFen: row.unitPriceFen, unit: row.unit, minOrderQty: row.minOrderQty,
     specText: row.specText, categoryName: row.category.categoryName, priceUpdatedAt: row.priceUpdatedAt.toISOString(),
     factory: { city: row.factory.city, foundedYear: row.factory.foundedYear },
+    freight,
   };
 }

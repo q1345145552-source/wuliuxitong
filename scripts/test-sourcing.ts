@@ -46,7 +46,7 @@ async function main() {
 
   const routes = readFileSync("apps/api/src/modules/sourcing/routes.ts", "utf8");
   const endpoints = [...routes.matchAll(/app\.(get|post)\("([^"]+)"/g)];
-  assert.equal(endpoints.length, 32);
+  assert.equal(endpoints.length, 35);
   for (const [, method, url] of endpoints) {
     assert.ok(routes.split("*/")[0].includes(url));
     if (method === "post") assert.equal(topicForWrite(url), "sourcing");
@@ -54,7 +54,7 @@ async function main() {
   const handlers = new Map<string, Parameters<MinimalHttpApp["post"]>[1]>();
   const register: MinimalHttpApp["post"] = (path, handler) => { handlers.set(path, handler); };
   registerSourcingRoutes({ get: register, post: register, delete: register, listen() {} });
-  assert.equal(handlers.size, 61); // 产品等 32 个、询价 14 个、报价 15 个
+  assert.equal(handlers.size, 64); // 产品等 32 个、运价表 3 个、询价 14 个、报价 15 个
   assert.ok(handlers.has("/staff/sourcing-quotes/products"));
   async function status(path: string, role: "admin" | "staff" | "client" | "agent") {
     let result = 0;
@@ -76,14 +76,17 @@ async function main() {
   const sql = readFileSync("apps/api/prisma/migrations/20261218_sourcing_products/migration.sql", "utf8");
   const drift = readFileSync("scripts/check-schema-drift.sql", "utf8");
   const models = Prisma.dmmf.datamodel.models.filter(m => m.name.startsWith("Sourcing"));
-  assert.equal(models.length, 9);
+  assert.equal(models.length, 11);
   const arrivalSql = readFileSync("apps/api/prisma/migrations/20261221_sourcing_arrivals/migration.sql", "utf8");
   const inquirySql = readFileSync("apps/api/prisma/migrations/20261219_sourcing_inquiries/migration.sql", "utf8");
   const quoteSql = readFileSync("apps/api/prisma/migrations/20261220_sourcing_quotes/migration.sql", "utf8");
+  const freightSql = readFileSync("apps/api/prisma/migrations/20261222_sourcing_freight/migration.sql", "utf8");
   for (const m of models) {
     const columns = m.fields.filter(x => x.kind === "scalar").map(x => x.dbName || x.name);
-    const body = (sql + inquirySql + quoteSql + arrivalSql).split(`CREATE TABLE IF NOT EXISTS "${m.dbName}" (`)[1].split("\n);")[0];
-    assert.deepEqual([...body.matchAll(/^    "(\w+)"/gm)].map(x => x[1]).sort(), columns.sort());
+    const body = (sql + inquirySql + quoteSql + arrivalSql + freightSql).split(`CREATE TABLE IF NOT EXISTS "${m.dbName}" (`)[1].split("\n);")[0];
+    // 后来的迁移用 ADD COLUMN 补的列（第 95 轮装箱规格）
+    const added = [...freightSql.matchAll(new RegExp(`ALTER TABLE "${m.dbName}" ADD COLUMN IF NOT EXISTS "(\\w+)"`, "g"))].map(x => x[1]);
+    assert.deepEqual([...[...body.matchAll(/^    "(\w+)"/gm)].map(x => x[1]), ...added].sort(), columns.sort());
     for (const col of columns) assert.ok(drift.includes(`('${m.dbName}','${col}')`));
   }
   assert.equal(sql.split("CROSS JOIN (VALUES")[1], readFileSync("apps/api/prisma/migrations/20261214_clearance_products/migration.sql", "utf8").split("CROSS JOIN (VALUES")[1] + "\nCOMMIT;\n");
@@ -143,7 +146,8 @@ async function main() {
   const events: string[] = [];
   let images = 0;
   const product = {
-    ...row, companyId: actor.companyId, manufacturerId: good.factoryId, status: "draft", createdBy: publisher.userId,
+    ...row, cartonLengthCm: 60, cartonWidthCm: 40, cartonHeightCm: 35.5, unitsPerCarton: 100, cargoType: "normal", shipWarehouseId: "wh_yiwu_01",
+    companyId: actor.companyId, manufacturerId: good.factoryId, status: "draft", createdBy: publisher.userId,
     createdAt: new Date(), updatedAt: new Date(), priceUpdatedAt: new Date(0), _count: { images: 1 },
   };
   const productDb = {
@@ -186,6 +190,6 @@ async function main() {
   await assert.rejects(updateProduct(reviewer, publish, "p", { unitPriceFen: 10 }), /只能改自己/);
   assert.equal((await offlineProduct({ ...admin, userId: "other" }, publish, "p")).offlineReason, "manual");
   assert.deepEqual(events, ["SUBMIT", "REJECT", "SUBMIT", "APPROVE", "ARRIVAL", "UPDATE", "UPDATE", "OFFLINE"]);
-  console.log("货源校验、权限隔离、32 个接口、迁移字段、客户响应和浏览去重通过");
+  console.log("货源校验、权限隔离、35 个接口、迁移字段、客户响应和浏览去重通过");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
