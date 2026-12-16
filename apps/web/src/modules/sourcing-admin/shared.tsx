@@ -5,7 +5,8 @@ import { btnGhost, dim, ErrorLine, inputStyle, type ClearanceCtx } from "../clea
 import { thaiYear } from "./rules";
 import type { ClearanceMsgKey } from "../clearance-admin/messages";
 
-export type Ctx = Pick<ClearanceCtx, "role" | "err" | "t">;
+/** lang：第 96 轮加，给需要按语言拼字的地方（缺项清单、运价表修改记录）；没传按泰语 */
+export type Ctx = Pick<ClearanceCtx, "role" | "err" | "t"> & Partial<Pick<ClearanceCtx, "lang">>;
 
 export function useQuery<T>(fetcher: () => Promise<T>, live = false) {
   const [result, setResult] = useState<{ source: typeof fetcher; data?: T; error?: unknown }>();

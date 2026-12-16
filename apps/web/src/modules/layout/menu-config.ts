@@ -115,6 +115,8 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
         { id: "admin-func-sourcing-factories", label: "工厂", href: "/staff/sourcing/factories" },
         { id: "admin-func-sourcing-products", label: "产品", href: "/staff/sourcing/products" },
         { id: "admin-func-sourcing-review", label: "审核", href: "/staff/sourcing/review" },
+        // 第 96 轮：估算运价表，员工只读、管理员能改
+        { id: "admin-func-sourcing-freight", label: "估算运价表", href: "/staff/sourcing/freight" },
         { id: "admin-func-sourcing-categories", label: "分类", href: "/staff/sourcing/categories" },
       ],
     },
@@ -207,6 +209,8 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
         { id: "staff-func-sourcing-factories", label: "工厂", href: "/staff/sourcing/factories" },
         { id: "staff-func-sourcing-products", label: "产品", href: "/staff/sourcing/products" },
         { id: "staff-func-sourcing-review", label: "审核", href: "/staff/sourcing/review" },
+        // 第 96 轮：估算运价表，员工只读、管理员能改
+        { id: "staff-func-sourcing-freight", label: "估算运价表", href: "/staff/sourcing/freight" },
       ],
     },
     {

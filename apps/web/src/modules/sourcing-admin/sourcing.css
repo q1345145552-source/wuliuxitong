@@ -14,6 +14,12 @@
 [data-sourcing-page] .src-table td { min-width: 76px; max-width: 270px; }
 [data-sourcing-page] .src-info { display: grid; grid-template-columns: minmax(100px, auto) 1fr; gap: 6px 16px; white-space: pre-wrap; }
 [data-sourcing-page] .src-info dd { margin: 0; font-weight: 600; }
+[data-sourcing-page] .src-tag { display: inline-block; margin-top: 4px; border-radius: 6px; padding: 2px 8px; font-size: 12px; background: var(--c-amber-bg); color: var(--c-amber-deep); }
+/* 估算运价表（第 96 轮） */
+[data-sourcing-page] .src-freight td, [data-sourcing-page] .src-freight th { text-align: center; white-space: nowrap; }
+[data-sourcing-page] .src-freight td:first-child, [data-sourcing-page] .src-freight th:first-child { text-align: left; }
+[data-sourcing-page] .src-freight input[data-changed="true"] { border-color: var(--c-blue) !important; background: var(--c-blue-bg) !important; }
+[data-sourcing-page] .src-freight input[aria-invalid="true"] { border-color: var(--c-red) !important; }
 @media (max-width: 650px) { [data-sourcing-page] { padding: 10px; } }
 
 /* 询价和跟单 */

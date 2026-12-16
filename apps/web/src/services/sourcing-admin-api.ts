@@ -2,6 +2,7 @@ import { apiBaseUrl, apiRequest } from "./core-api";
 import type { units } from "../modules/sourcing-admin/rules";
 import type { ClearanceProductImage } from "./clearance-admin-api";
 import type { ClearanceStatus } from "../modules/clearance-admin/rules";
+import type { CargoType, SourcingWarehouseId, TransportMode } from "../../../../packages/shared-types/sourcing-freight";
 
 export interface Factory {
   id: string;
@@ -35,6 +36,13 @@ export interface Product {
   isMine: boolean;
   viewCount: number;
   mainImageUrl: string | null;
+  /** 装箱规格（第 95 轮），没填是 null */
+  cartonLengthCm: number | null;
+  cartonWidthCm: number | null;
+  cartonHeightCm: number | null;
+  unitsPerCarton: number | null;
+  cargoType: CargoType | null;
+  shipWarehouseId: SourcingWarehouseId | null;
 }
 export type Detail = Product & { images: ClearanceProductImage[] };
 export type List<T> = { items: T[]; total: number; page: number; pageSize: number };
@@ -79,3 +87,16 @@ export const changeProduct = async (action: Action, body: unknown) =>
   (await post<{ item: Detail }>(`/staff/sourcing-products/${action}`, body)).item;
 export const review = (id: string, comment?: string) =>
   post(comment === undefined ? "/staff/sourcing-review/approve" : "/staff/sourcing-review/reject", { id, comment });
+
+/* 估算运价表（第 95 轮接口）：单价 分/方，null = 没设；修改人名字只有 admin 拿得到 */
+export type FreightRate = { warehouseId: SourcingWarehouseId; transportMode: TransportMode; cargoType: CargoType; pricePerCbmFen: number | null; updatedAt: string | null; updatedByName?: string | null };
+export type FreightTransit = { warehouseId: SourcingWarehouseId; transportMode: TransportMode; daysMin: number | null; daysMax: number | null; updatedAt: string | null; updatedByName?: string | null };
+export type FreightTable = { rates: FreightRate[]; transit: FreightTransit[]; minCbm: Record<TransportMode, number>; updatedAt: string | null; updatedByName?: string | null };
+export type FreightChange = {
+  rates?: Pick<FreightRate, "warehouseId" | "transportMode" | "cargoType" | "pricePerCbmFen">[];
+  transit?: Pick<FreightTransit, "warehouseId" | "transportMode" | "daysMin" | "daysMax">[];
+};
+export const freightTable = () => get<FreightTable>("/staff/sourcing-freight/rates");
+export const setFreight = (change: FreightChange) => post<FreightTable & { changed: number }>("/admin/sourcing-freight/rates/set", change);
+export const freightHistory = (page: number) =>
+  get<List<{ id: string; createdAt: string; remark: string | null; actorName?: string | null }>>(`/admin/sourcing-freight/history?page=${page}&pageSize=20`);
