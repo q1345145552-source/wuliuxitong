@@ -2518,3 +2518,11 @@ model SourcingQuoteLine {
   @@unique([quoteId, sortOrder])
   @@map("sourcing_quote_lines")
 }
+
+/// 与 clearance_new_arrival_batches 同时写入，固定归批时的货源件数，跨扫描不重算。
+model SourcingArrivalBatch {
+  batchId       String @id @map("batch_id")
+  sourcingCount Int    @map("sourcing_count")
+
+  @@map("sourcing_arrival_batches")
+}

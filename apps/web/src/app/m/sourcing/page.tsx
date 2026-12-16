@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLanguage } from "../language-provider";
 import { navigateWithTransition, restorePageScroll } from "../mobile-shell";
 import { fill, formatQty } from "../clearance-data";
+import { NewArrivalsBanner } from "../clearance/new-arrivals-banner";
 import { ClearanceThumb } from "../clearance/clearance-ui";
 import { SOURCE_PAGE_SIZE, productPath, unitKey, yuan, fetchCategories, fetchPage, type Card } from "../sourcing-data";
 import { Tabs, useBrowse } from "./section";
@@ -136,6 +137,7 @@ export default function Products() {
       </div>
       <button type="button" className={s.refresh} onClick={refresh} disabled={loading}>{t("clearanceRefresh")}</button>
     </div>
+    <NewArrivalsBanner signedIn={signedIn} />
     <div className={s.grid}>{visible.items.map(card)}{/* Round 82: grey cards of the real size while the first page loads. */}
       {!visible.items.length && !visible.error && (loading || visible.page === 0) && [0, 1, 2, 3].map(n => <div key={n} className={`${s.card} ${s.skeleton}`} data-skeleton="" aria-hidden="true">
         <span className={s.thumb} />

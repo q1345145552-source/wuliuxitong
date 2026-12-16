@@ -1,4 +1,5 @@
 import type { Prisma, SourcingQuote } from "@prisma/client";
+import { notifyQuote } from "./push";
 import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { thaiDateKey } from "../clearance/bills";
@@ -102,7 +103,7 @@ export async function createQuote(actor: Actor, body: Body) {
   const input = parseQuote(body);
   const ids = [...new Set(input.rows.flatMap(r => r.productId ? [r.productId] : []))].sort();
   const { companyId } = actor;
-  return prisma.$transaction(async tx => {
+  const result = await prisma.$transaction(async tx => {
     // 公司目录锁同时串行化本公司取最大流水，锁序为目录 → 产品（固定顺序）→ 询价。
     await lockSourcingCatalog(tx, companyId);
     for (const productId of ids) await lockSourcingProduct(tx, productId);
@@ -125,20 +126,22 @@ export async function createQuote(actor: Actor, body: Body) {
       createdAt, createdBy: actor.userId, quoteNo: prefix + String(seq).padStart(3, "0"),
       expiresAt: new Date(createdAt.getTime() + 7 * 86400000), lines: { create: lines } } });
     await record(tx, actor, q, "create", "quote_created", null);
-    return writtenDetail(tx, actor, q);
+    return { q, detail: await writtenDetail(tx, actor, q) };
   });
+  notifyQuote(result.q, "quote_created");
+  return result.detail;
 }
 
 export async function changeQuote(actor: Actor, action: Action, body: Body, scanTime?: Date) {
   const where = { ...scope(actor), id: quoteId(body.id) };
-  return prisma.$transaction(async tx => {
+  const result = await prisma.$transaction(async tx => {
     const ref = await tx.sourcingQuote.findFirst({ where, select: { inquiryId: true } });
     if (!ref) throw missing();
     await lockSourcingInquiry(tx, ref.inquiryId);
     const q = await tx.sourcingQuote.findFirst({ where });
     if (!q) throw missing();
     const next = transition(q, action, body, actor.userId, actor.role === "admin", scanTime ?? new Date());
-    if (!next) return action === "expire" ? null : writtenDetail(tx, actor, q);
+    if (!next) return { detail: action === "expire" ? null : await writtenDetail(tx, actor, q) };
     const { trackingNo } = next.data;
     if (trackingNo) {
       const { companyId, clientId } = q;
@@ -147,6 +150,8 @@ export async function changeQuote(actor: Actor, action: Action, body: Body, scan
     }
     const updated = await tx.sourcingQuote.update({ where, data: next.data });
     await record(tx, actor, updated, action, next.event, q, next.reason);
-    return action === "expire" ? { id: q.id } : writtenDetail(tx, actor, updated);
+    return { q: updated, event: next.event, detail: action === "expire" ? { id: q.id } : await writtenDetail(tx, actor, updated) };
   });
+  if (result.q) notifyQuote(result.q, result.event);
+  return result.detail;
 }

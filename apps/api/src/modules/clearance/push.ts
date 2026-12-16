@@ -8,7 +8,7 @@
  *   · 每分钟的扫描（inquiry-expiry.ts）里：某家公司第一笔待推送出现满 1 小时、而且现在是泰国时间 9:00–20:00，
  *     就把这家公司到现在为止还没推的全部归进一批（一句 UPDATE … WHERE batch_id IS NULL RETURNING：先记再发，两个后台同时扫只有一个拿得到）。
  *     到点时在 9:00–20:00 之外的，留到下一个 9:00（那时一起合成一条）。
- *     这一批里还在上架中的：1 件写「上新：品名」点开进详情；多件写「上新 N 件尾货」点开进尾货栏目；0 件（都下架了）不推。
+ *     这一批里还在上架中的：1 件写「上新：品名」点开进详情；多件纯尾货进尾货栏目，纯货源进货源栏目，混合进首页；0 件（都下架了）不推。
  *   · 收件人 = 本公司登记了手机、打开了上新开关的客户，按客户编号从小到大，每分钟最多 NEW_ARRIVAL_PER_SCAN 位、
  *     而且不超过发送排队的空位；发之前先把「发到哪一位了」记进这一批（带原值的条件更新，两个后台同时扫只有一个记得上），记上了才发。
  *     后台停在「记了还没发」之间的那几位不补（宁少不重）。一批 24 小时还没发完（一直在 9:00–20:00 之外不可能，留个保险）就算了。
@@ -66,8 +66,23 @@ export const clearanceBillPushPath = (id: string) => `/m/clearance/bills/${encod
 export type ClearancePushMessage = { th: { title: string; body: string }; en: { title: string; body: string }; path: string };
 const msg = (th: string, en: string, path: string): ClearancePushMessage => ({ th: { title: TITLE.th, body: th }, en: { title: TITLE.en, body: en }, path });
 
-/** 上新：1 件写品名进详情，多件写件数进尾货栏目 */
-export function buildNewArrivalPush(count: number, p: { id: string; name: string } | null): ClearancePushMessage {
+/** 单件进详情，同类多件进栏目，混合批次进首页。 */
+export function buildNewArrivalPush(count: number, p: { id: string; name: string } | null, sourcingCount = 0): ClearancePushMessage {
+  if (sourcingCount > 0) {
+    if (sourcingCount < count) return {
+      th: { title: "Double H", body: `สินค้าใหม่ ${count} รายการ` },
+      en: { title: "Double H", body: `${count} new items` }, path: "/m",
+    };
+    const single = count === 1 && p;
+    // 品名由员工填写，意外夹带货币或汇率说明时只展示通用标题。
+    const productName = p?.name;
+    const showName = single && productName && !/฿|บาท|泰铢|泰銖|汇率|匯率|อัตราแลกเปลี่ยน|exchange\s*rate|baht|thb/i.test(productName);
+    return {
+      th: { title: "Double H · สินค้าตรงจากโรงงานจีน", body: showName ? `สินค้าใหม่: ${productName}` : `สินค้าตรงจากโรงงานจีนมาใหม่ ${count} รายการ` },
+      en: { title: "Double H · Factory Direct", body: showName ? `New arrival: ${productName}` : single ? "New Factory Direct item" : `${count} new Factory Direct items` },
+      path: single ? `/m/sourcing/products/${encodeURIComponent(single.id)}` : "/m/sourcing",
+    };
+  }
   if (count === 1 && p) return msg(`สินค้าใหม่: ${p.name}`, `New arrival: ${p.name}`, clearanceProductPushPath(p.id));
   return msg(`สินค้าโละสต็อกมาใหม่ ${count} รายการ`, `${count} new clearance items`, CLEARANCE_PATH);
 }
@@ -110,7 +125,7 @@ export function inNewArrivalHours(now: Date): boolean {
 /* ══════════════════════════ 小工具 ══════════════════════════ */
 
 /** 原生语句里跟 timestamp(3) 列比 / 写的时间：按 UTC 墙上时间传（跟 inquiries.ts 的 pgTs 一样），不受库的时区设置影响 */
-const ts = (d: Date) => Prisma.sql`CAST(${d.toISOString().slice(0, 23)} AS timestamp(3))`;
+export const pushTimestamp = (d: Date) => Prisma.sql`CAST(${d.toISOString().slice(0, 23)} AS timestamp(3))`;
 
 /** 两家推送通道都没配置时什么都不查（发送那边本来也不发）；扫描里的「记成已处理」照常做，以后配置好了不补发旧的 */
 function channelsOn(): boolean {
@@ -155,6 +170,21 @@ function pushBill(kind: BillPushKind, billId: string): void {
   })().catch((e) => warn("账单提醒没发出去", e));
 }
 
+/** 两类对话各自保留窗口，互不挤占。 */
+export function claimInquiryReply(history: Map<string, number>, opts: { companyId: string; clientId: string; inquiryId: string }, now: number): boolean {
+  const { companyId, clientId, inquiryId } = opts;
+  if (!companyId || !clientId || !inquiryId) return false;
+  const key = `${companyId}\u0000${clientId}\u0000${inquiryId}`;
+  const last = history.get(key);
+  if (last !== undefined && now >= last && now - last < INQUIRY_REPLY_PUSH_WINDOW_MS) return false;
+  if (last === undefined && history.size >= INQUIRY_REPLY_MEMORY_MAX) {
+    for (const [k, at] of history) if (now - at >= INQUIRY_REPLY_PUSH_WINDOW_MS || now < at) history.delete(k);
+    for (const k of history.keys()) { if (history.size < INQUIRY_REPLY_MEMORY_MAX) break; history.delete(k); }
+  }
+  history.set(key, now);
+  return true;
+}
+
 /** 「公司 + 客户 + 询单」→ 上一次推的时刻 */
 const lastReplyPushAt = new Map<string, number>();
 let clock: () => number = Date.now;
@@ -165,17 +195,8 @@ let clock: () => number = Date.now;
  */
 export function notifyInquiryReply(opts: { companyId: string; clientId: string; inquiryId: string }): boolean {
   try {
-    const { companyId, clientId, inquiryId } = opts;
-    if (!companyId || !clientId || !inquiryId) return false;
-    const key = `${companyId}\u0000${clientId}\u0000${inquiryId}`;
-    const now = clock();
-    const last = lastReplyPushAt.get(key);
-    if (last !== undefined && now >= last && now - last < INQUIRY_REPLY_PUSH_WINDOW_MS) return false;
-    if (last === undefined && lastReplyPushAt.size >= INQUIRY_REPLY_MEMORY_MAX) {
-      for (const [k, at] of lastReplyPushAt) if (now - at >= INQUIRY_REPLY_PUSH_WINDOW_MS || now < at) lastReplyPushAt.delete(k);
-      for (const k of lastReplyPushAt.keys()) { if (lastReplyPushAt.size < INQUIRY_REPLY_MEMORY_MAX) break; lastReplyPushAt.delete(k); }
-    }
-    lastReplyPushAt.set(key, now);
+    if (!claimInquiryReply(lastReplyPushAt, opts, clock())) return false;
+    const { inquiryId } = opts;
     pushInquiry("reply", inquiryId);
     return true;
   } catch {
@@ -206,8 +227,10 @@ export function notifyBillVoided(billId: string): void {
 /* ══════════════════════════ 上新：记一笔 ══════════════════════════ */
 
 /** 商品审核通过、变成上架中：记一笔待推送的上新（approveProduct 的事务里调，跟审核一起提交或一起回滚） */
-export async function recordNewArrival(tx: Tx, companyId: string, productId: string, listedAt: Date): Promise<void> {
-  await tx.clearanceNewArrival.create({ data: { id: `cna_${randomUUID()}`, companyId, productId, listedAt, createdAt: listedAt } });
+export async function recordNewArrival(tx: Tx, companyId: string, productId: string, listedAt: Date, source: "clearance" | "sourcing" = "clearance"): Promise<void> {
+  // 事件编号区分来源。保留旧 cna_ 编号和产品原始编号，两类产品即使同号也独立计数。
+  const prefix = source === "sourcing" ? "sna_" : "cna_";
+  await tx.clearanceNewArrival.create({ data: { id: `${prefix}${randomUUID()}`, companyId, productId, listedAt, createdAt: listedAt } });
 }
 
 /* ══════════════════════════ 每分钟扫描 ══════════════════════════ */
@@ -235,22 +258,35 @@ async function claimNewArrivalBatches(now: Date): Promise<number> {
     if (!first || first.getTime() + NEW_ARRIVAL_MERGE_MS > now.getTime()) continue;
     try {
       const batchId = `cnb_${randomUUID()}`;
-      // 列名都在库里核过：clearance_new_arrivals / clearance_new_arrival_batches 是本次迁移建的；
-      // clearance_products 的 id / company_id / name / status / deleted_at / listed_at（schema 里 @map 过）。只算现在还在上架中的
+      // 同一条语句认领两类事件并冻结件数。并发扫描若已失去到点的首笔，不能提前领走新来的下一批。
       const rows = await prisma.$queryRaw<Array<{ product_count: number }>>`
         WITH claimed AS (
           UPDATE clearance_new_arrivals SET batch_id = ${batchId}
-          WHERE company_id = ${g.companyId} AND batch_id IS NULL AND listed_at <= ${ts(now)}
-          RETURNING product_id
+          WHERE company_id = ${g.companyId} AND batch_id IS NULL AND listed_at <= ${pushTimestamp(now)}
+            AND EXISTS (SELECT 1 FROM clearance_new_arrivals first_event
+              WHERE first_event.company_id = ${g.companyId} AND first_event.batch_id IS NULL
+                AND first_event.listed_at <= ${pushTimestamp(new Date(now.getTime() - NEW_ARRIVAL_MERGE_MS))})
+          RETURNING product_id, left(id, 4) = 'sna_' AS sourcing
         ), live AS (
-          SELECT p.id, p.name FROM clearance_products p
-          WHERE p.id IN (SELECT product_id FROM claimed) AND p.company_id = ${g.companyId} AND p.status = 'listed' AND p.deleted_at IS NULL
-        ), n AS (SELECT COUNT(*)::int AS c FROM live)
+          SELECT p.id, p.name, false AS sourcing FROM clearance_products p
+          WHERE p.id IN (SELECT product_id FROM claimed WHERE NOT sourcing)
+            AND p.company_id = ${g.companyId} AND p.status = 'listed' AND p.deleted_at IS NULL
+          UNION ALL
+          SELECT p.id, p.name, true FROM sourcing_products p
+          JOIN sourcing_factories f ON f.id = p.factory_id AND f.company_id = p.company_id AND f.deleted_at IS NULL
+          JOIN sourcing_categories c ON c.id = p.category_id AND c.company_id = p.company_id AND c.deleted_at IS NULL
+          WHERE p.id IN (SELECT product_id FROM claimed WHERE sourcing)
+            AND p.company_id = ${g.companyId} AND p.status = 'listed' AND p.deleted_at IS NULL
+        ), n AS (SELECT COUNT(*)::int AS c, (COUNT(*) FILTER (WHERE sourcing))::int AS sc FROM live),
+        sourcing_batch AS (
+          INSERT INTO sourcing_arrival_batches (batch_id, sourcing_count)
+          SELECT ${batchId}, sc FROM n WHERE sc > 0
+        )
         INSERT INTO clearance_new_arrival_batches (id, company_id, product_count, product_id, product_name, recipient_cursor, created_at, finished_at)
         SELECT ${batchId}, ${g.companyId}, n.c,
                CASE WHEN n.c = 1 THEN (SELECT id FROM live LIMIT 1) END,
                CASE WHEN n.c = 1 THEN (SELECT name FROM live LIMIT 1) END,
-               NULL, ${ts(now)}, CASE WHEN n.c = 0 THEN ${ts(now)} END
+               NULL, ${pushTimestamp(now)}, CASE WHEN n.c = 0 THEN ${pushTimestamp(now)} END
         FROM n WHERE EXISTS (SELECT 1 FROM claimed)
         RETURNING product_count`;
       if (rows.length > 0) made++;
@@ -267,6 +303,11 @@ async function drainNewArrivalBatches(now: Date): Promise<number> {
   const batches = await prisma.clearanceNewArrivalBatch.findMany({
     where: { finishedAt: null }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 20,
   });
+  if (!batches.length) return 0;
+  const counts = await prisma.sourcingArrivalBatch.findMany({
+    where: { batchId: { in: batches.map(b => b.id) } }, select: { batchId: true, sourcingCount: true },
+  });
+  const sourcing = new Map(counts.map(row => [row.batchId, row.sourcingCount]));
   let sent = 0;
   for (const b of batches) {
     if (now.getTime() - b.createdAt.getTime() > NEW_ARRIVAL_BATCH_GIVE_UP_MS) {
@@ -291,7 +332,7 @@ async function drainNewArrivalBatches(now: Date): Promise<number> {
       data: { recipientCursor: cursor, ...(done ? { finishedAt: now } : {}) },
     });
     if (claimed.count !== 1 || recipients.length === 0) continue;
-    const m = buildNewArrivalPush(b.productCount, b.productId && b.productName ? { id: b.productId, name: b.productName } : null);
+    const m = buildNewArrivalPush(b.productCount, b.productId && b.productName ? { id: b.productId, name: b.productName } : null, sourcing.get(b.id));
     send(b.companyId, recipients.map((r) => r.client_id), "newArrivals", m);
     sent += recipients.length;
   }
@@ -303,7 +344,7 @@ async function claimMarks(keys: string[], now: Date): Promise<Set<string>> {
   if (keys.length === 0) return new Set();
   const rows = await prisma.$queryRaw<Array<{ mark_key: string }>>`
     INSERT INTO clearance_push_marks (mark_key, created_at)
-    SELECT x, ${ts(now)} FROM unnest(${keys}::text[]) AS t(x)
+    SELECT x, ${pushTimestamp(now)} FROM unnest(${keys}::text[]) AS t(x)
     ON CONFLICT (mark_key) DO NOTHING
     RETURNING mark_key`;
   return new Set(rows.map((r) => r.mark_key));
@@ -317,7 +358,7 @@ async function remindExpiring(now: Date): Promise<number> {
   // 已出账单、客户还没确认的：「账单还剩 2 小时就失效」，账单里的询单一并记成已提醒
   const bills = await prisma.$queryRaw<Array<{ id: string }>>`
     SELECT b.id FROM clearance_bills b
-    WHERE b.status = 'pending' AND b.confirm_deadline > ${ts(now)} AND b.confirm_deadline <= ${ts(until)}
+    WHERE b.status = 'pending' AND b.confirm_deadline > ${pushTimestamp(now)} AND b.confirm_deadline <= ${pushTimestamp(until)}
       AND NOT EXISTS (SELECT 1 FROM clearance_push_marks m WHERE m.mark_key = 'bill2h:' || b.id)
     ORDER BY b.confirm_deadline ASC, b.id ASC
     LIMIT ${REMIND_PER_SCAN}`;
@@ -339,7 +380,7 @@ async function remindExpiring(now: Date): Promise<number> {
   // 进行中、还没出账单的询单：「冻结还剩 2 小时」
   const inquiries = await prisma.$queryRaw<Array<{ id: string }>>`
     SELECT i.id FROM clearance_inquiries i
-    WHERE i.status IN ('open', 'following') AND i.frozen_until > ${ts(now)} AND i.frozen_until <= ${ts(until)}
+    WHERE i.status IN ('open', 'following') AND i.frozen_until > ${pushTimestamp(now)} AND i.frozen_until <= ${pushTimestamp(until)}
       AND NOT EXISTS (SELECT 1 FROM clearance_push_marks m WHERE m.mark_key = 'inq2h:' || i.id)
     ORDER BY i.frozen_until ASC, i.id ASC
     LIMIT ${REMIND_PER_SCAN}`;

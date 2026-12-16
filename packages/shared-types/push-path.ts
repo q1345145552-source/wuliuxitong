@@ -7,6 +7,7 @@
 export const PUSH_PATH_MAX = 512;
 
 /** 尾货栏目下能从推送打开的页面（第 77 轮）：/m/clearance、/m/clearance/products/编号、/m/clearance/inquiries/编号、/m/clearance/bills/编号 */
+const SOURCING_PUSH_PATH = /^\/m\/sourcing(?:\/(?:products|inquiries|quotes)\/[A-Za-z0-9_-]{1,64})?$/;
 const CLEARANCE_PUSH_PATH = /^\/m\/clearance(?:\/(?:products|inquiries|bills)\/[A-Za-z0-9_-]{1,64})?$/;
 
 /**
@@ -34,6 +35,7 @@ export function safePushPath(raw: unknown): string | null {
   if (/%(2e|2f|5c|25|00)/i.test(raw) || /%(?![0-9A-Fa-f]{2})/.test(raw)) return null;
   // 尾货（第 77 轮）：/m/clearance 下面只许四种页面 —— 栏目本身、商品详情、询单对话、账单详情，编号只许字母数字和 _ -，不带 ? 参数
   if ((pathname === "/m/clearance" || pathname.startsWith("/m/clearance/")) && (q !== -1 || !CLEARANCE_PUSH_PATH.test(pathname))) return null;
+  if ((pathname === "/m/sourcing" || pathname.startsWith("/m/sourcing/")) && (q !== -1 || !SOURCING_PUSH_PATH.test(pathname))) return null;
   try {
     const base = "https://app.invalid";
     const u = new URL(raw, base);

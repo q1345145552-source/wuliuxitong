@@ -178,6 +178,8 @@
     "test:sourcing-inquiries-db": "tsx scripts/test-sourcing-db.ts --inquiries",
     "test:sourcing-workbench": "tsx scripts/test-sourcing-workbench.ts",
     "test:sourcing-quotes": "tsx scripts/test-sourcing-quotes.ts",
+    "test:sourcing-push": "tsx scripts/test-sourcing-push.ts",
+    "test:sourcing-push-db": "tsx scripts/test-sourcing-db.ts --push",
     "test:sourcing-quotes-db": "tsx scripts/test-sourcing-db.ts --quotes",
     "test:sourcing-db": "tsx scripts/test-sourcing-db.ts",
     "test:clearance": "tsx scripts/test-clearance.ts",

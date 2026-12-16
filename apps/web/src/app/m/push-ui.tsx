@@ -63,11 +63,11 @@ function PushSwitches() {
     // Round 82: the three rows are there at once (grey switches) so the page below does not move when they load.
     : <><p className={s.srOnly} role="status">{t("pushSettingsLoading")}</p>
       {switches.map(([key, label, hint]) => <div key={key} className={s.switchRow} aria-hidden="true">
-        <span>{t(label)}{hint && <small className={s.switchHint}>{t(hint)}</small>}</span><span className={s.switchSkeleton} data-skeleton="" />
+        <span>{t(label)}{hint && <small className={s.switchHint}>{t(hint)}{t("pushSourcingHint")}</small>}</span><span className={s.switchSkeleton} data-skeleton="" />
       </div>)}</>;
   return <>
     {switches.map(([key, label, hint]) => <label key={key} className={s.switchRow}>
-      <span>{t(label)}{hint && <small className={s.switchHint}>{t(hint)}</small>}</span>
+      <span>{t(label)}{hint && <small className={s.switchHint}>{t(hint)}{t("pushSourcingHint")}</small>}</span>
       <input type="checkbox" role="switch" checked={values[key]} disabled={saving} onChange={event => { void change(key, event.target.checked); }} />
     </label>)}
     {failed === "save" && <p className={s.error} role="alert">{t("pushSettingsSaveFailed")}</p>}

@@ -1,3 +1,4 @@
+import { recordNewArrival } from "../clearance/push";
 import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { canSeeOperatorIdentity } from "../core/operator-visibility";
@@ -436,6 +437,7 @@ export async function approveProduct(actor: SourcingActor, id: string): Promise<
       select: SNAP_SELECT,
     });
     await writeSourcingAudit(tx, actor, { action: "APPROVE", resourceType: AUDIT_PRODUCT, resourceId: id, before: snapshot(before), after: snapshot(after), remark: "货源产品审核通过，上架" });
+    await recordNewArrival(tx, actor.companyId, id, now, "sourcing");
   });
   return detailOf(actor, id);
 }

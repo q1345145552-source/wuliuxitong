@@ -1,4 +1,5 @@
 import { Prisma, type SourcingInquiryMessage } from "@prisma/client";
+import { notifyInquiry } from "./push";
 import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { listed } from "./client";
@@ -278,7 +279,7 @@ export async function listMessages(actor: Actor, query: Query) {
   }, { isolationLevel: "RepeatableRead" });
 }
 
-const stateSelect = { status: true, claimedBy: true, lastMessageAt: true, staffReadAt: true, clientReadAt: true } as const;
+const stateSelect = { clientId: true, status: true, claimedBy: true, lastMessageAt: true, staffReadAt: true, clientReadAt: true } as const;
 type State = Prisma.SourcingInquiryGetPayload<{ select: typeof stateSelect }>;
 
 async function locked<T>(actor: Actor, id: string, run: (tx: Tx, row: State, at: Date) => Promise<T>) {
@@ -324,7 +325,7 @@ export async function sendMessage(actor: Actor, body: Body) {
                  checkRateLimit(key + ":day", CS_IMAGE_PER_DAY, 86_400_000)))) {
     throw new BusinessError("发送太快了，请稍后再试", 429);
   }
-  return withImages(image ? [image] : [], ([imagePath]) => locked(actor, id, async (tx, row, at) => {
+  const result = await withImages(image ? [image] : [], ([imagePath]) => locked(actor, id, async (tx, row, at) => {
     assertActive(row.status);
     const msg = await tx.sourcingInquiryMessage.create({
       data: { ...sender(actor, id), content, imagePath, createdAt: at },
@@ -334,15 +335,19 @@ export async function sendMessage(actor: Actor, body: Body) {
       resourceType, resourceId: id, action: "MESSAGE", before: null,
       after: { messageId: msg.id, hasImage: !!image, textLength: charCount(content ?? "") }, remark: "发送询价消息",
     });
-    return messageView(actor, msg);
+    return { message: messageView(actor, msg), clientId: row.clientId };
   }));
+  if (actor.role === "staff" || actor.role === "admin") {
+    notifyInquiry({ companyId: actor.companyId, clientId: result.clientId, inquiryId: id }, "reply");
+  }
+  return result.message;
 }
 
 export async function changeInquiry(actor: Actor, id: string, action: "CLAIM" | "CANCEL", raw?: unknown) {
   const reason = typeof raw === "string" ? raw.trim() : "";
   const cancel = action === "CANCEL";
   if (cancel && (!reason || reason.includes("\0") || charCount(reason) > 500)) throw new BusinessError("请填写取消原因（1 到 500 字）");
-  return locked(actor, id, async (tx, row, at) => {
+  const result = await locked(actor, id, async (tx, row, at) => {
     assertActive(row.status);
     if (cancel && row.status === "quoted") throw new BusinessError("请先作废报价单");
     if (cancel || row.claimedBy !== actor.userId) {
@@ -359,8 +364,10 @@ export async function changeInquiry(actor: Actor, id: string, action: "CLAIM" | 
       });
     }
     const [entry] = await loadItems(tx, actor, single(id));
-    return entry.item;
+    return { item: entry.item, clientId: row.clientId };
   });
+  if (cancel) notifyInquiry({ companyId: actor.companyId, clientId: result.clientId, inquiryId: id }, "cancelled");
+  return result.item;
 }
 
 // 客服从本公司询价进入，无需录入/审核权限。只认询价绑定的产品。

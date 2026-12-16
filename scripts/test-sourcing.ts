@@ -78,12 +78,13 @@ async function main() {
   const sql = readFileSync("apps/api/prisma/migrations/20261218_sourcing_products/migration.sql", "utf8");
   const drift = readFileSync("scripts/check-schema-drift.sql", "utf8");
   const models = Prisma.dmmf.datamodel.models.filter(m => m.name.startsWith("Sourcing"));
-  assert.equal(models.length, 8);
+  assert.equal(models.length, 9);
+  const arrivalSql = readFileSync("apps/api/prisma/migrations/20261221_sourcing_arrivals/migration.sql", "utf8");
   const inquirySql = readFileSync("apps/api/prisma/migrations/20261219_sourcing_inquiries/migration.sql", "utf8");
   const quoteSql = readFileSync("apps/api/prisma/migrations/20261220_sourcing_quotes/migration.sql", "utf8");
   for (const m of models) {
     const columns = m.fields.filter(x => x.kind === "scalar").map(x => x.dbName || x.name);
-    const body = (sql + inquirySql + quoteSql).split(`CREATE TABLE IF NOT EXISTS "${m.dbName}" (`)[1].split("\n);")[0];
+    const body = (sql + inquirySql + quoteSql + arrivalSql).split(`CREATE TABLE IF NOT EXISTS "${m.dbName}" (`)[1].split("\n);")[0];
     assert.deepEqual([...body.matchAll(/^    "(\w+)"/gm)].map(x => x[1]).sort(), columns.sort());
     for (const col of columns) assert.ok(drift.includes(`('${m.dbName}','${col}')`));
   }
@@ -155,6 +156,11 @@ async function main() {
     },
   };
   const tx = {
+    clearanceNewArrival: { create: async ({ data }: { data: { id: string; productId: string } }) => {
+      assert.match(data.id, /^sna_/);
+      assert.equal(data.productId, "p");
+      events.push("ARRIVAL");
+    } },
     sourcingProduct: productDb, sourcingProductImage: { count: async () => images },
     $executeRaw: async () => 1,
     auditLog: { create: async ({ data }: { data: { action: string } }) => events.push(data.action) },
@@ -180,7 +186,7 @@ async function main() {
   const priced = await updateProduct(publisher, publish, "p", { unitPriceFen: 900 });
   assert.ok(!priced.priceStale && priced.unitPriceFen === 900);
   assert.equal((await offlineProduct(publisher, publish, "p")).offlineReason, "manual");
-  assert.deepEqual(events, ["SUBMIT", "REJECT", "SUBMIT", "APPROVE", "UPDATE", "UPDATE", "OFFLINE"]);
+  assert.deepEqual(events, ["SUBMIT", "REJECT", "SUBMIT", "APPROVE", "ARRIVAL", "UPDATE", "UPDATE", "OFFLINE"]);
   console.log("货源校验、权限隔离、30 个接口、迁移字段、客户响应和浏览去重通过");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
