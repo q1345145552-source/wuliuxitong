@@ -50,7 +50,7 @@ async function main() {
   const handlers = new Map<string, Parameters<MinimalHttpApp["post"]>[1]>();
   const register: MinimalHttpApp["post"] = (path, handler) => { handlers.set(path, handler); };
   registerSourcingRoutes({ get: register, post: register, delete: register, listen() {} });
-  assert.equal(handlers.size, 30);
+  assert.equal(handlers.size, 44); // 原 30 个入口 + 第 86 轮 14 个询价入口
   let grants: string[] = ["clearance_publish", "clearance_review"];
   Object.assign(prisma.staffPermission, { findMany: async () => grants.map(permission => ({ permission })) });
   async function status(path: string, role: "admin" | "staff" | "client" | "agent") {
@@ -77,10 +77,11 @@ async function main() {
   const sql = readFileSync("apps/api/prisma/migrations/20261218_sourcing_products/migration.sql", "utf8");
   const drift = readFileSync("scripts/check-schema-drift.sql", "utf8");
   const models = Prisma.dmmf.datamodel.models.filter(m => m.name.startsWith("Sourcing"));
-  assert.equal(models.length, 4);
+  assert.equal(models.length, 6);
+  const inquirySql = readFileSync("apps/api/prisma/migrations/20261219_sourcing_inquiries/migration.sql", "utf8");
   for (const m of models) {
     const columns = m.fields.filter(x => x.kind === "scalar").map(x => x.dbName || x.name);
-    const body = sql.split(`CREATE TABLE IF NOT EXISTS "${m.dbName}" (`)[1].split("\n);")[0];
+    const body = (sql + inquirySql).split(`CREATE TABLE IF NOT EXISTS "${m.dbName}" (`)[1].split("\n);")[0];
     assert.deepEqual([...body.matchAll(/^    "(\w+)"/gm)].map(x => x[1]).sort(), columns.sort());
     for (const col of columns) assert.ok(drift.includes(`('${m.dbName}','${col}')`));
   }

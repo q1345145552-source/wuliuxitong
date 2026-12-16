@@ -246,7 +246,7 @@ async function toStaffList(viewer: SourcingActor, rows: StaffRow[]): Promise<Sta
   return rows.map((r) => toStaff(r, main.get(r.id) ?? null, viewer));
 }
 
-async function detailOf(viewer: SourcingActor, id: string, perms?: Perms): Promise<StaffProductDetail> {
+export async function detailOf(viewer: SourcingActor, id: string, perms?: Perms): Promise<StaffProductDetail> {
   // 写入后的返回已在事务内检查归属。独立读取额外按发布权限限制创建人。
   const scope = perms ? visibleWhere(viewer, perms) : { companyId: viewer.companyId, deletedAt: null };
   const row = await prisma.sourcingProduct.findFirst({

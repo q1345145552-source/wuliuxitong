@@ -59,7 +59,7 @@ const SKIP_EXACT: ReadonlySet<string> = new Set([
 /** 改数据接口 → 分类；返回 null 表示不推 */
 export function topicForWrite(path: string): RealtimeTopic | null {
   if (SKIP_EXACT.has(path)) return null;
-  if (/^\/(admin|staff)\/sourcing-/.test(path)) return "sourcing";
+  if (/^\/(admin|staff|client)\/sourcing-/.test(path)) return "sourcing";
   // Double H App 尾货清仓（2026-12-14 第 70 轮）：/admin|staff|client/clearance-xxx/…。上架、下架、改价改库存客户的 App 列表看得到，员工的商品 / 审核页也要跟着变
   if (/^\/(admin|staff|client)\/clearance-/.test(path)) return "clearance";
   if (/^\/(client|staff)\/chat\//.test(path)) return "chat";

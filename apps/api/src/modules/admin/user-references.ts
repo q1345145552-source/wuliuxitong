@@ -93,6 +93,10 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   ["sourcing_factories", "created_by"],
   ["sourcing_products", "created_by"],
   ["sourcing_products", "reviewed_by"],
+  ["sourcing_inquiries", "client_id"],
+  ["sourcing_inquiries", "claimed_by"],
+  ["sourcing_inquiries", "cancelled_by"],
+  ["sourcing_inquiry_messages", "sender_id"],
   ["staff_permissions", "user_id"],
   ["staff_permissions", "granted_by"],
   // 2026-12-14 Double H App 尾货清仓（第 72 轮）：询单是哪个客户的、谁接的单、谁取消的；询单消息谁发的（超时扫描写的是 system，不是账号）

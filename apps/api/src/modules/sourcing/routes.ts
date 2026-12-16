@@ -41,6 +41,7 @@
  *    （浏览器请求先到 Next，页面先匹配；见 agents/admin-routes.ts 文件头），接口一律不进 /staff/sourcing/。
  * 改数据的入口在 realtime/topics.ts 里归到「sourcing」（员工、客户都收这一类）。
  */
+import { registerSourcingInquiryRoutes } from "./inquiry-routes";
 import { parseImageDelete, parseImageOrder, parseImageUpload } from "../clearance/products";
 import { parseClientListQuery, resolvePublicClearanceCompanyId } from "../clearance/client";
 import { createFactory, updateFactory, deleteFactory, listFactories, getFactory } from "./factories";
@@ -95,6 +96,7 @@ function adminActor(req: HttpRequest, res: HttpResponse): SourcingActor | null {
 const bad = (res: HttpResponse, message: string) => fail(res, 400, "VALIDATION_ERROR", message);
 
 export function registerSourcingRoutes(app: MinimalHttpApp): void {
+  registerSourcingInquiryRoutes(app);
   /* ─────────── 权限 ─────────── */
 
   app.get("/staff/sourcing-permissions/mine", async (req, res) => {

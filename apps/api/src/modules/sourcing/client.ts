@@ -5,7 +5,7 @@ import { AUDIT_PRODUCT, MSG, safeImageUrl, writeSourcingAudit } from "./common";
 
 const imageOrder = [{ sortOrder: "asc" as const }, { createdAt: "asc" as const }, { id: "asc" as const }];
 const publicFields = { id: true, nameTh: true, unitPriceFen: true, unit: true, minOrderQty: true } as const;
-const listed = (companyId: string) => ({
+export const listed = (companyId: string) => ({
   companyId, status: "listed", deletedAt: null,
   factory: { companyId, deletedAt: null }, category: { companyId, deletedAt: null },
 });

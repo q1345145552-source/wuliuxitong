@@ -20,7 +20,8 @@ const ROOT = path.join(__dirname, "..");
 const SCHEMA = path.join(ROOT, "apps/api/prisma/schema.prisma");
 const MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261218_sourcing_products/migration.sql");
 const DRIFT = path.join(ROOT, "scripts/check-schema-drift.sql");
-const NEW_TABLES = ["sourcing_categories", "sourcing_factories", "sourcing_product_images", "sourcing_products"];
+const INQUIRY_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261219_sourcing_inquiries/migration.sql");
+const NEW_TABLES = ["sourcing_categories", "sourcing_factories", "sourcing_inquiries", "sourcing_inquiry_messages", "sourcing_product_images", "sourcing_products"];
 const DEFAULT_CATEGORIES = ["เสื้อผ้า รองเท้า กระเป๋า", "ของใช้ในบ้าน", "อุปกรณ์เสริมอิเล็กทรอนิกส์", "ของเล่นและเครื่องเขียน", "อื่นๆ"];
 const MB2 = 2 * 1024 * 1024;
 
@@ -95,7 +96,7 @@ async function main(): Promise<void> {
 
   try {
     const baseline = path.join(imagesDir, "before.prisma");
-    const schema = readFileSync(SCHEMA, "utf8").replace(/^model Sourcing(?:Category|Product|ProductImage|Factory) \{[\s\S]*?^\}/gm, "");
+    const schema = readFileSync(SCHEMA, "utf8").replace(/^model Sourcing(?:Category|Product|ProductImage|Factory|Inquiry|InquiryMessage) \{[\s\S]*?^\}/gm, "");
     writeFileSync(baseline, schema);
     const ddl = runPrisma(["migrate", "diff", "--from-empty", "--to-schema-datamodel", baseline, "--script"], tmpUrl);
     assert.equal(ddl.code, 0, ddl.out.slice(-400));
@@ -138,6 +139,10 @@ async function main(): Promise<void> {
     const priorCat = await raw.clearanceCategory.create({ data: { companyId: CO, name: "旧分类", sortOrder: 1 } });
     const migrationRuns: Array<{ code: number; out: string }> = [];
     for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION], tmpUrl));
+
+    const beforeInquiry = (await raw.$queryRawUnsafe<Row[]>(`SELECT table_name::text AS t FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1`)).map(r => r.t);
+    assert.deepEqual(beforeInquiry.filter(t => !tablesBefore.includes(t)), NEW_TABLES.filter(t => !t.startsWith("sourcing_inquir")));
+    for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", INQUIRY_MIGRATION], tmpUrl));
 
     process.env.DATABASE_URL = tmpUrl;
     process.env.NODE_ENV = "test";
@@ -232,6 +237,14 @@ async function main(): Promise<void> {
       const checks = (await raw.$queryRawUnsafe<Row[]>(`SELECT conname::text AS n FROM pg_constraint WHERE conname IN ('sourcing_products_values_check','staff_permissions_permission_check') ORDER BY 1`)).map((r) => r.n);
       assert.deepEqual(checks, ["sourcing_products_values_check", "staff_permissions_permission_check"]);
     });
+
+    if (process.argv.includes("--inquiries")) {
+      const { testSourcingInquiries } = await import("./test-sourcing-inquiries-db");
+      await testSourcingInquiries({ db, test, must, expectFail, files, http, factory, CO, OTHER_CO, ADMIN,
+        C1, C2, STAFF_N, STAFF_R, STAFF_X, AGENT, BANNED, CAT1, otherCategory: otherCats[0].id });
+      await prisma.$disconnect();
+      return;
+    }
 
     await test("M 每家公司 5 个默认分类，顺序和名字对；连跑两遍不多放", async () => {
       for (const co of [CO, OTHER_CO]) {
@@ -719,9 +732,9 @@ async function main(): Promise<void> {
     await admin.$disconnect();
     rmSync(imagesDir, { recursive: true, force: true });
   }
-
-  console.log(`\n通过 ${passes}，失败 ${failures}`);
-  process.exit(failures > 0 ? 1 : 0);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().then(() => {
+  console.log(`\n通过 ${passes}，失败 ${failures}`);
+  process.exit(failures > 0 ? 1 : 0);
+}).catch((e) => { console.error(e); process.exit(1); });

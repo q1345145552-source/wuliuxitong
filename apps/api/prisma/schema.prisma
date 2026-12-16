@@ -2379,6 +2379,7 @@ model SourcingProduct {
   factory  SourcingFactory        @relation(fields: [manufacturerId], references: [id])
   category SourcingCategory       @relation(fields: [categoryId], references: [id])
   images   SourcingProductImage[]
+  inquiries SourcingInquiry[]
 
   @@index([companyId, status, listedAt])
   @@index([companyId, createdBy])
@@ -2398,4 +2399,52 @@ model SourcingProductImage {
 
   @@index([productId, sortOrder])
   @@map("sourcing_product_images")
+}
+
+// 工厂货源询价。迁移另有进行中产品的部分唯一索引和类型约束。
+model SourcingInquiry {
+  id            String    @id @default(cuid())
+  companyId     String    @map("company_id")
+  clientId      String    @map("client_id")
+  type          String
+  productId     String?   @map("product_id")
+  qty           Int?
+  description   String?
+  status        String    @default("open")
+  claimedBy     String?   @map("claimed_by")
+  claimedAt     DateTime? @map("claimed_at")
+  cancelledAt   DateTime? @map("cancelled_at")
+  cancelReason  String?   @map("cancel_reason")
+  cancelledBy   String?   @map("cancelled_by")
+  clientReadAt  DateTime? @map("client_read_at")
+  staffReadAt   DateTime? @map("staff_read_at")
+  lastMessageAt DateTime  @map("last_message_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  product  SourcingProduct? @relation(fields: [productId], references: [id], onDelete: Restrict)
+  messages SourcingInquiryMessage[]
+
+  @@index([companyId, status, lastMessageAt])
+  @@index([companyId, clientId, createdAt])
+  @@map("sourcing_inquiries")
+}
+
+model SourcingInquiryMessage {
+  id         String   @id @default(cuid())
+  companyId  String   @map("company_id")
+  inquiryId  String   @map("inquiry_id")
+  senderId   String   @map("sender_id")
+  senderRole String   @map("sender_role")
+  senderName String?  @map("sender_name")
+  kind       String   @default("text")
+  content    String?
+  imagePath  String?  @map("image_path")
+  quoteId    String?  @map("quote_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  inquiry SourcingInquiry @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+
+  @@index([inquiryId, createdAt])
+  @@map("sourcing_inquiry_messages")
 }
