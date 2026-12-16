@@ -26,8 +26,8 @@ async function main() {
   assert.deepEqual(units.map(u => messages.th[source.unitKey(u)]), ["ชิ้น", "ชุด", "กล่อง", "กิโลกรัม", "เมตร"]);
   const newYear = "2025-12-31T17:00:00Z";
   assert.equal(source.factoryAge(2015, new Date(newYear)), 11);
-  assert.match(source.priceDate(newYear, "th"), /2569/);
-  assert.match(source.priceDate(newYear, "en"), /2026/);
+  assert.equal(source.priceDate(newYear, "th"), "1 ม.ค. 2026");
+  assert.equal(source.priceDate(newYear, "en"), "1 Jan 2026");
   assert.equal(source.qtyProblem("499", 500), "clearanceQtyBelowMin");
   assert.equal(source.qtyProblem("500", 500), null);
   assert.equal(source.qtyProblem("2147483648", 1), "sourceMax");

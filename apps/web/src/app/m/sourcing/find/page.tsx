@@ -1,6 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
+import { inquiryPath } from "../../sourcing-orders-data";
 import { useLanguage } from "../../language-provider";
 import { fill } from "../../clearance-data";
 import { ChatImageError, prepareChatImage, type ChatImage } from "../../messages/chat-image";
@@ -16,7 +18,7 @@ export default function FindPage() {
   const [qty, setQty] = useState("");
   const [error, setError] = useState<MessageKey | null>(null);
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState("");
   const lock = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
   const issue = qty ? qtyProblem(qty, 1) : null;
@@ -51,8 +53,8 @@ export default function FindPage() {
     setBusy(true);
     setError(null);
     try {
-      await findProducts(images, description, qty);
-      setSent(true);
+      const { item } = await findProducts(images, description, qty);
+      setSent(item.id);
       setImages([]);
     } catch (e) {
       setError(failure(e).key);
@@ -62,7 +64,12 @@ export default function FindPage() {
     }
   }
 
-  if (sent) return <main className={s.content}><section role="status" className={s.empty}><h2>{t("sourceDone")}</h2></section></main>;
+  if (sent) return <main className={s.content}>
+    <section role="status" className={s.empty}>
+      <h2>{t("sourceDone")}</h2>
+      <Link href={inquiryPath(sent)} className={`${s.primaryButton} ${styles.openChat}`}>{t("sourceOpenChat")}</Link>
+    </section>
+  </main>;
   return <main className={s.content}>
     <form className={styles.form} noValidate onSubmit={event => { event.preventDefault(); void submit(); }}>
       <input hidden type="file" accept="image/*" multiple ref={picker} disabled={busy} onChange={event => {

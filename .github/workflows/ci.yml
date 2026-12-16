@@ -539,6 +539,8 @@ jobs:
         run: npm run test:mobile-clearance
       - name: Test mobile factory sourcing
         run: npm run test:mobile-sourcing
+      - name: Test mobile sourcing inquiries and quotes
+        run: npm run test:mobile-sourcing-orders
       # 第 76 轮（2026-12-15）App 尾货：我的询单（状态、冻结倒计时、未读）、询单对话（沿用消息页组件，客服只叫 Double H、没有关联运单、菜单只有复制、
       # 系统提示居中、账单卡片、结束的只能看）、我的账单（分组、确认只在截止前、防连点、拒绝原因换成泰 / 英文、复制账号）、
       # 账单图片（全泰语、泰文换行不拆字、10 件不截断、作废 / 失效标出）；不碰原来的消息、通知和它们的未读数

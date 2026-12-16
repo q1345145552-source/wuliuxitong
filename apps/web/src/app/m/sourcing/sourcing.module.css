@@ -12,3 +12,19 @@
 .photos div { position: relative; }
 .photos img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; }
 .photos div button { position: absolute; top: 2px; right: 2px; width: 36px; height: 36px; border: 0; border-radius: 50%; background: #172838cc !important; color: white !important; font-size: 22px; }
+
+.quote { overflow-wrap: anywhere; }
+.quote dd { white-space: pre-wrap; }
+.steps { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+.steps li { position: relative; padding: 0 0 15px 22px; color: #697d8d; display: flex; flex-wrap: wrap; gap: 2px 8px; justify-content: space-between; }
+.steps li::before { content: ""; position: absolute; left: 4px; top: 10px; bottom: -10px; width: 2px; background: #dee6ec; }
+.steps li:last-child::before { display: none; }
+.steps li:last-child { padding-bottom: 0; }
+.steps li::after { content: ""; position: absolute; left: 0; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: #dee6ec; }
+.steps li[data-reached="true"] { color: #24394e; }
+.steps li[data-reached="true"]::after, .steps li[data-reached="true"]:not([aria-current])::before { background: #a2622a; }
+.steps li[aria-current] { font-weight: 700; color: #8a5525; }
+.steps time { font-size: 12px; }
+.track { display: block; margin-top: 16px; padding: 12px; border-radius: 10px; background: #f6ecdf; color: #75441a !important; font-weight: 600; }
+
+.openChat { display: inline-block; text-decoration: none; text-align: center; }

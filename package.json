@@ -146,6 +146,7 @@
     "test:mobile-home-banner": "tsx scripts/test-mobile-home-banner.ts",
     "test:mobile-clearance": "tsx scripts/test-mobile-clearance.ts",
     "test:mobile-sourcing": "tsx scripts/test-mobile-sourcing.ts",
+    "test:mobile-sourcing-orders": "tsx scripts/test-mobile-sourcing-orders.ts",
     "test:mobile-clearance-orders": "tsx scripts/test-mobile-clearance-orders.ts",
     "test:mobile-chat-composer": "tsx scripts/test-mobile-chat-composer.ts",
     "test:mobile-chat-caret": "tsx scripts/test-mobile-chat-caret.ts",

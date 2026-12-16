@@ -2,6 +2,8 @@
 
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { inquiryPath } from "../../../sourcing-orders-data";
 import { useLanguage } from "../../../language-provider";
 import { navigateWithTransition } from "../../../mobile-shell";
 import { ServiceIcon } from "../../../home-art";
@@ -32,7 +34,7 @@ function Product({ id }: { id: string }) {
   const [problem, setProblem] = useState<Problem | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState("");
   const sending = useRef(false);
 
   useEffect(() => {
@@ -90,8 +92,8 @@ function Product({ id }: { id: string }) {
     setConfirming(false);
     setProblem(null);
     try {
-      await inquire(id, Number(qty), note);
-      setSent(true);
+      const { item } = await inquire(id, Number(qty), note);
+      setSent(item.id);
     } catch (error) {
       const reason = failure(error);
       if (reason.key === "clearanceOffline") setState("offline");
@@ -117,7 +119,7 @@ function Product({ id }: { id: string }) {
     <div className={s.buyBar}>
       {sent ? <div className={s.buyDone}>
         <p role="status">{t("sourceSent")}</p>
-        <button className={s.primaryButton} onClick={back}>{t("sourceView")}</button>
+        <Link href={inquiryPath(sent)} className={`${s.primaryButton} ${styles.openChat}`}>{t("sourceOpenChat")}</Link>
       </div> : <>
         <details className={styles.note}>
           <summary>{t("sourceNote")}</summary>

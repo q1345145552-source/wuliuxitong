@@ -266,7 +266,11 @@ function paint(ctx: Ctx, text: ReturnType<typeof billImageText>, images: Array<H
 
 /** The bill as a PNG. Waits for the font, the logo and every product picture first (a picture that fails shows "no image"). */
 export async function renderBillImage(bill: BillDetail, customerCode: string): Promise<Blob> {
-  const text = billImageText(bill, customerCode);
+  return renderDocumentImage(billImageText(bill, customerCode));
+}
+
+// Quotes use the same two-pass Thai table, with payment terms in the footer box.
+export async function renderDocumentImage(text: ReturnType<typeof billImageText>): Promise<Blob> {
   const [, logo, ...images] = await Promise.all([fontsReady(), loadImage(BILL_IMAGE_LOGO), ...text.lines.map(line => line.image ? loadImage(line.image) : Promise.resolve(null))]);
   const scratch = document.createElement("canvas");
   scratch.width = BILL_IMAGE_WIDTH; scratch.height = 10;
@@ -287,6 +291,10 @@ export async function renderBillImage(bill: BillDetail, customerCode: string): P
  */
 export async function saveBillImage(bill: BillDetail, customerCode: string): Promise<void> {
   const blob = await renderBillImage(bill, customerCode);
+  downloadDocumentImage(blob, bill);
+}
+
+export function downloadDocumentImage(blob: Blob, bill: { billNo: string }) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url; link.download = billImageFileName(bill.billNo); link.rel = "noopener"; link.style.display = "none";

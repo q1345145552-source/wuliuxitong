@@ -96,7 +96,7 @@ export function parseInquiryMessage(raw: unknown): InquiryMessage {
   };
 }
 
-export function mergeInquiryMessages(previous: InquiryMessage[], incoming: InquiryMessage[]) {
+export function mergeInquiryMessages<T extends { id: string; createdAt: string }>(previous: T[], incoming: T[]) {
   const byId = new Map(previous.map(message => [message.id, message]));
   incoming.forEach(message => byId.set(message.id, message));
   return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));

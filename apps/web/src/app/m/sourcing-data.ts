@@ -1,4 +1,5 @@
 import { clearanceUnitKey } from "./clearance-data";
+import { bangkokDateTime } from "./clearance-orders-data";
 import { bannerImageUrl as imageUrl } from "./home-banner-data";
 import type { Language, MessageKey } from "./i18n";
 import type { ChatImage } from "./messages/chat-image";
@@ -18,6 +19,7 @@ type Details = {
 export type Detail = Product & Details;
 export const yuan = (fen: number) => `¥${(fen / 100).toFixed(2)}`;
 export function unitKey(unit: string, qty = 1): MessageKey {
+  if (unit === "item") return qty === 1 ? "sourceItem" : "sourceItems";
   if (unit === "set") return qty === 1 ? "sourceSet" : "sourceSets";
   return unit === "meter" ? "sourceMeter" : clearanceUnitKey(unit, qty);
 }
@@ -26,8 +28,7 @@ export function factoryAge(year: number, now = new Date()) {
   return Number(now.toLocaleDateString("en-US", { year: "numeric", timeZone: zone })) - year;
 }
 export function priceDate(value: string, language: Language) {
-  return new Date(value).toLocaleDateString(language === "th" ? "th-TH" : "en-GB",
-    { day: "numeric", month: "short", year: "numeric", timeZone: zone });
+  return bangkokDateTime(value, language, false);
 }
 export const MAX_QTY = 2_147_483_647;
 export function qtyProblem(raw: string, min: number): MessageKey | null {
@@ -92,12 +93,12 @@ export async function fetchProduct(id: string, signal: AbortSignal): Promise<Det
     images: item.images.map(imageUrl).filter((url): url is string => !!url) };
 }
 export function inquire(productId: string, qty: number, description: string) {
-  return requestMobileApi("/client/sourcing-inquiries/create", {
+  return requestMobileApi<{ item: { id: string } }>("/client/sourcing-inquiries/create", {
     method: "POST", body: JSON.stringify({ productId, qty, description: description.trim() }),
   });
 }
 export function findProducts(images: ChatImage[], description: string, qty: string) {
-  return requestMobileApi("/client/sourcing-inquiries/find", {
+  return requestMobileApi<{ item: { id: string } }>("/client/sourcing-inquiries/find", {
     method: "POST", body: JSON.stringify({ images: images.map(({ mime, base64 }) => ({ mime, base64 })),
       description: description.trim(), qty: qty ? Number(qty) : undefined }),
   });
