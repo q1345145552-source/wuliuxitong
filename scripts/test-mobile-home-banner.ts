@@ -3,7 +3,7 @@
  * fake React (hooks, timers, images, pointer events); no browser, no server, no database.
  * - No images / failed or malformed request / still loading: the original banner, exactly as passed in.
  * - One image: no dots, never scrolls. Three: every 4 s, loops, swipe, dots, held / background / reduced motion stop it.
- * - Links only to eight fixed /m pages (round 75 added clearance); unknown keys and web addresses are not links; a swipe never opens a link.
+ * - Links only to nine fixed /m pages (round 75 added clearance); unknown keys and web addresses are not links; a swipe never opens a link.
  * - A broken image leaves the carousel; all broken = original banner. Thai and English screen-reader labels.
  */
 import assert from "node:assert/strict";
@@ -157,10 +157,10 @@ async function mount(response: unknown, loadAll = true) {
 }
 
 async function main() {
-  // ---------- links: eight fixed pages (round 75 added clearance), nothing else ----------
+  // ---------- links: nine fixed pages (round 75 added clearance), nothing else ----------
   const expected: Record<string, string> = {
     orders: "/m/orders", chinaWarehouse: "/m/china-warehouse", addresses: "/m/addresses", prealert: "/m/prealert",
-    chat: "/m/messages", notifications: "/m/notifications", account: "/m/account", clearance: "/m/clearance",
+    chat: "/m/messages", notifications: "/m/notifications", account: "/m/account", clearance: "/m/clearance", sourcing: "/m/sourcing",
   };
   assert.deepEqual(bannerLinks.APP_BANNER_LINK_TARGETS.filter(key => key !== "none"), Object.keys(expected), "every key in the shared list has a page");
   for (const [key, path] of Object.entries(expected)) {
@@ -318,7 +318,7 @@ assert.equal(images.length, 1); assert.equal(images[0].src, "/images/one.jpg");
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ \.bannerTrack/);
   assert.equal(banner.BANNER_INTERVAL_MS, 4000);
 
-  console.log("mobile home banner: fallback (none / failed / slow / malformed / all broken), 1 image static, 3 images 4s loop + swipe + dots + hold/background/reduced motion, 8 fixed links only, swipe never opens, Thai/English labels");
+  console.log("mobile home banner: fallback (none / failed / slow / malformed / all broken), 1 image static, 3 images 4s loop + swipe + dots + hold/background/reduced motion, 9 fixed links only, swipe never opens, Thai/English labels");
 }
 
 main().catch(error => { console.error("Mobile home banner checks failed:", error); process.exitCode = 1; });

@@ -5,6 +5,7 @@ export const mobileServices = [
   { path: "china-warehouse", key: "chinaWarehouseEntry", icon: "warehouse", tone: "blue", open: true },
   // Round 75: clearance section (its own pages under /m/clearance; the product list is open to signed-out visitors too).
   { path: "clearance", key: "clearance", icon: "clearance", tone: "green", open: true },
+  { path: "sourcing", key: "sourcing", icon: "factory", tone: "gold", open: true },
   { path: "bills", key: "bills", icon: "bills", tone: "blue", open: false },
   { path: "addresses", key: "addresses", icon: "addresses", tone: "green", open: true },
   { path: "prealert", key: "prealert", icon: "prealert", tone: "gold", open: true },

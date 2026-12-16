@@ -1,0 +1,14 @@
+.detail { padding-bottom: calc(260px + env(safe-area-inset-bottom, 0px)); }
+.factory { display: flex; align-items: center; gap: 10px; padding: 14px; background: #fff; border: 1px solid #e2e8ed; border-radius: 14px; font-size: 14px; line-height: 1.6; }
+.factory svg { flex: none; width: 26px; color: #a96f37; }
+.note { margin-bottom: 6px; font-size: 14px; }
+.note summary { cursor: pointer; padding: 8px 0; }
+.form { display: grid; gap: 14px; padding: 16px; background: #fff; border: 1px solid #e2e8ed; border-radius: 16px; }
+.form label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
+.form label + span { margin-top: -10px; text-align: end; }
+.form input, .form textarea, .note textarea { display: block; width: 100%; min-width: 0; padding: 10px; border-radius: 10px; border: 1px solid #cbd6e0; font: inherit; font-size: 16px; font-weight: 400; line-height: 1.5; background: white; color: #24394e; resize: none; }
+.form input[hidden] { display: none; }
+.photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.photos div { position: relative; }
+.photos img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; }
+.photos div button { position: absolute; top: 2px; right: 2px; width: 36px; height: 36px; border: 0; border-radius: 50%; background: #172838cc !important; color: white !important; font-size: 22px; }

@@ -6,6 +6,7 @@ import { MOBILE_CUSTOMER_CHANGED, readCustomerSession } from "./customer-session
 import { HomeQueryProvider } from "./home-query-provider";
 import { OrdersStateProvider } from "./orders-state";
 import { RecentOrdersProvider } from "./recent-orders-state";
+import { SourcingProvider } from "./sourcing/state";
 import { DemoStateProvider } from "./demo-state";
 
 // Reset the entire customer subtree, including page-local state and preserved routes.
@@ -32,5 +33,9 @@ export function CustomerMemoryBoundary({ children }: { children: ReactNode }) {
     };
   }, []);
   if (pathname === "/m/login") return children;
-  return <HomeQueryProvider key={generation}><DemoStateProvider><OrdersStateProvider><RecentOrdersProvider>{children}</RecentOrdersProvider></OrdersStateProvider></DemoStateProvider></HomeQueryProvider>;
+  // Retain the product list only while browsing this section, inside the account reset boundary.
+  const sourcing = pathname === "/m/sourcing" || pathname.startsWith("/m/sourcing/");
+  return <HomeQueryProvider key={generation}><DemoStateProvider><OrdersStateProvider><RecentOrdersProvider>
+    {sourcing ? <SourcingProvider>{children}</SourcingProvider> : children}
+  </RecentOrdersProvider></OrdersStateProvider></DemoStateProvider></HomeQueryProvider>;
 }

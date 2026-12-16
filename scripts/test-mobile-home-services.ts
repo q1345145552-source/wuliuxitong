@@ -11,12 +11,12 @@ import { mobileServices } from "../apps/web/src/app/m/services";
 const root = "apps/web/src/app/m/";
 const closed = ["bills", "recharge", "consolidation", "containers"];
 const placeholders = [...closed, "ledger"];
-const open = ["orders", "china-warehouse", "clearance", "addresses", "prealert"];
+const open = ["orders", "china-warehouse", "clearance", "sourcing", "addresses", "prealert"];
 
-// Nine services: insert the warehouse second, clearance third (round 75), remove ledger, preserve every other entry.
-assert.deepEqual(mobileServices.map(service => service.path), ["orders", "china-warehouse", "clearance", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
-assert.deepEqual(mobileServices.map(service => service.key), ["tracking", "chinaWarehouseEntry", "clearance", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
-assert.deepEqual(mobileServices.map(service => service.icon), ["tracking", "warehouse", "clearance", "bills", "addresses", "prealert", "recharge", "consolidation", "road"]);
+// Ten services: insert the warehouse second, clearance third (round 75), remove ledger, preserve every other entry.
+assert.deepEqual(mobileServices.map(service => service.path), ["orders", "china-warehouse", "clearance", "sourcing", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
+assert.deepEqual(mobileServices.map(service => service.key), ["tracking", "chinaWarehouseEntry", "clearance", "sourcing", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
+assert.deepEqual(mobileServices.map(service => service.icon), ["tracking", "warehouse", "clearance", "factory", "bills", "addresses", "prealert", "recharge", "consolidation", "road"]);
 assert.deepEqual(mobileServices.filter(service => !service.open).map(service => service.path), closed);
 assert.deepEqual(mobileServices.filter(service => service.open).map(service => service.path), open);
 
@@ -38,7 +38,7 @@ assert.match(readFileSync(root + "mobile-shell.tsx", "utf8"), /mobileServices\.f
 const shell = readFileSync(root + "mobile-shell.tsx", "utf8");
 assert.match(shell, /pathname === "\/m\/ledger" \? "ledger"/);
 assert.match(shell, /pathname === "\/m\/china-warehouse" \? "chinaWarehouseTitle"/);
-assert.deepEqual(mobileServices.map(service => service.tone), ["gold", "blue", "green", "blue", "green", "gold", "blue", "gold", "blue"]);
+assert.deepEqual(mobileServices.map(service => service.tone), ["gold", "blue", "green", "gold", "blue", "green", "gold", "blue", "gold", "blue"]);
 
 // Render the real home page in both languages.
 const webRequire = createRequire(resolve("apps/web/package.json"));
@@ -100,7 +100,7 @@ for (const language of ["th", "en"] as const) {
   const html = renderHome(language);
   const items = gridItems(html);
   assert.ok(!items.join("").includes(messages[language].ledger), "Ledger has no home entry");
-  assert.equal(items.length, 9, "All nine services stay on the home page");
+  assert.equal(items.length, 10, "All ten services stay on the home page");
   mobileServices.forEach((service, index) => {
     const item = items[index];
     const label = `<span>${messages[language][service.key]}</span>`;

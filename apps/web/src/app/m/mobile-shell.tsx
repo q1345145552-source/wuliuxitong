@@ -157,7 +157,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
   const isPrivacy = pathname === "/m/privacy";
   const lastPath = useRef(pathname);
   const privacyFrom = useRef<string | null>(null);
-  // Round 75: a signed-out visitor browsing the clearance list (the only public page besides privacy).
+  // Round 75: a signed-out visitor browsing a public product list.
   const guest = access.guest;
   const guestFrom = useRef<string | null>(null);
   const unread = useChatUnread(pathname, access.state === "allowed" && !isPrivacy && !guest);
@@ -169,7 +169,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (pathname !== lastPath.current) {
       if (pathname === "/m/privacy") privacyFrom.current = lastPath.current;
-      if (pathname === "/m/clearance") guestFrom.current = lastPath.current;
+      if (pathname === "/m/clearance" || pathname === "/m/sourcing") guestFrom.current = lastPath.current;
       lastPath.current = pathname;
     }
     if (pathname === "/m/privacy") { setReady(true); return; }
@@ -180,7 +180,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
       return;
     }
     if (access.state !== "allowed") { setReady(false); return; }
-    // A guest on the clearance list: no home page underneath (home needs sign-in); signing in starts over like the login page.
+    // A guest on a public product list: no home page underneath (home needs sign-in); signing in starts over like the login page.
     if (guest) {
       initialized.current = false;
       pendingEntry.current = null;
@@ -334,7 +334,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
 
   return <NotificationProvider allowed={access.state === "allowed" && !isPrivacy && !isLogin && !guest}><div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
     <div className={styles.top} data-dh-bar="">
-      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && pathname !== "/m/china-warehouse" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && !pathname.startsWith("/m/clearance") && <div className={styles.demo}>{t("demo")}</div>}
+      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && pathname !== "/m/china-warehouse" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && !pathname.startsWith("/m/sourcing") && !pathname.startsWith("/m/clearance") && <div className={styles.demo}>{t("demo")}</div>}
       {/* Round 79: one slim bar (same as the chat page's, messages/page.tsx). Home: H mark + brand; other tabs: title only;
           deeper pages: back + title (the inquiry chat covers it with its own, as before). The chat page draws its own; the login page has none
           and carries its own language switch. */}
@@ -345,7 +345,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
           : <div className={styles.bar} aria-hidden="true" style={{ visibility: "hidden" }} />
         : !isLogin && <header className={styles.bar}>
         <button type="button" disabled={!ready} aria-label={t("back")} onClick={goBack}><ArrowLeft aria-hidden="true" /></button>
-        <h1>{t(pathname === "/m/china-warehouse" ? "chinaWarehouseTitle" : pathname === "/m/ledger" ? "ledger" : pathname.startsWith("/m/clearance/bills/") ? "clearanceBillTitle" : pathname.startsWith("/m/clearance/inquiries/") ? "clearanceChatTitle" : pathname.startsWith("/m/clearance/products/") ? "clearanceProductTitle" : pathname.startsWith("/m/clearance") ? "clearance" : mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h1>
+        <h1>{t(pathname === "/m/sourcing/find" ? "sourceFind" : pathname.startsWith("/m/sourcing/") ? "sourcing" : pathname === "/m/china-warehouse" ? "chinaWarehouseTitle" : pathname === "/m/ledger" ? "ledger" : pathname.startsWith("/m/clearance/bills/") ? "clearanceBillTitle" : pathname.startsWith("/m/clearance/inquiries/") ? "clearanceChatTitle" : pathname.startsWith("/m/clearance/products/") ? "clearanceProductTitle" : pathname.startsWith("/m/clearance") ? "clearance" : mobileServices.find((service) => pathname === `/m/${service.path}`)?.key ?? (pathname === "/m/account/password" ? "security" : pathname.startsWith("/m/orders/") ? "timeline" : pathname === "/m/prealert/review" ? "reviewTitle" : isPrivacy ? "privacyTitle" : "notFound"))}</h1>
       </header>}
     </div>
     {access.state === "error" ? <main className={styles.sessionStatus}>
