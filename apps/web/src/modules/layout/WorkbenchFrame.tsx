@@ -1,10 +1,12 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import type { AuthRole } from "../../auth/auth-session";
 import RoleShell from "./RoleShell";
 import { useClearanceLang, type ClearanceMsgKey } from "../clearance-admin/i18n";
+import { billMenu, billTitles, type BillLanguage } from "../customer-bills/navigation";
+import { WebBillLanguage } from "../customer-bills/web-language";
 
 /**
  * 工作台外壳挂在根布局上（2026-09-16 导航根治）。
@@ -92,26 +94,28 @@ const CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
   "/staff/clearance/payment-account": "accountTitle",
 };
 
-export function resolveWorkbench(pathname: string): { allowedRole: AuthRole[]; title: string } | null {
+export function resolveWorkbench(pathname: string, billLanguage: BillLanguage = "zh"): { allowedRole: AuthRole[]; title: string } | null {
   const segments = pathname.split("/").filter(Boolean);
   const allowedRole = segments[0] ? SHELL_ROLES[segments[0]] : undefined;
   if (!allowedRole) return null;
   const normalized = `/${segments.join("/")}`;
   // 查不到（例如打错地址落到 404）就拿最后一段兜底，外壳照样在
-  const title = PAGE_TITLES[normalized] ?? segments[segments.length - 1];
+  const title = normalized === billMenu.href ? billTitles[billLanguage] : PAGE_TITLES[normalized] ?? segments[segments.length - 1];
   return { allowedRole, title };
 }
 
 export default function WorkbenchFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "";
-  const workbench = resolveWorkbench(pathname);
+  const [language, setLanguage] = useState<BillLanguage>("zh");
+  const workbench = resolveWorkbench(pathname, language);
   const { t: clearanceT } = useClearanceLang();
   if (!workbench) return <>{children}</>;
   const clearanceKey = CLEARANCE_TITLE_KEYS[`/${pathname.split("/").filter(Boolean).join("/")}`];
   const title = clearanceKey ? clearanceT(clearanceKey) : workbench.title;
   return (
-    <RoleShell allowedRole={workbench.allowedRole} title={title} variant="a3">
-      {children}
+    <RoleShell allowedRole={workbench.allowedRole} title={title} variant="a3"
+      menuLabels={{ [billMenu.id]: billTitles[language] }}>
+      <WebBillLanguage.Provider value={{ language, setLanguage }}>{children}</WebBillLanguage.Provider>
     </RoleShell>
   );
 }
