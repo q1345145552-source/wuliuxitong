@@ -11,6 +11,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import messages from "../apps/web/src/app/m/messages.json";
 import { safeMobileNext } from "../apps/web/src/app/m/customer-session";
+import * as requestDeadline from "../apps/web/src/modules/shared/request-deadline";
 import * as apiMessage from "../apps/api/src/modules/push-devices/message";
 import * as shared from "../packages/shared-types/push-path";
 
@@ -282,6 +283,7 @@ async function main() {
       window: { sessionStorage: { removeItem: () => undefined } },
       fetch: async (url: string) => { order.push(url); throw new TypeError("offline"); },
       require: (name: string) => name === "./push" ? { releasePushDevice: async () => { order.push("push"); assert.ok(session); } }
+        : name === "../../modules/shared/request-deadline" ? requestDeadline
         : name === "./customer-session" ? { readCustomerSession: () => session, clearCustomerSession: () => { order.push("clear"); session = null; } } : assert.fail(name),
     });
     await logout.logoutCustomer();

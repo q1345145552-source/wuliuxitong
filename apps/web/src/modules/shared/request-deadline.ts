@@ -25,3 +25,20 @@ export function createRequestDeadline(parent: AbortSignal | null | undefined, ms
   parent?.addEventListener("abort", abort, { once: true });
   return { signal: controller.signal, dispose };
 }
+
+/** 只用状态码时主动取消正文；不要等对端结束，也不让清理失败覆盖原来的结果。 */
+export async function discardResponseBody(response: Response): Promise<void> {
+  try { await response.body?.cancel(); } catch { /* Already closed or locked. */ }
+}
+
+/** 需要读响应体时在回调内读完，避免收到响应头就清除超时。 */
+export async function withRequestTimeout<T>(
+  ms: number, run: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal,
+): Promise<T> {
+  const request = createRequestDeadline(parent, ms);
+  try {
+    return await run(request.signal);
+  } finally {
+    request.dispose();
+  }
+}
