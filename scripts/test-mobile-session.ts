@@ -6,6 +6,8 @@ import { clearAuthSession, getOptionalSession, setAuthSession } from "../apps/we
 import { isCustomerSessionExpired, safeMobileNext } from "../apps/web/src/app/m/customer-session";
 import { MOBILE_SESSION_INVALID, MobileApiError, requestMobileApi } from "../apps/web/src/app/m/mobile-api";
 import * as customerSession from "../apps/web/src/app/m/customer-session";
+import * as requestDeadline from "../apps/web/src/modules/shared/request-deadline";
+import { checkAuthCompatibility } from "./mobile-auth-compat-check";
 
 // Run the actual hook with controlled React effects and browser/native lifecycle events.
 // No server, credentials, database changes or additional test packages are needed.
@@ -312,8 +314,11 @@ async function main() {
     globalThis.fetch = async () => Response.json({ code: "OK" });
     await fails("response");
     assert.ok(getOptionalSession());
-    globalThis.fetch = async () => Response.json({ message: "Any backend reason" }, { status: 401 });
+    let unread = 0;
+    const refused = () => new Response(new ReadableStream({ cancel() { unread++; } }), { status: 401 });
+    globalThis.fetch = async () => refused();
     await fails("invalid");
+    assert.equal(unread, 1, "401 must not leave a pending body behind");
     assert.equal(getOptionalSession(), null);
     assert.equal(invalidations, 2);
     console.log("✓ 401 invalidates; connection/server/permission/response errors retain login");
@@ -323,8 +328,9 @@ async function main() {
     globalThis.fetch = () => new Promise<Response>(resolve => { finish = resolve; });
     const pending = requestMobileApi("/client/brand");
     setAuthSession({ ...session(), role: "admin" });
-    finish(new Response(null, { status: 401 }));
+    finish(refused());
     await fails("changed", () => pending);
+    assert.equal(unread, 2, "Discard the old account's unread response without affecting the new session");
     assert.equal(getOptionalSession()?.role, "admin");
     assert.equal(invalidations, 2);
     console.log("✓ A delayed old response cannot log out a newly selected website account");
@@ -334,7 +340,8 @@ async function main() {
   }
 }
 
-void main().then(testAccessLifecycle).then(testLoginOutcomes).catch(error => { console.error(error); process.exitCode = 1; });
+void main().then(testAccessLifecycle).then(() => checkAuthCompatibility(testLoginOutcomes))
+  .catch(error => { console.error(error); process.exitCode = 1; });
 
 // Exercise the real login handler without a backend or stored credentials.
 async function testLoginOutcomes() {
@@ -342,35 +349,71 @@ async function testLoginOutcomes() {
     "\nexport { MobileLogin };", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
-  for (const outcome of ["success", "invalid", "network", "agent", "revoke-offline", "revoke-server"] as const) {
+  for (const outcome of [
+    "success", "leave", "privacy", "switch", "logout", "other-tab", "after-save",
+    "storage-blocked", "storage-read", "storage-full", "invalid", "rate-limit", "network",
+    "staff", "agent", "revoke-offline", "revoke-server",
+  ] as const) {
     let error: unknown = null;
     let saved: unknown = null;
     let cleared = false;
     let destination = "";
     const calls: string[] = [];
+    const storage = new Map<string, string>();
+    let failRead = false;
+    const win = Object.assign(new EventTarget(), { location: { pathname: "/m/login", search: "" },
+      localStorage: {
+        getItem: (key: string) => {
+          if (failRead) { failRead = false; throw new Error("Storage unavailable"); }
+          return storage.get(key) ?? null;
+        },
+        setItem: (key: string, value: string) => {
+          if (outcome === "storage-blocked") throw new Error("Storage unavailable");
+          storage.set(key, value);
+        },
+        removeItem: (key: string) => storage.delete(key),
+      },
+    });
+    let transition = () => {};
+    let unmount = () => {};
+    let loginSignal: AbortSignal | null = null;
+    let finish!: () => void;
+    const delayed = ["leave", "privacy", "switch", "logout", "other-tab"].includes(outcome);
+    const bodyReady = new Promise<void>(resolve => { finish = resolve; });
+    let cancelled = 0;
+    const unread = (status: number) => new Response(new ReadableStream({ cancel() { cancelled++; } }), { status });
     const exports: any = {};
     let stateIndex = 0;
     const jsx = (type: unknown, props: any) => ({ type, props });
-    const user = { id: "customer-code", companyId: "test", role: "client",
+    const user = { id: "customer-code", companyId: "test", role: outcome === "staff" ? "staff" : "client",
       get name(): never { throw new Error("Login must not read the internal customer name"); } };
     runInNewContext(source, {
-      exports, AbortSignal, SyntaxError,
-      window: { location: { search: "" } }, URLSearchParams,
-      fetch: async (url: string) => {
+      exports, AbortSignal, AbortController, SyntaxError, crypto,
+      window: win, URLSearchParams,
+      fetch: async (url: string, init: RequestInit) => {
+        assert.equal(init.method, "POST");
+        assert.equal(init.signal?.aborted, false);
+        if (url === "/auth/logout") assert.equal(new Headers(init.headers).get("Authorization"), "Bearer test-only");
         calls.push(url);
         if (url === "/auth/logout") {
           if (outcome === "revoke-offline") throw new TypeError("Offline");
-          return { ok: outcome !== "revoke-server" };
+          return unread(outcome === "revoke-server" ? 503 : 200);
         }
+        loginSignal = init.signal!;
         assert.ok(cleared, "Clear the previous identity before attempting login");
         if (outcome === "network") throw new TypeError("Offline");
-        return { ok: outcome !== "invalid", status: 401,
-          json: async () => ({ data: { token: "test-only", user,
-            brand: ["agent", "revoke-offline", "revoke-server"].includes(outcome) ? {} : null } }) };
+        if (outcome === "rate-limit" || outcome === "invalid") return unread(outcome === "invalid" ? 401 : 429);
+        return { ok: true, status: 200, json: async () => {
+          if (delayed) await bodyReady; // Deliberately ignore abort, as a late transport callback might.
+          if (outcome === "storage-read") failRead = true;
+          return { data: { token: "test-only", user,
+            brand: ["agent", "revoke-offline", "revoke-server"].includes(outcome) ? {} : null } };
+        } };
       },
       require: (name: string) => {
         if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
         if (name === "react") return {
+          useLayoutEffect: (effect: () => () => void) => { unmount = effect(); },
           useState: (initial: unknown) => {
             const index = stateIndex++;
             return [index === 0 ? "customer-code" : index === 1 ? "test-password" : initial,
@@ -383,28 +426,88 @@ async function testLoginOutcomes() {
           useSearchParams: () => new URLSearchParams(),
         };
         if (name === "../language-provider") return { useLanguage: () => ({ t: (key: string) => key }) };
+        if (name === "../../../modules/shared/request-deadline") return requestDeadline;
+        if (name === "../../../auth/auth-session") return { getOptionalSession: () => saved, AUTH_SESSION_STORAGE_KEY: "auth_session_v1" };
         if (name === "../customer-session") return {
-          clearCustomerSession: () => { cleared = true; }, safeMobileNext,
-          saveCustomerSession: (session: unknown) => { saved = session; },
+          MOBILE_CUSTOMER_CHANGED: customerSession.MOBILE_CUSTOMER_CHANGED,
+          clearCustomerSession: () => { cleared = true; win.dispatchEvent(new Event(customerSession.MOBILE_CUSTOMER_CHANGED)); }, safeMobileNext,
+          saveCustomerSession: (session: unknown) => {
+            if (outcome !== "storage-full") saved = session;
+            win.dispatchEvent(new Event(customerSession.MOBILE_CUSTOMER_CHANGED));
+          },
         };
         if (name === "lucide-react") return {};
         // Round 79: the login page draws the shared language switch itself (the shell's language bar is gone).
-        if (name === "../mobile-shell") return { LanguageSwitch: () => null, navigateWithTransition(kind: string, navigate: () => void) { assert.equal(kind, "tab"); navigate(); } };
+        if (name === "../mobile-shell") return { LanguageSwitch: () => null, navigateWithTransition(kind: string, navigate: () => void) {
+          if (kind === "forward" && outcome === "privacy") return; // Even before the page actually changes.
+          assert.equal(kind, "tab");
+          if (outcome === "after-save") transition = navigate;
+          else navigate();
+        } };
         if (name.endsWith(".css")) return { default: {} };
         throw new Error(`Unexpected module: ${name}`);
       },
     });
     const tree = exports.MobileLogin();
     const form = tree.props.children.find((child: any) => child?.type === "form");
-    await form.props.onSubmit({ preventDefault() {} });
-    const expected = { success: null, invalid: "loginInvalid", network: "loginNetwork",
+    const pending = form.props.onSubmit({ preventDefault() {} });
+    if (delayed) {
+      await new Promise(resolve => setImmediate(resolve));
+      if (outcome === "leave") unmount();
+      if (outcome === "privacy") {
+        const link = tree.props.children.find((child: any) => child?.props?.children?.props?.href === "/m/privacy");
+        link.props.children.props.onClick({ button: 0, preventDefault() {} });
+      }
+      if (outcome === "switch") {
+        saved = { token: "new-session", role: "staff" };
+        win.dispatchEvent(Object.assign(new Event("storage"), { key: "auth_session_v1" }));
+      }
+      if (outcome === "logout") win.dispatchEvent(new CustomEvent(customerSession.MOBILE_CUSTOMER_CHANGED, { detail: "logout" }));
+      if (outcome === "other-tab") storage.set("double-h.login-attempt", "newer");
+      const before = saved;
+      finish();
+      await pending;
+      assert.equal(saved, before, outcome + ": stale login must not replace another identity or undo logout");
+      assert.equal(destination, "", outcome);
+      assert.equal(error, null, outcome);
+      if (outcome === "other-tab") assert.equal(storage.get("double-h.login-attempt"), "newer");
+      else assert.ok((loginSignal as AbortSignal | null)?.aborted, outcome);
+      if (outcome !== "leave") unmount();
+      continue;
+    }
+    await pending;
+    if (outcome.startsWith("storage-")) {
+      await new Promise(resolve => setImmediate(resolve)); // Background revocation if the server issued a token.
+      unmount();
+      assert.equal(error, "loginStorage", outcome);
+      assert.equal(saved, null);
+      assert.equal(destination, "");
+      assert.equal(storage.size, 0);
+      assert.deepEqual(calls, outcome === "storage-blocked" ? [] : ["/auth/login", "/auth/logout"]);
+      assert.equal(cancelled, outcome === "storage-blocked" ? 0 : 1);
+      continue;
+    }
+    if (outcome === "after-save") {
+      assert.ok(saved);
+      win.dispatchEvent(new Event("popstate"));
+      transition();
+      assert.equal(destination, "", "The user went back before the delayed transition");
+      unmount();
+      continue;
+    }
+    unmount();
+    assert.equal(storage.size, 0, "No attempt marker after completion");
+    assert.equal(cancelled, ["invalid", "rate-limit", "staff", "agent", "revoke-server"].includes(outcome) ? 1 : 0, outcome);
+    const expected = { success: null, invalid: "loginInvalid", "rate-limit": "loginTooMany", network: "loginNetwork", staff: "loginInvalid",
       agent: "loginAgentEntry", "revoke-offline": "loginServer", "revoke-server": "loginServer" };
-    assert.equal(error, expected[outcome], outcome);
+    assert.ok(outcome in expected);
+    assert.equal(error, expected[outcome as keyof typeof expected], outcome);
     assert.equal(destination, outcome === "success" ? "/m" : "");
     assert.deepEqual(saved ? JSON.parse(JSON.stringify(saved)) : null, outcome === "success" ?
       { userId: "customer-code", companyId: "test", role: "client", token: "test-only" } : null);
-    assert.deepEqual(calls, ["agent", "revoke-offline", "revoke-server"].includes(outcome) ?
+    assert.deepEqual(calls, ["staff", "agent", "revoke-offline", "revoke-server"].includes(outcome) ?
       ["/auth/login", "/auth/logout"] : ["/auth/login"]);
   }
   console.log("✓ Login ignores internal names; login outcomes remain unchanged; rejected-token revocation errors stay isolated");
+  console.log("✓ Unmount, privacy, account change and logout invalidate delayed login responses; unused response bodies released");
 }

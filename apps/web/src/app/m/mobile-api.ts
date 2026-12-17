@@ -1,4 +1,4 @@
-import { createRequestDeadline } from "../../modules/shared/request-deadline";
+import { createRequestDeadline, discardResponseBody } from "../../modules/shared/request-deadline";
 import { clearCustomerSession, isCustomerSessionExpired, readCustomerSession } from "./customer-session";
 
 export const MOBILE_SESSION_INVALID = "double-h:session-invalid";
@@ -47,9 +47,15 @@ export async function requestMobileApi<T>(path: `/client/${string}` | "/auth/cha
     } catch {
       throw new MobileApiError("connection");
     }
-    if (readCustomerSession()?.token !== session.token) throw new MobileApiError("changed");
+    if (readCustomerSession()?.token !== session.token) {
+      void discardResponseBody(response);
+      throw new MobileApiError("changed");
+    }
     // Server authentication failures are 401. 403 is permission denial, not session expiry.
-    if (response.status === 401) invalidateCustomerSession(session.token);
+    if (response.status === 401) {
+      void discardResponseBody(response);
+      invalidateCustomerSession(session.token);
+    }
     if (!response.ok) throw new MobileApiError("response", response.status, await refusalMessage(response));
     try {
       const body = await response.json();

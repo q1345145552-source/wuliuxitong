@@ -8,6 +8,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import messages from "../apps/web/src/app/m/messages.json";
 import { mobileServices } from "../apps/web/src/app/m/services";
+import * as requestDeadline from "../apps/web/src/modules/shared/request-deadline";
 
 type Language = "th" | "en";
 type Row = Record<string, any>;
@@ -96,6 +97,8 @@ assert.doesNotMatch(style, /\.header \{|\.brandDot|\.subHeader/);
 
 // Login page: its own language switch next to the mark (the real LanguageSwitch), both languages.
 const login = load("login/page.tsx", {
+  "../../../auth/auth-session": { getOptionalSession: () => null, AUTH_SESSION_STORAGE_KEY: "auth_session_v1" },
+  "../../../modules/shared/request-deadline": requestDeadline,
   "next/navigation": { useRouter: () => router, useSearchParams: () => new URLSearchParams() },
   "../language-provider": { useLanguage },
   "../mobile-shell": { LanguageSwitch: shell.LanguageSwitch },
