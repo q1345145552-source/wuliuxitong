@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 import { authHeaders, apiBaseUrl, apiRequest, parseApiResponse, fetchWithSession as fetch } from "../../services/core-api";
 import { beijingDate } from "../shared/beijing-date";
+import { createRequestDeadline } from "../shared/request-deadline";
 
 // ── Types ──
 
@@ -688,11 +689,12 @@ function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/tra
     setData(null);
     return watchTracking(async (signal, silent) => {
       if (changedAccount()) return;
+      const request = createRequestDeadline(signal, 20_000);
       let response: Response | undefined;
       try {
         response = await fetch(url, {
           headers: { ...authHeaders() }, cache: "no-store",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+          signal: request.signal,
         });
         const fresh = await parseApiResponse<TrackData>(response);
         if (signal.aborted || changedAccount()) return;
@@ -708,9 +710,10 @@ function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/tra
         // 断网时不闪屏；撤销后子单消失或已无权限时必须清掉旧内容。
         if (!silent || (response && [401, 403, 404].includes(response.status))) {
           setData(null);
-          setError(err instanceof Error ? err.message : "加载失败，请重试");
+          setError(request.signal.aborted ? "物流轨迹加载超时，请重试" : err instanceof Error ? err.message : "加载失败，请重试");
         }
       } finally {
+        request.dispose();
         if (!signal.aborted) setLoading(false);
       }
     }, {

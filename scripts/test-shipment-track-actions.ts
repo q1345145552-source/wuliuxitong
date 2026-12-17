@@ -2,6 +2,7 @@
 process.env.NODE_ENV = "test";
 process.env.DATABASE_URL = "postgresql://blocked:blocked@127.0.0.1:1/never";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import fs from "node:fs";
 import { customerTimeline } from "../apps/api/src/modules/shipments/customer-timeline";
 import path from "node:path";
@@ -282,6 +283,52 @@ async function main() {
   assert.equal(reads.length,3);
   stop();await finish();window.dispatchEvent(new Event("focus"));
   assert.ok(reads[2].aborted && unsubscribed);assert.equal(reads.length,3);assert.equal(timer,undefined);
+ });
+ check("兼容超时只取消本次请求；再次查询、关闭、已取消和正常结束均清理定时器及监听",async()=>{
+  const source = fs.readFileSync("apps/web/src/modules/shared/request-deadline.ts","utf8");
+  const js = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  const mod = {} as typeof import("../apps/web/src/modules/shared/request-deadline");
+  const timers = new Set<() => void>();
+  vm.runInNewContext(js, { exports: mod, AbortController, AbortSignal: {},
+    setTimeout(fn: () => void, ms: number) { assert.equal(ms, 20_000); timers.add(fn); return fn; },
+    clearTimeout(fn: () => void) { timers.delete(fn); },
+  });
+  const parent = new AbortController();
+  const start = () => mod.createRequestDeadline(parent.signal, 20_000);
+  const clean = () => {
+    assert.equal(timers.size, 0);
+    assert.equal(getEventListeners(parent.signal, "abort").length, 0);
+  };
+  const slow = start();
+  assert.equal(timers.size, 1);
+  for (const fire of timers) fire();
+  assert.ok(slow.signal.aborted && !parent.signal.aborted);
+  slow.dispose();
+  clean();
+  const retry = start();
+  assert.ok(!retry.signal.aborted);
+  retry.dispose();
+  clean();
+  const refreshing = start();
+  parent.abort();
+  assert.ok(refreshing.signal.aborted && !retry.signal.aborted);
+  clean();
+  assert.ok(start().signal.aborted);
+  clean();
+ });
+ check("旧浏览器缺少 AbortSignal.any 或 timeout，轨迹弹窗仍能发出查询",async()=>{
+  for (const method of ["any","timeout"] as const) {
+    const original = Object.getOwnPropertyDescriptor(AbortSignal, method);
+    if (original) Object.defineProperty(AbortSignal, method, { value: undefined });
+    try {
+      const requests: string[] = [];
+      trackModule(true, requests).openShipmentTrack({ trackingNo: "LEGACY" });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(requests, ["http://fixture.invalid/client/shipments/track?trackingNo=LEGACY"], method);
+    } finally {
+      if (original) Object.defineProperty(AbortSignal, method, original);
+    }
+  }
  });
  check("真公开弹窗：长短单号均用trackingNo，显式内部ID用shipmentId",async()=>{
   for(const target of [{trackingNo:"SHORT001"},{trackingNo:"LONG202609120000000000000001"},{trackingNo:"中文 运单/001?x=1"},{shipmentId:"internal-id"}]) {

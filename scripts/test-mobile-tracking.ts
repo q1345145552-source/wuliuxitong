@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { fetchMobileTracking, trackingTime } from "../apps/web/src/app/m/tracking-data";
 import { saveCustomerSession } from "../apps/web/src/app/m/customer-session";
@@ -40,6 +41,18 @@ async function main() {
     failure=status; await assert.rejects(fetchMobileTracking("P",signal),e=>e instanceof MobileApiError && e.status===status);
   }
   failure=0; assert.equal((await fetchMobileTracking("P",signal)).trackingNo,"P");
+  const methods = Object.getOwnPropertyDescriptors(AbortSignal);
+  try {
+    Object.defineProperties(AbortSignal, { any: { value: undefined, configurable: true }, timeout: { value: undefined, configurable: true } });
+    const legacy = await fetchMobileTracking("P-1", signal);
+    assert.deepEqual(legacy, child);
+    failure = 403;
+    await assert.rejects(fetchMobileTracking("P", signal), e => e instanceof MobileApiError && e.status === 403);
+    assert.equal(getEventListeners(signal, "abort").length, 0, "每次刷新读完或失败都要移除取消监听");
+  } finally {
+    Object.defineProperties(AbortSignal, methods);
+  }
+  console.log("PASS: legacy mobile tracking without AbortSignal.any/timeout, including errors and listener cleanup");
   console.log("PASS: tracking allowlist, chronological events, Bangkok minutes, parent/child quantity, uppercase delivery status/time, 403/404 failures and retry recovery");
 }
 main().catch((e)=>{console.error("Mobile tracking checks failed:", e instanceof Error ? e.message : e);process.exitCode=1;});
