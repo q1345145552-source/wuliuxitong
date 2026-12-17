@@ -8,6 +8,7 @@ import { bannerHref } from "../apps/web/src/app/m/home-banner-data";
 import { APP_BANNER_LINK_LABELS } from "../apps/web/src/modules/app-banners/admin-banner-rules";
 import messages from "../apps/web/src/app/m/messages.json";
 import * as source from "../apps/web/src/app/m/sourcing-data";
+import { estimateFreight } from "../packages/shared-types/sourcing-freight";
 
 async function main() {
   const home = "/m/sourcing";
@@ -93,6 +94,60 @@ async function main() {
     assert.match(text, /<span className=\{s\.priceTag\}>\{t\("sourceExFactory"\)\}<\/span><span className=\{s\.priceAmount\}>\{yuan\(/);
   }
   assert.doesNotMatch(readFileSync("apps/web/src/app/m/clearance/page.tsx", "utf8"), /sourceExFactory|priceTag/);
-  console.log("Mobile sourcing routes, bilingual prices, dates, guest fields, inquiry and image requests passed");
+  // Round 97: shipping estimate on the product page.
+  const rate = (pricePerCbmFen: number, days: [number, number] | null = null) =>
+    ({ pricePerCbmFen, minCbm: pricePerCbmFen > 60000 ? 0.3 : 0.5, daysMin: days?.[0] ?? null, daysMax: days?.[1] ?? null });
+  const spec = { cartonLengthCm: 50, cartonWidthCm: 40, cartonHeightCm: 30, unitsPerCarton: 48, cargoType: "normal", warehouseId: "wh_yiwu_01" };
+  const both = source.parseFreight({ ...spec, sea: rate(50000, [15, 20]), land: rate(80000) })!;
+  assert.ok(both);
+  // freight null (spec incomplete), older backend without the field, both modes unpriced, broken spec → no card
+  for (const raw of [null, undefined, { ...spec, sea: null, land: null }, { ...spec, cartonWidthCm: 0, sea: rate(50000) },
+    { ...spec, warehouseId: "wh_shenzhen_01", sea: rate(50000) }, { ...spec, unitsPerCarton: 1.5, sea: rate(50000) }]) {
+    assert.equal(source.parseFreight(raw), null);
+  }
+  const seaOnly = source.parseFreight({ ...spec, sea: rate(50000), land: null })!;
+  assert.equal(seaOnly.land, null);
+  assert.equal(source.parseFreight({ ...spec, sea: rate(50000), land: { pricePerCbmFen: 0, minCbm: 0.3 } })!.land, null);
+  // Hand check: 500 pcs / 48 per carton → 11 ctn × 0.06 m³ = 0.66 m³; sea ¥500/m³ → ¥330, land ¥800/m³ → ¥528;
+  // goods 500 × ¥8.50 = ¥4,250; totals ¥4,580 (¥9.16 each) and ¥4,778 (¥9.556 → ¥9.56 each).
+  const quote = source.freightQuote(both, "500", 850);
+  assert.deepEqual(quote, { cartons: 11, cbm: 0.66, goodsFen: 425000, lines: [
+    { mode: "sea", freightFen: 33000, totalFen: 458000, perUnitFen: 916, minCbm: null, days: "15–20" },
+    { mode: "land", freightFen: 52800, totalFen: 477800, perUnitFen: 956, minCbm: null, days: null },
+  ] });
+  // Same numbers as the shared function (the page has no formula of its own).
+  assert.equal(estimateFreight({ qty: 500, unitsPerCarton: 48, lengthCm: 50, widthCm: 40, heightCm: 30, pricePerCbmFen: 50000, minCbm: 0.5 })!.freightFen, 33000);
+  const small = source.freightQuote(both, "10", 850);
+  assert.ok(typeof small === "object");
+  assert.deepEqual(small.lines.map(l => [l.mode, l.freightFen, l.minCbm]), [["sea", 25000, 0.5], ["land", 24000, 0.3]]);
+  assert.deepEqual((source.freightQuote(seaOnly, "500", 850) as { lines: { mode: string }[] }).lines.map(l => l.mode), ["sea"]);
+  const sameDay = source.freightQuote(source.parseFreight({ ...spec, sea: rate(50000, [7, 7]) })!, "1", 850);
+  assert.ok(typeof sameDay === "object" && sameDay.lines[0].days === "7");
+  for (const blank of ["", "0", "00"]) assert.equal(source.freightQuote(both, blank, 850), "empty");
+  assert.equal(source.freightQuote(both, "9".repeat(20), 850), "tooLarge");
+  assert.equal(source.freightQuote(both, String(source.MAX_QTY + 1), 850), "tooLarge");
+  assert.ok(typeof source.freightQuote(both, String(source.MAX_QTY), 850) === "object");
+  assert.equal(source.freightQuote(both, "2147483647", 100_000_000), "tooLarge");
+  const big = source.freightQuote(both, "100000", 850);
+  assert.ok(typeof big === "object" && big.cartons === 2084 && big.cbm === 125.04);
+  assert.deepEqual([0.66, 0.085, 1, 1172.262, 125.04].map(source.formatCbm), ["0.66", "0.085", "1", "1,172.262", "125.04"]);
+  const dataText = readFileSync("apps/web/src/app/m/sourcing-data.ts", "utf8");
+  assert.match(dataText, /from "\.\.\/\.\.\/\.\.\/\.\.\/\.\.\/packages\/shared-types\/sourcing-freight"/);
+  assert.match(dataText, /estimateFreight\(/);
+  assert.match(dataText, /landedTotal\(/);
+  assert.match(dataText, /goodsAmountFen\(/);
+  const pageText = readFileSync("apps/web/src/app/m/sourcing/products/[id]/page.tsx", "utf8");
+  assert.match(pageText, /\{state\.freight && <FreightCard freight=\{state\.freight\} qty=\{qty\}/);
+  assert.match(pageText, /freightQuote\(freight, qty, unitPriceFen\)/);
+  assert.doesNotMatch(pageText, /1_?000_?000|Math\.ceil|\bunitsPerCarton\s*\*/);
+  assert.ok(pageText.indexOf("<FreightCard") < pageText.indexOf('t("sourceNotice")'));
+  assert.equal(messages.en.sourceNotice, "Ex-factory price in Chinese yuan (CNY), excluding shipping. The final price is shown on your quote.");
+  for (const key of ["sourceFreightTitle", "sourceFreightEnterQty", "sourceFreightTooLarge", "sourceFreightVolume", "sourceFreightGoods",
+    "sourceFreightLine", "sourceFreightDays", "sourceFreightMin", "sourceFreightNote"] as const) {
+    assert.ok(messages.th[key] && messages.en[key], key);
+  }
+  assert.match(messages.th.sourceFreightNote, /รวมค่าเคลียร์ศุลกากรและภาษีนำเข้าแล้ว/);
+  assert.match(messages.en.sourceFreightNote, /customs clearance and import tax/);
+  console.log("Mobile sourcing routes, bilingual prices, dates, guest fields, inquiry and image requests, shipping estimate passed");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

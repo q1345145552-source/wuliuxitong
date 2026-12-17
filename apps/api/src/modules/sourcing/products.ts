@@ -1,10 +1,15 @@
+import type { Prisma } from "@prisma/client";
+import {
+  CARTON_CM_MAX, CARTON_SPEC_KEYS, CARTON_SPEC_ZH, UNITS_PER_CARTON_MAX, isCargoType, isCartonCm, isSourcingWarehouse, isUnitsPerCarton,
+  type CargoType, type CartonSpecKey, type SourcingWarehouseId,
+} from "../../../../../packages/shared-types/sourcing-freight";
 import { recordNewArrival } from "../clearance/push";
 import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { canSeeOperatorIdentity } from "../core/operator-visibility";
 import { deleteImageFile, saveImageToDisk } from "../orders/image-storage";
 import {
-  AUDIT_PRODUCT, SOURCING_STATUSES, SOURCING_UNITS, IMAGES_MAX, MSG,
+  AUDIT_PRODUCT, SOURCING_STATUSES, cartonIncompleteMessage, SOURCING_UNITS, IMAGES_MAX, MSG,
   PRICE_MAX_FEN, PRODUCT_NAME_MAX, PRODUCT_NOTE_MAX, PRODUCT_SPEC_MAX, QTY_MAX, REJECT_COMMENT_MAX,
   charCount, hasControlChar, isOneOf, lockSourcingCatalog, lockSourcingProduct, parseId, parsePaging, safeImageUrl,
   writeSourcingAudit, type SourcingActor, type SourcingPermission, type SourcingStatus, type SourcingUnit,
@@ -17,13 +22,37 @@ const SNAP_SELECT = {
   id: true, companyId: true, nameTh: true, categoryId: true, unitPriceFen: true, unit: true, minOrderQty: true, nameZh: true, priceUpdatedAt: true,
   specText: true, manufacturerId: true, internalNote: true, status: true, offlineReason: true, rejectComment: true,
   createdBy: true, reviewedBy: true, reviewedAt: true, listedAt: true, deletedAt: true,
+  cartonLengthCm: true, cartonWidthCm: true, cartonHeightCm: true, unitsPerCarton: true, cargoType: true, shipWarehouseId: true,
 } as const;
 
 type SnapRow = {
   id: string; companyId: string; nameTh: string; categoryId: string; unitPriceFen: number; unit: string; minOrderQty: number; priceUpdatedAt: Date; nameZh: string | null;
   specText: string | null; manufacturerId: string; internalNote: string | null; status: string; offlineReason: string | null; rejectComment: string | null;
   createdBy: string; reviewedBy: string | null; reviewedAt: Date | null; listedAt: Date | null; deletedAt: Date | null;
+  cartonLengthCm: Prisma.Decimal | number | null; cartonWidthCm: Prisma.Decimal | number | null; cartonHeightCm: Prisma.Decimal | number | null;
+  unitsPerCarton: number | null; cargoType: string | null; shipWarehouseId: string | null;
 };
+
+/** 数据库里 numeric(6,1) 读出来是 Decimal，对外一律给数字 */
+const cm = (v: Prisma.Decimal | number | null | undefined): number | null => (v === null || v === undefined ? null : Number(v.toString()));
+
+/** 6 项装箱规格（数字化后），给快照、员工详情用 */
+function cartonSpecOf(p: SnapRow) {
+  return {
+    cartonLengthCm: cm(p.cartonLengthCm), cartonWidthCm: cm(p.cartonWidthCm), cartonHeightCm: cm(p.cartonHeightCm),
+    unitsPerCarton: p.unitsPerCarton, cargoType: p.cargoType, shipWarehouseId: p.shipWarehouseId,
+  };
+}
+
+/** 提交审核、审核通过前核一遍：6 项缺哪几项（中文名，按固定顺序） */
+export function missingCartonSpec(p: Partial<Record<CartonSpecKey, unknown>>): string[] {
+  return CARTON_SPEC_KEYS.filter((k) => p[k] === null || p[k] === undefined).map((k) => CARTON_SPEC_ZH[k]);
+}
+
+function assertCartonSpecComplete(p: SnapRow): void {
+  const missing = missingCartonSpec(cartonSpecOf(p));
+  if (missing.length > 0) throw new BusinessError(cartonIncompleteMessage(missing));
+}
 
 function snapshot(p: SnapRow): Record<string, unknown> {
   return {
@@ -31,6 +60,7 @@ function snapshot(p: SnapRow): Record<string, unknown> {
     specText: p.specText, factoryId: p.manufacturerId, internalNote: p.internalNote, status: p.status, offlineReason: p.offlineReason,
     rejectComment: p.rejectComment, createdBy: p.createdBy, reviewedBy: p.reviewedBy,
     reviewedAt: p.reviewedAt ? p.reviewedAt.toISOString() : null, listedAt: p.listedAt ? p.listedAt.toISOString() : null,
+    ...cartonSpecOf(p),
   };
 }
 
@@ -46,11 +76,18 @@ export interface ProductFields {
   specText: string | null;
   factoryId: string;
   internalNote: string | null;
+  /** 装箱规格 6 项（第 95 轮）：草稿可以不填；带了就校验；null = 清空 */
+  cartonLengthCm?: number | null;
+  cartonWidthCm?: number | null;
+  cartonHeightCm?: number | null;
+  unitsPerCarton?: number | null;
+  cargoType?: CargoType | null;
+  shipWarehouseId?: SourcingWarehouseId | null;
 }
 
-const FIELD_KEYS = ["nameTh", "categoryId", "unitPriceFen", "unit", "minOrderQty", "nameZh", "specText", "factoryId", "internalNote"] as const;
-/** 上架中的产品还能改的几项（另外图片也能改） */
-const LISTED_EDITABLE = new Set<string>(["unitPriceFen", "nameZh", "specText", "internalNote"]);
+const FIELD_KEYS = ["nameTh", "categoryId", "unitPriceFen", "unit", "minOrderQty", "nameZh", "specText", "factoryId", "internalNote", ...CARTON_SPEC_KEYS] as const;
+/** 上架中的产品还能改的几项（另外图片也能改）。装箱规格也能改，老产品上架后能补 */
+const LISTED_EDITABLE = new Set<string>(["unitPriceFen", "nameZh", "specText", "internalNote", ...CARTON_SPEC_KEYS]);
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
 
@@ -117,6 +154,32 @@ function parseFields(b: Record<string, unknown>, required: boolean): Parsed<Part
       out.internalNote = t || null;
     }
   }
+  // 装箱规格：只在带了的时候看（新建也不必填），null 表示清空
+  for (const k of ["cartonLengthCm", "cartonWidthCm", "cartonHeightCm"] as const) {
+    if (!has(k)) continue;
+    const v = b[k];
+    if (v === null) { out[k] = null; continue; }
+    if (!isCartonCm(v)) return { error: `${CARTON_SPEC_ZH[k]}要填大于 0、不超过 ${CARTON_CM_MAX} 的数（厘米，最多 1 位小数）` };
+    out[k] = Math.round(v * 10) / 10;
+  }
+  if (has("unitsPerCarton")) {
+    const v = b.unitsPerCarton;
+    if (v === null) out.unitsPerCarton = null;
+    else if (!isUnitsPerCarton(v)) return { error: `每箱个数要填 1 到 ${UNITS_PER_CARTON_MAX} 的整数` };
+    else out.unitsPerCarton = v;
+  }
+  if (has("cargoType")) {
+    const v = b.cargoType;
+    if (v === null) out.cargoType = null;
+    else if (!isCargoType(v)) return { error: "货型只能是普货、商检货、敏感货、特货" };
+    else out.cargoType = v;
+  }
+  if (has("shipWarehouseId")) {
+    const v = b.shipWarehouseId;
+    if (v === null) out.shipWarehouseId = null;
+    else if (!isSourcingWarehouse(v)) return { error: "发货仓只能是义乌仓或广州仓" };
+    else out.shipWarehouseId = v;
+  }
   return out;
 }
 
@@ -172,6 +235,13 @@ export interface StaffProduct {
   status: string;
   offlineReason: string | null;
   rejectComment: string | null;
+  /** 装箱规格（第 95 轮），没填的是 null */
+  cartonLengthCm: number | null;
+  cartonWidthCm: number | null;
+  cartonHeightCm: number | null;
+  unitsPerCarton: number | null;
+  cargoType: string | null;
+  shipWarehouseId: string | null;
   /** 谁发的：只给 admin（老板 2026-09-15「是谁操作的只给管理员看」，core/operator-visibility.ts）；员工只拿 isMine */
   createdBy?: string;
   /** 谁审的：只给 admin，同上 */
@@ -218,6 +288,7 @@ function toStaff(row: StaffRow, mainImage: string | null, viewer: SourcingActor)
     status: row.status,
     offlineReason: row.offlineReason,
     rejectComment: row.rejectComment,
+    ...cartonSpecOf(row),
     // 谁发的、谁审的：只给 admin，员工拿到的没有这两项
     ...(canSeeOperatorIdentity(viewer.role)
       ? {
@@ -361,13 +432,20 @@ export async function updateProduct(actor: SourcingActor, perms: Perms, id: stri
     await lockSourcingProduct(tx, id);
     const before = await loadOwnLocked(tx, actor, perms, id);
     const data: Partial<ProductFields> & { priceUpdatedAt?: Date } = {};
+    // 现值逐项列出（不整条展开 before：记录里的操作人不往外带，见 test-mark-display 第 11 条）
+    const current: Record<string, unknown> = {
+      nameTh: before.nameTh, categoryId: before.categoryId, unitPriceFen: before.unitPriceFen, unit: before.unit, minOrderQty: before.minOrderQty,
+      nameZh: before.nameZh, specText: before.specText, factoryId: before.manufacturerId, internalNote: before.internalNote, ...cartonSpecOf(before),
+    };
     for (const k of FIELD_KEYS) {
-      if (fields[k] !== undefined && fields[k] !== before[k === "factoryId" ? "manufacturerId" : k]) (data as Record<string, unknown>)[k] = fields[k];
+      if (fields[k] !== undefined && fields[k] !== current[k]) (data as Record<string, unknown>)[k] = fields[k];
     }
     const changed = Object.keys(data);
     if (changed.length === 0) return;
     if (before.status === "pending") throw new BusinessError(MSG.pendingLocked);
     if (before.status === "listed" && changed.some((k) => !LISTED_EDITABLE.has(k))) throw new BusinessError(MSG.listedLocked);
+    // 上架中的产品能补、能改装箱规格，但不能清空已经填了的（清了客户就估不了运费）
+    if (before.status === "listed" && CARTON_SPEC_KEYS.some((k) => k in data && data[k] === null)) throw new BusinessError(MSG.listedCartonClear);
     if (data.categoryId !== undefined) await assertCategoryUsable(tx, actor.companyId, data.categoryId);
     if (data.factoryId !== undefined) await assertFactoryUsable(tx, actor.companyId, data.factoryId);
     if (data.unitPriceFen !== undefined) data.priceUpdatedAt = new Date();
@@ -389,6 +467,7 @@ export async function submitProduct(actor: SourcingActor, perms: Perms, id: stri
     if (before.status !== "draft" && before.status !== "offline") throw new BusinessError(MSG.submitState);
     const images = await tx.sourcingProductImage.count({ where: { productId: id } });
     if (images < 1) throw new BusinessError(MSG.submitNoImage);
+    assertCartonSpecComplete(before);
     const after = await tx.sourcingProduct.update({
       where: { id }, data: { status: "pending", offlineReason: null, rejectComment: null }, select: SNAP_SELECT,
     });
@@ -430,6 +509,7 @@ export async function approveProduct(actor: SourcingActor, id: string): Promise<
     // 提交时已经核过；待审核期间不能改，这里再核一次当最后一道
     const images = await tx.sourcingProductImage.count({ where: { productId: id } });
     if (images < 1) throw new BusinessError(MSG.submitNoImage);
+    assertCartonSpecComplete(before);
     const now = new Date();
     const after = await tx.sourcingProduct.update({
       where: { id },

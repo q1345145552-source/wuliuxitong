@@ -121,6 +121,9 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   ["clearance_bills", "voided_by"],
   ["clearance_bills", "paid_by"],
   ["clearance_payment_accounts", "updated_by"],
+  // 2026-12-16 工厂货源运费估算（第 95 轮）：估算运价表、时效最后谁改的（只有管理员号会有行）
+  ["sourcing_freight_rates", "updated_by"],
+  ["sourcing_freight_transit", "updated_by"],
 ];
 
 /** 大段文字 / JSON 里出现过 "号"（带双引号，跟 JSON.stringify 一样）就算用过 */

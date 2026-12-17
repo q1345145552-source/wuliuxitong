@@ -13,7 +13,9 @@
  *   POST /staff/sourcing-factories/delete        { id } 发布权限
  *   GET  /staff/sourcing-products/list           ?status=&q=&page=&pageSize=          —— 发布或审核权限；本公司全部
  *   GET  /staff/sourcing-products/detail         ?id=                                 —— 同上
- *   POST /staff/sourcing-products/create         { nameTh, nameZh?, factoryId, categoryId, unitPriceFen, unit, minOrderQty, specText?, internalNote? } 发布权限
+ *   POST /staff/sourcing-products/create         { nameTh, nameZh?, factoryId, categoryId, unitPriceFen, unit, minOrderQty, specText?, internalNote?,
+ *                                                  cartonLengthCm?, cartonWidthCm?, cartonHeightCm?, unitsPerCarton?, cargoType?, shipWarehouseId? } 发布权限
+ *                                                （装箱规格 6 项第 95 轮加：草稿可不填，提交审核 / 审核通过时必须齐全；上架中也能改、不能清空）
  *   POST /staff/sourcing-products/update         { id, ...要改的栏目 }                 —— 发布权限，员工只能改自己的
  *   POST /staff/sourcing-products/images/upload  { productId, image: { mime, base64 } } —— 发布权限，员工只能改自己的
  *   POST /staff/sourcing-products/images/delete  { productId, imageId }               —— 同上
@@ -23,6 +25,8 @@
  *   GET  /staff/sourcing-review/pending          ?page=&pageSize= 待审核列表           —— 审核权限
  *   POST /staff/sourcing-review/approve          { id }                               —— 审核权限，员工不能审自己发的
  *   POST /staff/sourcing-review/reject           { id, comment }                      —— 同上
+ *   GET  /staff/sourcing-freight/rates           运费估算运价表（第 95 轮）：16 格单价（分/方，没设 null）+ 4 组时效 + 低消 + 最后修改时间；
+ *                                                staff、admin 都能看，修改人名字只给 admin
  * 只给 admin：
  *   GET  /admin/sourcing-permissions/list        本公司全部员工的两项权限
  *   POST /admin/sourcing-permissions/set         { userId, permission, enabled }
@@ -30,10 +34,15 @@
  *   POST /admin/sourcing-categories/rename       { id, categoryName }
  *   POST /admin/sourcing-categories/reorder      { ids: [没删的全部分类，按新顺序] }
  *   POST /admin/sourcing-categories/delete       { id }
+ *   POST /admin/sourcing-freight/rates/set       { rates?: [{ warehouseId, transportMode, cargoType, pricePerCbmFen|null }], transit?: [{ warehouseId, transportMode, daysMin|null, daysMax|null }] }
+ *                                                整张或部分格子；只记真正改了的格子，每格一条审计（SourcingFreightRate）
+ *   GET  /admin/sourcing-freight/history         ?page=&pageSize= 运价表改动记录，时间倒序
  * 客户：
  *   GET  /client/sourcing-products/public        不用登录：?categoryId=&page=&pageSize=，每件只有 id、mainImageUrl、name、unitPriceFen、unit、minOrderQty（按 IP 每分钟 120 次）
  *   GET  /client/sourcing-products/list          只给 client：同上，多 categoryId、categoryName
- *   GET  /client/sourcing-products/detail        只给 client：?id=，工厂只给 factory { city, foundedYear }
+ *   GET  /client/sourcing-products/detail        只给 client：?id=，工厂只给 factory { city, foundedYear }；
+ *                                                freight：装箱规格齐全时 { cartonLengthCm, cartonWidthCm, cartonHeightCm, unitsPerCarton, cargoType, warehouseId,
+ *                                                sea|land: { pricePerCbmFen, minCbm, daysMin, daysMax } | null }（只给本仓 + 本货型的价），不齐为 null
  *   GET  /client/sourcing-categories/public      不用登录：分类 { id, categoryName }，公司认法同上（按 IP 每分钟 120 次）
  *   GET  /client/sourcing-categories/list        只给 client：分类 { id, categoryName }
  * 不用登录的两个（产品列表、分类列表）各按 IP 单独计数。
@@ -48,6 +57,7 @@ import { registerSourcingInquiryRoutes } from "./inquiry-routes";
 import { parseImageDelete, parseImageOrder, parseImageUpload } from "../clearance/products";
 import { parseClientListQuery, resolvePublicClearanceCompanyId } from "../clearance/client";
 import { sourcingHistory } from "./history";
+import { freightHistory, getFreightTable, parseFreightChange, setFreightTable } from "./freight";
 import { AUDIT_FACTORY, createFactory, updateFactory, deleteFactory, listFactories, getFactory } from "./factories";
 import type { HttpRequest, HttpResponse, MinimalHttpApp } from "../../server";
 import { fail, ok, requireRole } from "../core/http-utils";
@@ -302,6 +312,27 @@ export function registerSourcingRoutes(app: MinimalHttpApp): void {
     const p = parseReject(req.body);
     if ("error" in p) { bad(res, p.error); return; }
     ok(res, { item: await rejectProduct(g.actor, p.id, p.comment) });
+  });
+
+  /* ─────────── 运费估算运价表（第 95 轮） ─────────── */
+
+  app.get("/staff/sourcing-freight/rates", async (req, res) => {
+    const g = await gate(req, res, "any");
+    if (g) ok(res, await getFreightTable(g.actor));
+  });
+
+  app.post("/admin/sourcing-freight/rates/set", async (req, res) => {
+    const actor = adminActor(req, res);
+    if (!actor) return;
+    const p = parseFreightChange(req.body);
+    if ("error" in p) { bad(res, p.error); return; }
+    const r = await setFreightTable(actor, p);
+    ok(res, { changed: r.changed, ...(await getFreightTable(actor)) });
+  });
+
+  app.get("/admin/sourcing-freight/history", async (req, res) => {
+    const actor = adminActor(req, res);
+    if (actor) ok(res, await freightHistory(actor, req.query));
   });
 
   /* ─────────── 客户 ─────────── */

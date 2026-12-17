@@ -10,6 +10,22 @@ import { FactoryInfo } from "./Factories";
 import { Editor } from "./Editor";
 import { Loading, Pager, Search, useAction, useQuery, type Ctx } from "./shared";
 import { refreshMenu } from "./useSourcingMenu";
+import { cartonCbm, missingCarton } from "./rules";
+
+/** 装箱规格（第 96 轮）：详情里 6 项给审核员核对；缺了标出来 */
+function CartonInfo({ ctx: { t }, item }: { ctx: Ctx; item: api.Detail }) {
+  const size = [item.cartonLengthCm, item.cartonWidthCm, item.cartonHeightCm];
+  const cbm = cartonCbm(...size.map(n => n === null ? "" : String(n)) as [string, string, string]);
+  return <>
+    <dt>{t("cartonSize")}</dt>
+    <dd data-carton-size>{size.map(n => n ?? "—").join(" × ")} {t("cartonCmUnit")}{cbm !== null && <small> · {t("cartonCbm", { cbm: cbm.toFixed(3) })}</small>}</dd>
+    <dt>{t("carton_unitsPerCarton")}</dt><dd>{item.unitsPerCarton ?? "—"}</dd>
+    <dt>{t("carton_cargoType")}</dt><dd>{item.cargoType ? t(`cargo_${item.cargoType}`) : "—"}</dd>
+    <dt>{t("carton_shipWarehouseId")}</dt>
+    <dd>{item.shipWarehouseId ? t(item.shipWarehouseId === "wh_yiwu_01" ? "wh_yiwu" : "wh_guangzhou") : "—"}</dd>
+    {missingCarton(item).length > 0 && <dd data-carton-incomplete className="src-warning" style={{ gridColumn: "1 / -1" }}>{t("srcCartonIncomplete")}</dd>}
+  </>;
+}
 
 function Price({ ctx, item }: { ctx: Ctx; item: api.Product }) {
   return <><span style={{ whiteSpace: "nowrap" }}>¥{(item.unitPriceFen / 100).toFixed(2)} / {ctx.t(`unit_${item.unit}`)}</span>
@@ -52,6 +68,7 @@ export function Details({ ctx, item, review, close, done, suppliedFactory }: {
         <dt>{t("srcPrice")}</dt><dd><Price ctx={ctx} item={item} /></dd>
         <dt>{t("srcQty")}</dt><dd>{item.minOrderQty}</dd>
         <dt>{t("fSpec")}</dt><dd>{item.specText || "—"}</dd>
+        <CartonInfo ctx={ctx} item={item} />
         <dt>{t("fNote")}</dt><dd>{item.internalNote || "—"}</dd>
         {ctx.role === "admin" && <><dt>{t("colPublisher")}</dt><dd>{item.createdBy}</dd></>}
         {item.rejectComment && <><dt>{t("rejectComment")}</dt><dd>{item.rejectComment}</dd></>}
@@ -123,6 +140,7 @@ export function Products({ ctx, review }: { ctx: Ctx; review: boolean }) {
         <tbody>{list.items.map(p => <tr key={p.id}>
           <td style={tdStyle}><Thumb url={p.mainImageUrl} alt={p.nameTh} /></td>
           <td style={{ ...tdStyle, minWidth: 160 }}><strong>{p.nameTh}</strong><div>{p.nameZh}</div><small>{p.categoryName}</small>
+            {p.status === "listed" && missingCarton(p).length > 0 && <div><span data-carton-missing className="src-tag">{t("srcCartonTag")}</span></div>}
             {p.rejectComment && <div className="src-warning">{t("rejectComment")}{t("colon")}{p.rejectComment}</div>}</td>
           <td style={tdStyle}><Price ctx={ctx} item={p} /></td><td style={tdStyle}>{p.minOrderQty}</td>
           <td style={tdStyle}>{p.factoryName}</td><td style={tdStyle}>{p.viewCount}</td>

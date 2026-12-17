@@ -6,7 +6,8 @@ import { IMAGE_ACCEPT, IMAGES_MAX, dragItem, moveItem, type ClearanceStatus } fr
 import { btnDanger, btnGhost, btnPrimary, btnSmall, ConfirmDialog, ErrorLine, inputStyle, StatusBadge, Thumb } from "../clearance-admin/ui";
 import type { ClearanceMsgKey } from "../clearance-admin/messages";
 import { FactoryForm } from "./Factories";
-import { priceFen, units } from "./rules";
+import { cartonCbm, missingCarton, parseCartonCm, parseUnitsPerCarton, priceFen, units } from "./rules";
+import { CARGO_TYPES, CARTON_SPEC_KEYS, SOURCING_WAREHOUSES, type CartonSpecKey } from "../../../../../packages/shared-types/sourcing-freight";
 import { Loading, Pager, useAction, useQuery, type Ctx } from "./shared";
 
 function FactoryPicker({ ctx, choice, choose, add, locked, busy }: {
@@ -53,6 +54,8 @@ export function Editor({ ctx, initial, close, done }: {
     nameTh: initial?.nameTh ?? "", nameZh: initial?.nameZh ?? "", categoryId: initial?.categoryId ?? "",
     price: initial ? (initial.unitPriceFen / 100).toFixed(2) : "", unit: initial?.unit ?? "piece",
     minOrderQty: initial ? String(initial.minOrderQty) : "", specText: initial?.specText ?? "", internalNote: initial?.internalNote ?? "",
+    // 装箱规格（第 96 轮）：输入框里是文字，保存时转成数；空 = 没填
+    ...Object.fromEntries(CARTON_SPEC_KEYS.map(k => [k, initial?.[k] == null ? "" : String(initial[k])])) as Record<CartonSpecKey, string>,
   });
   const [reason, setReason] = useState("");
   const [confirm, ask] = useState<"offline" | "discard">();
@@ -148,9 +151,23 @@ export function Editor({ ctx, initial, close, done }: {
       if (!unitPriceFen) return invalid("srcPriceInvalid");
       const minOrderQty = Number(form.minOrderQty);
       if (!/^\d+$/.test(form.minOrderQty) || minOrderQty < 1 || minOrderQty > 2147483647) return invalid("srcQtyInvalid");
+      const spec = {
+        cartonLengthCm: parseCartonCm(form.cartonLengthCm), cartonWidthCm: parseCartonCm(form.cartonWidthCm),
+        cartonHeightCm: parseCartonCm(form.cartonHeightCm), unitsPerCarton: parseUnitsPerCarton(form.unitsPerCarton),
+        cargoType: form.cargoType || null, shipWarehouseId: form.shipWarehouseId || null,
+      };
+      for (const k of ["cartonLengthCm", "cartonWidthCm", "cartonHeightCm"] as const) {
+        if (spec[k] === undefined) return invalid("srcCartonCmInvalid", t(`carton_${k}`));
+      }
+      if (spec.unitsPerCarton === undefined) return invalid("srcCartonUnitsInvalid");
+      // 同后台：上架中的产品规格能改、不能清空
+      if (CARTON_SPEC_KEYS.some(keepFilled)) return invalid("srcCartonNoClear");
       if (submit && count === 0) return invalid("vNeedImage");
+      // 同后台「装箱规格没填齐：缺 …」，提交前就在页面上说清缺哪几项
+      const missing = missingCarton(spec);
+      if (submit && missing.length) return invalid("srcCartonMissing", missing.map(k => t(`carton_${k}`)).join(ctx.lang === "zh" ? "、" : ", "));
       const fields = {
-        unitPriceFen, nameZh: form.nameZh, specText: form.specText, internalNote: form.internalNote,
+        unitPriceFen, nameZh: form.nameZh, specText: form.specText, internalNote: form.internalNote, ...spec,
         ...(!listed && { factoryId: choice.id, categoryId: form.categoryId, nameTh: form.nameTh, unit: form.unit, minOrderQty }),
       };
       const saved = item ? await api.changeProduct("update", { id: item.id, ...fields }) : await api.changeProduct("create", fields);
@@ -161,6 +178,11 @@ export function Editor({ ctx, initial, close, done }: {
       if (submit) await api.changeProduct("submit", { id: result.id });
       done(submit ? "pending" : result.status, submit ? "tSubmitted" : "tSaved");
     });
+  }
+
+  /** 上架中、已经填过的规格项被清空了（页面直接挡，同后台规则） */
+  function keepFilled(k: CartonSpecKey) {
+    return listed && item?.[k] != null && !form[k].trim();
   }
 
   function props(k: keyof typeof form, lock = false) {
@@ -174,6 +196,7 @@ export function Editor({ ctx, initial, close, done }: {
   }
   if (adding) return <FactoryForm ctx={ctx} cancel={() => add(false)} saved={f => { choose(f); change(true); add(false); }} />;
   const indices = Array.from({ length: count }, (_, i) => i);
+  const cbm = cartonCbm(form.cartonLengthCm, form.cartonWidthCm, form.cartonHeightCm);
   return <div className="src-fields">
     <div className="src-row">
       <button style={btnGhost} disabled={busy} onClick={() => dirty || staged.length ? ask("discard") : close()}>{t("backToList")}</button>
@@ -226,6 +249,32 @@ export function Editor({ ctx, initial, close, done }: {
       </div>
       <label>{t("fSpec")}<textarea rows={3} {...props("specText")} /></label>
       <label>{t("fNote")} · {t("noteHint")}<textarea rows={3} {...props("internalNote")} /></label>
+    </section>
+    <section className="src-panel" data-carton-spec>
+      <strong>{t("fCarton")} *</strong>
+      <div><small>{t("cartonHint")}</small></div>
+      <div className="src-grid">
+        {(["cartonLengthCm", "cartonWidthCm", "cartonHeightCm"] as const).map(k => <label key={k}>{t("cartonCmLabel", { name: t(`carton_${k}`) })} *
+          <input inputMode="decimal" placeholder="0.0" maxLength={6} {...props(k)} />
+          {form[k].trim() && parseCartonCm(form[k]) === undefined && <span className="src-warning">{t("srcCartonCmInvalid", { name: t(`carton_${k}`) })}</span>}
+          {keepFilled(k) && <span className="src-warning">{t("srcCartonNoClear")}</span>}
+        </label>)}
+      </div>
+      {cbm !== null && <p data-carton-cbm style={{ margin: "0 0 6px", color: "var(--t-muted)" }}>{t("cartonCbm", { cbm: cbm.toFixed(3) })}</p>}
+      <div className="src-grid">
+        <label>{t("carton_unitsPerCarton")} *<input inputMode="numeric" maxLength={7} {...props("unitsPerCarton")} />
+          {form.unitsPerCarton.trim() && parseUnitsPerCarton(form.unitsPerCarton) === undefined && <span className="src-warning">{t("srcCartonUnitsInvalid")}</span>}
+          {keepFilled("unitsPerCarton") && <span className="src-warning">{t("srcCartonNoClear")}</span>}
+        </label>
+        <label>{t("carton_cargoType")} *<select {...props("cargoType")}>
+          <option value="" disabled={listed && item?.cargoType != null}>{t("cartonChoose")}</option>
+          {CARGO_TYPES.map(c => <option key={c} value={c}>{t(`cargo_${c}`)}</option>)}
+        </select></label>
+        <label>{t("carton_shipWarehouseId")} *<select {...props("shipWarehouseId")}>
+          <option value="" disabled={listed && item?.shipWarehouseId != null}>{t("cartonChoose")}</option>
+          {SOURCING_WAREHOUSES.map(w => <option key={w} value={w}>{t(w === "wh_yiwu_01" ? "wh_yiwu" : "wh_guangzhou")}</option>)}
+        </select></label>
+      </div>
     </section>
     <p className="src-panel src-private">{t("srcNotice")}</p>
     {locked && <label>{t("srcOfflineReason")}

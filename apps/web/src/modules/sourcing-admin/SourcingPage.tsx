@@ -10,6 +10,7 @@ import { Quotes } from "./Quotes";
 import { LangSwitch } from "../clearance-admin/ui";
 import { canOpen, sourcingError, type Page } from "./rules";
 import { Factories } from "./Factories";
+import { FreightRates } from "./FreightRates";
 import { Products } from "./Products";
 import "./sourcing.css";
 
@@ -22,7 +23,7 @@ export function SourcingPage({ page }: { page: Page }) {
   };
   const [role, setRole] = useState<string>();
   useEffect(() => setRole(getOptionalSession()?.role ?? ""), []);
-  const ctx = { role: role ?? "", t, err: (e: unknown) => sourcingError(e, lang) };
+  const ctx = { role: role ?? "", lang, t, err: (e: unknown) => sourcingError(e, lang) };
   return <div data-sourcing-page={page} lang={lang}>
     <div className="src-row" style={{ justifyContent: "space-between" }}>
       <h2 style={{ fontSize: 20, margin: 0 }}>{t(`src_${page}`)}</h2>
@@ -34,6 +35,7 @@ export function SourcingPage({ page }: { page: Page }) {
       : page === "quotes" ? <Quotes ctx={ctx} />
       : page === "categories" ? <CategoriesBody ctx={ctx} api={categoryApi} topic="sourcing" />
       : page === "factories" ? <Factories ctx={ctx} />
+      : page === "freight" ? <FreightRates ctx={ctx} />
       : <Products ctx={ctx} review={page === "review"} />}
   </div>;
 }

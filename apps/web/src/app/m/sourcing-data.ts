@@ -4,6 +4,10 @@ import { bannerImageUrl as imageUrl } from "./home-banner-data";
 import type { Language, MessageKey } from "./i18n";
 import type { ChatImage } from "./messages/chat-image";
 import { MobileApiError, requestMobileApi } from "./mobile-api";
+import {
+  estimateFreight, goodsAmountFen, isCartonCm, isSourcingWarehouse, isUnitsPerCarton, landedTotal,
+  type SourcingWarehouseId, type TransportMode,
+} from "../../../../../packages/shared-types/sourcing-freight";
 
 export const SOURCE_PAGE_SIZE = 20;
 export const productPath = (id: string) => `/m/sourcing/products/${encodeURIComponent(id)}`;
@@ -16,7 +20,73 @@ type Details = {
   factory: { city: string; foundedYear: number };
 };
 
-export type Detail = Product & Details;
+/* Round 97: shipping estimate. The detail answer carries item.freight (null when the carton spec is incomplete);
+   all arithmetic goes through packages/shared-types/sourcing-freight.ts, never a formula of our own. */
+type FreightMode = { pricePerCbmFen: number; minCbm: number; daysMin: number | null; daysMax: number | null };
+export type Freight = {
+  cartonLengthCm: number; cartonWidthCm: number; cartonHeightCm: number; unitsPerCarton: number;
+  warehouseId: SourcingWarehouseId; sea: FreightMode | null; land: FreightMode | null;
+};
+export type Detail = Product & Details & { freight: Freight | null };
+
+function freightMode(raw: unknown): FreightMode | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { pricePerCbmFen, minCbm, daysMin, daysMax } = raw as Record<string, unknown>;
+  if (!Number.isSafeInteger(pricePerCbmFen) || (pricePerCbmFen as number) <= 0) return null;
+  if (typeof minCbm !== "number" || !Number.isFinite(minCbm) || minCbm < 0) return null;
+  const days = Number.isInteger(daysMin) && Number.isInteger(daysMax) && (daysMin as number) >= 1 && (daysMin as number) <= (daysMax as number);
+  return { pricePerCbmFen: pricePerCbmFen as number, minCbm,
+    daysMin: days ? daysMin as number : null, daysMax: days ? daysMax as number : null };
+}
+/** Anything missing or malformed (including an older backend without the field) means "no estimate card". */
+export function parseFreight(raw: unknown): Freight | null {
+  if (!raw || typeof raw !== "object") return null;
+  const f = raw as Record<string, unknown>;
+  if (!isCartonCm(f.cartonLengthCm) || !isCartonCm(f.cartonWidthCm) || !isCartonCm(f.cartonHeightCm)
+    || !isUnitsPerCarton(f.unitsPerCarton) || !isSourcingWarehouse(f.warehouseId)) return null;
+  const sea = freightMode(f.sea), land = freightMode(f.land);
+  if (!sea && !land) return null;
+  return { cartonLengthCm: f.cartonLengthCm, cartonWidthCm: f.cartonWidthCm, cartonHeightCm: f.cartonHeightCm,
+    unitsPerCarton: f.unitsPerCarton, warehouseId: f.warehouseId, sea, land };
+}
+
+export type FreightLine = {
+  mode: TransportMode; freightFen: number; totalFen: number; perUnitFen: number;
+  /** set when the volume is under the minimum charge, e.g. 0.5 */
+  minCbm: number | null; days: string | null;
+};
+export type FreightQuote = { cartons: number; cbm: number; goodsFen: number; lines: FreightLine[] };
+/** "empty" = no usable quantity (blank / 0); "tooLarge" = above the inquiry limit or the numbers no longer fit. */
+export function freightQuote(freight: Freight, qtyText: string, unitPriceFen: number): FreightQuote | "empty" | "tooLarge" {
+  if (!/^\d+$/.test(qtyText) || Number(qtyText) < 1) return "empty";
+  const qty = Number(qtyText);
+  if (qty > MAX_QTY) return "tooLarge"; // the bottom bar already says "no more than 2,147,483,647"
+  try {
+    const goodsFen = goodsAmountFen(qty, unitPriceFen);
+    let volume: { cartons: number; cbm: number } | null = null;
+    const lines: FreightLine[] = [];
+    for (const mode of ["sea", "land"] as const) {
+      const rate = freight[mode];
+      if (!rate) continue;
+      const estimate = estimateFreight({
+        qty, unitsPerCarton: freight.unitsPerCarton, lengthCm: freight.cartonLengthCm, widthCm: freight.cartonWidthCm,
+        heightCm: freight.cartonHeightCm, pricePerCbmFen: rate.pricePerCbmFen, minCbm: rate.minCbm,
+      });
+      if (!estimate) return "tooLarge";
+      volume = { cartons: estimate.cartons, cbm: estimate.cbm };
+      const { totalFen, perUnitFen } = landedTotal(qty, goodsFen, estimate.freightFen);
+      lines.push({ mode, freightFen: estimate.freightFen, totalFen, perUnitFen,
+        minCbm: estimate.billableCbm > estimate.cbm ? estimate.billableCbm : null,
+        days: rate.daysMin === null || rate.daysMax === null ? null
+          : rate.daysMin === rate.daysMax ? String(rate.daysMin) : `${rate.daysMin}–${rate.daysMax}` });
+    }
+    return volume ? { ...volume, goodsFen, lines } : "tooLarge";
+  } catch {
+    return "tooLarge";
+  }
+}
+/** Cubic metres: up to 3 decimals, trailing zeros dropped (1.2, 0.085, 1,172.262). */
+export const formatCbm = (cbm: number) => cbm.toLocaleString("en-US", { maximumFractionDigits: 3 });
 export const yuan = (fen: number) => `¥${(fen / 100).toFixed(2)}`;
 export function unitKey(unit: string, qty = 1): MessageKey {
   if (unit === "item") return qty === 1 ? "sourceItem" : "sourceItems";
@@ -90,7 +160,7 @@ export async function fetchProduct(id: string, signal: AbortSignal): Promise<Det
   const { categoryName, specText, priceUpdatedAt, factory: { city, foundedYear } } = item;
   if (item.id !== id || !Number.isInteger(foundedYear) || !Number.isFinite(Date.parse(priceUpdatedAt))) throw new MobileApiError("response");
   return { ...product(item), categoryName, specText, priceUpdatedAt, factory: { city, foundedYear },
-    images: item.images.map(imageUrl).filter((url): url is string => !!url) };
+    images: item.images.map(imageUrl).filter((url): url is string => !!url), freight: parseFreight((item as { freight?: unknown }).freight) };
 }
 export function inquire(productId: string, qty: number, description: string) {
   return requestMobileApi<{ item: { id: string } }>("/client/sourcing-inquiries/create", {

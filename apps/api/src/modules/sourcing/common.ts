@@ -38,9 +38,12 @@ export const MSG = {
   imagesFull: `每件产品最多 ${IMAGES_MAX} 张图片`,
   lastImage: "上架中的产品至少要留 1 张图片",
   categoryDuplicate: "已经有同名的分类",
+  listedCartonClear: "上架中的产品装箱规格只能改、不能清空",
 } as const;
 
 export const categoryInUseMessage = (n: number) => `还有 ${n} 件产品在这个分类`;
+/** 提交审核 / 审核通过时装箱规格缺项（第 95 轮），missing 是中文名（CARTON_SPEC_ZH） */
+export const cartonIncompleteMessage = (missing: readonly string[]) => `装箱规格没填齐：缺 ${missing.join("、")}`;
 
 // 分类和工厂共用公司锁。新建、改产品先拿这把锁，再拿产品锁，避免删除和挂产品并发。
 export async function lockSourcingCatalog(tx: Tx, companyId: string) {

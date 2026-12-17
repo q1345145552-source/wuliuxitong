@@ -2375,6 +2375,13 @@ model SourcingProduct {
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
+  // 第 95 轮装箱规格（运费估算用），全部可空：老产品没有；提交审核、审核通过时必须齐全
+  cartonLengthCm  Decimal? @map("carton_length_cm") @db.Decimal(6, 1)
+  cartonWidthCm   Decimal? @map("carton_width_cm") @db.Decimal(6, 1)
+  cartonHeightCm  Decimal? @map("carton_height_cm") @db.Decimal(6, 1)
+  unitsPerCarton  Int?     @map("units_per_carton")
+  cargoType       String?  @map("cargo_type")
+  shipWarehouseId String?  @map("ship_warehouse_id")
 
   factory  SourcingFactory        @relation(fields: [manufacturerId], references: [id])
   category SourcingCategory       @relation(fields: [categoryId], references: [id])
@@ -2387,6 +2394,34 @@ model SourcingProduct {
   @@index([manufacturerId])
   @@index([categoryId])
   @@map("sourcing_products")
+}
+
+/// 货源运费估算单价（第 95 轮）：仓库 × 运输方式 × 货型，人民币分 / 立方米；null = 没设
+model SourcingFreightRate {
+  companyId      String   @map("company_id")
+  warehouseId    String   @map("warehouse_id")
+  transportMode  String   @map("transport_mode")
+  cargoType      String   @map("cargo_type")
+  pricePerCbmFen Int?     @map("price_per_cbm_fen")
+  updatedAt      DateTime @default(now()) @map("updated_at")
+  updatedBy      String   @map("updated_by")
+
+  @@id([companyId, warehouseId, transportMode, cargoType])
+  @@map("sourcing_freight_rates")
+}
+
+/// 货源运费估算时效（第 95 轮）：仓库 × 运输方式，「约 X–Y 天」；两个都 null = 没设
+model SourcingFreightTransit {
+  companyId     String   @map("company_id")
+  warehouseId   String   @map("warehouse_id")
+  transportMode String   @map("transport_mode")
+  daysMin       Int?     @map("days_min")
+  daysMax       Int?     @map("days_max")
+  updatedAt     DateTime @default(now()) @map("updated_at")
+  updatedBy     String   @map("updated_by")
+
+  @@id([companyId, warehouseId, transportMode])
+  @@map("sourcing_freight_transit")
 }
 
 model SourcingProductImage {
