@@ -1,0 +1,168 @@
+{
+  "success": [
+    {
+      "serverTime": "2026-12-17T10:00:00.000+07:00",
+      "mark": "DEMO-BILL-01",
+      "name": "演示客户甲",
+      "currency": "CNY",
+      "summary": {"billed": "45151.96", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "28800.00", "checking": "4734.33", "outstanding": "16351.96", "overdue": "11617.63", "credit": "0.00", "billCount": 3, "unpaidCount": 2},
+      "bills": [
+        {"billNo": "B202612-003", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-15", "dueDate": "2026-12-22", "currency": "CNY", "total": "4734.33", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "0.00", "checking": "4734.33", "outstanding": "4734.33", "status": "unpaid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-012", "kind": "bulk", "month": "2026-11", "sentOn": "2026-12-01", "dueDate": "2026-12-08", "currency": "CNY", "total": "31617.63", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "20000.00", "checking": "0.00", "outstanding": "11617.63", "status": "overdue", "overdueDays": 9, "thb": null},
+        {"billNo": "B202610-007", "kind": "bulk", "month": "2026-10", "sentOn": "2026-11-05", "dueDate": "2026-11-12", "currency": "CNY", "total": "8800.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "8800.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null}
+      ],
+      "payments": [
+        {"id": 31, "kind": "transfer", "receivedOn": "2026-12-16", "amount": "4800.00", "thbAmount": null, "status": "checking", "paidByAgent": false, "allocations": [{"billNo": "B202612-003", "amount": "4734.33"}], "toCredit": "65.67"},
+        {"id": 27, "kind": "transfer", "receivedOn": "2026-12-05", "amount": "20000.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-012", "amount": "20000.00"}], "toCredit": "0.00"},
+        {"id": 19, "kind": "transfer", "receivedOn": "2026-11-10", "amount": "8800.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-007", "amount": "8800.00"}], "toCredit": "0.00"}
+      ]
+    },
+    {
+      "serverTime": "2026-12-17T10:00:00.000+07:00",
+      "mark": "DEMO-BILL-02",
+      "name": "演示客户乙",
+      "currency": "CNY",
+      "summary": {"billed": "2150.50", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2150.50", "checking": "0.00", "outstanding": "0.00", "overdue": "0.00", "credit": "100.00", "billCount": 2, "unpaidCount": 0},
+      "bills": [
+        {"billNo": "B202611-020", "kind": "bulk", "month": "2026-11", "sentOn": "2026-12-02", "dueDate": "2026-12-09", "currency": "CNY", "total": "1200.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1200.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-015", "kind": "bulk", "month": "2026-10", "sentOn": "2026-11-03", "dueDate": "2026-11-10", "currency": "CNY", "total": "950.50", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "950.50", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null}
+      ],
+      "payments": [
+        {"id": 40, "kind": "transfer", "receivedOn": "2026-12-03", "amount": "1300.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-020", "amount": "1200.00"}], "toCredit": "100.00"},
+        {"id": 22, "kind": "transfer", "receivedOn": "2026-11-08", "amount": "950.50", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-015", "amount": "950.50"}], "toCredit": "0.00"}
+      ]
+    },
+    {
+      "serverTime": "2026-12-17T10:00:00.000+07:00",
+      "mark": "DEMO-BILL-03",
+      "name": "ลูกค้าตัวอย่าง",
+      "currency": "CNY",
+      "summary": {"billed": "2600.00", "reduced": "50.00", "fxWriteoff": "0.00", "paid": "1550.00", "checking": "0.00", "outstanding": "1000.00", "overdue": "0.00", "credit": "0.00", "billCount": 2, "unpaidCount": 1},
+      "bills": [
+        {"billNo": "B202612-005", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-10", "dueDate": "2026-12-17", "currency": "CNY", "total": "2000.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1000.00", "checking": "0.00", "outstanding": "1000.00", "status": "partial", "overdueDays": 0, "thb": {"rate": "5.000000", "total": "10000.00", "paid": "5000.00", "checking": "0.00", "outstanding": "5000.00"}},
+        {"billNo": "B202611-018", "kind": "bulk", "month": "2026-11", "sentOn": "2026-12-01", "dueDate": "2026-12-08", "currency": "CNY", "total": "600.00", "reduced": "50.00", "fxWriteoff": "0.00", "paid": "550.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": {"rate": "4.950000", "total": "2970.00", "paid": "2722.50", "checking": "0.00", "outstanding": "0.00"}}
+      ],
+      "payments": [
+        {"id": 45, "kind": "transfer", "receivedOn": "2026-12-12", "amount": "1000.00", "thbAmount": "5000.00", "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202612-005", "amount": "1000.00"}], "toCredit": "0.00"},
+        {"id": 36, "kind": "transfer", "receivedOn": "2026-12-04", "amount": "550.00", "thbAmount": "2722.50", "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-018", "amount": "550.00"}], "toCredit": "0.00"}
+      ]
+    },
+    {
+      "serverTime": "2026-12-17T10:00:00.000+07:00",
+      "mark": "DEMO-BILL-04",
+      "name": "演示代理名下客户",
+      "currency": "CNY",
+      "summary": {"billed": "56880.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "30880.00", "checking": "0.00", "outstanding": "26000.00", "overdue": "0.00", "credit": "0.00", "billCount": 2, "unpaidCount": 1},
+      "bills": [
+        {"billNo": "F202612-002", "kind": "fcl", "month": "2026-12", "sentOn": "2026-12-11", "dueDate": "2026-12-25", "currency": "CNY", "total": "56000.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "30000.00", "checking": "0.00", "outstanding": "26000.00", "status": "partial", "overdueDays": 0, "thb": null},
+        {"billNo": "B202612-009", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-14", "dueDate": "2026-12-21", "currency": "CNY", "total": "880.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "880.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null}
+      ],
+      "payments": [
+        {"id": 50, "kind": "balance", "receivedOn": "2026-12-15", "amount": "880.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202612-009", "amount": "880.00"}], "toCredit": "0.00"},
+        {"id": 48, "kind": "transfer", "receivedOn": "2026-12-13", "amount": "30000.00", "thbAmount": null, "status": "received", "paidByAgent": true, "allocations": [{"billNo": "F202612-002", "amount": "30000.00"}], "toCredit": "0.00"}
+      ]
+    },
+    {
+      "serverTime": "2026-12-17T10:00:00.000+07:00",
+      "mark": "DEMO-BILL-05-LONG-MARK",
+      "name": "演示长名称客户（曼谷）บริษัทตัวอย่างสำหรับทดสอบ 演示长名称客户（曼谷）บริษัทตัวอย่างสำหรับทดสอบ ",
+      "currency": "CNY",
+      "summary": {"billed": "68860.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "61824.00", "checking": "0.00", "outstanding": "7036.00", "overdue": "4425.00", "credit": "0.00", "billCount": 40, "unpaidCount": 8},
+      "bills": [
+        {"billNo": "B202612-100", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-01", "dueDate": "2026-12-10", "currency": "CNY", "total": "1000.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "0.00", "checking": "0.00", "outstanding": "1000.00", "status": "unpaid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202612-101", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-02", "dueDate": "2026-12-11", "currency": "CNY", "total": "1037.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "500.00", "checking": "0.00", "outstanding": "537.00", "status": "partial", "overdueDays": 0, "thb": null},
+        {"billNo": "B202612-102", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-03", "dueDate": "2026-12-12", "currency": "CNY", "total": "1074.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "0.00", "checking": "0.00", "outstanding": "1074.00", "status": "unpaid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202612-103", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-04", "dueDate": "2026-12-13", "currency": "CNY", "total": "1111.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "500.00", "checking": "0.00", "outstanding": "611.00", "status": "overdue", "overdueDays": 8, "thb": null},
+        {"billNo": "B202612-104", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-05", "dueDate": "2026-12-14", "currency": "CNY", "total": "1148.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "0.00", "checking": "0.00", "outstanding": "1148.00", "status": "overdue", "overdueDays": 9, "thb": null},
+        {"billNo": "B202612-105", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-06", "dueDate": "2026-12-15", "currency": "CNY", "total": "1185.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "500.00", "checking": "0.00", "outstanding": "685.00", "status": "overdue", "overdueDays": 10, "thb": null},
+        {"billNo": "B202612-106", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-07", "dueDate": "2026-12-16", "currency": "CNY", "total": "1222.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "0.00", "checking": "0.00", "outstanding": "1222.00", "status": "overdue", "overdueDays": 11, "thb": null},
+        {"billNo": "B202612-107", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-08", "dueDate": "2026-12-17", "currency": "CNY", "total": "1259.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "500.00", "checking": "0.00", "outstanding": "759.00", "status": "overdue", "overdueDays": 12, "thb": null},
+        {"billNo": "B202612-108", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-09", "dueDate": "2026-12-18", "currency": "CNY", "total": "1296.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1296.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202612-109", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-01", "dueDate": "2026-12-10", "currency": "CNY", "total": "1333.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1333.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-110", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-02", "dueDate": "2026-11-11", "currency": "CNY", "total": "1370.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1370.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-111", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-03", "dueDate": "2026-11-12", "currency": "CNY", "total": "1407.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1407.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-112", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-04", "dueDate": "2026-11-13", "currency": "CNY", "total": "1444.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1444.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-113", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-05", "dueDate": "2026-11-14", "currency": "CNY", "total": "1481.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1481.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-114", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-06", "dueDate": "2026-11-15", "currency": "CNY", "total": "1518.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1518.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-115", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-07", "dueDate": "2026-11-16", "currency": "CNY", "total": "1555.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1555.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-116", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-08", "dueDate": "2026-11-17", "currency": "CNY", "total": "1592.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1592.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-117", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-09", "dueDate": "2026-11-18", "currency": "CNY", "total": "1629.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1629.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-118", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-01", "dueDate": "2026-11-10", "currency": "CNY", "total": "1666.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1666.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202611-119", "kind": "bulk", "month": "2026-11", "sentOn": "2026-11-02", "dueDate": "2026-11-11", "currency": "CNY", "total": "1703.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1703.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-120", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-03", "dueDate": "2026-10-12", "currency": "CNY", "total": "1740.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1740.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-121", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-04", "dueDate": "2026-10-13", "currency": "CNY", "total": "1777.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1777.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-122", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-05", "dueDate": "2026-10-14", "currency": "CNY", "total": "1814.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1814.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-123", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-06", "dueDate": "2026-10-15", "currency": "CNY", "total": "1851.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1851.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-124", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-07", "dueDate": "2026-10-16", "currency": "CNY", "total": "1888.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1888.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-125", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-08", "dueDate": "2026-10-17", "currency": "CNY", "total": "1925.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1925.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-126", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-09", "dueDate": "2026-10-18", "currency": "CNY", "total": "1962.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1962.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-127", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-01", "dueDate": "2026-10-10", "currency": "CNY", "total": "1999.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "1999.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-128", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-02", "dueDate": "2026-10-11", "currency": "CNY", "total": "2036.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2036.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202610-129", "kind": "bulk", "month": "2026-10", "sentOn": "2026-10-03", "dueDate": "2026-10-12", "currency": "CNY", "total": "2073.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2073.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-130", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-04", "dueDate": "2026-09-13", "currency": "CNY", "total": "2110.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2110.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-131", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-05", "dueDate": "2026-09-14", "currency": "CNY", "total": "2147.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2147.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-132", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-06", "dueDate": "2026-09-15", "currency": "CNY", "total": "2184.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2184.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-133", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-07", "dueDate": "2026-09-16", "currency": "CNY", "total": "2221.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2221.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-134", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-08", "dueDate": "2026-09-17", "currency": "CNY", "total": "2258.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2258.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-135", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-09", "dueDate": "2026-09-18", "currency": "CNY", "total": "2295.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2295.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-136", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-01", "dueDate": "2026-09-10", "currency": "CNY", "total": "2332.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2332.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-137", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-02", "dueDate": "2026-09-11", "currency": "CNY", "total": "2369.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2369.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-138", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-03", "dueDate": "2026-09-12", "currency": "CNY", "total": "2406.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2406.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null},
+        {"billNo": "B202609-139", "kind": "bulk", "month": "2026-09", "sentOn": "2026-09-04", "dueDate": "2026-09-13", "currency": "CNY", "total": "2443.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "2443.00", "checking": "0.00", "outstanding": "0.00", "status": "paid", "overdueDays": 0, "thb": null}
+      ],
+      "payments": [
+        {"id": 1001, "kind": "transfer", "receivedOn": "2026-12-21", "amount": "500.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202612-101", "amount": "500.00"}], "toCredit": "0.00"},
+        {"id": 1003, "kind": "transfer", "receivedOn": "2026-12-23", "amount": "500.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202612-103", "amount": "500.00"}], "toCredit": "0.00"},
+        {"id": 1005, "kind": "transfer", "receivedOn": "2026-12-25", "amount": "500.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202612-105", "amount": "500.00"}], "toCredit": "0.00"},
+        {"id": 1007, "kind": "transfer", "receivedOn": "2026-12-27", "amount": "500.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202612-107", "amount": "500.00"}], "toCredit": "0.00"},
+        {"id": 1008, "kind": "transfer", "receivedOn": "2026-12-28", "amount": "1296.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202612-108", "amount": "1296.00"}], "toCredit": "0.00"},
+        {"id": 1009, "kind": "transfer", "receivedOn": "2026-12-20", "amount": "1333.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202612-109", "amount": "1333.00"}], "toCredit": "0.00"},
+        {"id": 1010, "kind": "transfer", "receivedOn": "2026-11-21", "amount": "1370.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-110", "amount": "1370.00"}], "toCredit": "0.00"},
+        {"id": 1011, "kind": "transfer", "receivedOn": "2026-11-22", "amount": "1407.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-111", "amount": "1407.00"}], "toCredit": "0.00"},
+        {"id": 1012, "kind": "transfer", "receivedOn": "2026-11-23", "amount": "1444.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-112", "amount": "1444.00"}], "toCredit": "0.00"},
+        {"id": 1013, "kind": "transfer", "receivedOn": "2026-11-24", "amount": "1481.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-113", "amount": "1481.00"}], "toCredit": "0.00"},
+        {"id": 1014, "kind": "transfer", "receivedOn": "2026-11-25", "amount": "1518.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-114", "amount": "1518.00"}], "toCredit": "0.00"},
+        {"id": 1015, "kind": "transfer", "receivedOn": "2026-11-26", "amount": "1555.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-115", "amount": "1555.00"}], "toCredit": "0.00"},
+        {"id": 1016, "kind": "transfer", "receivedOn": "2026-11-27", "amount": "1592.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-116", "amount": "1592.00"}], "toCredit": "0.00"},
+        {"id": 1017, "kind": "transfer", "receivedOn": "2026-11-28", "amount": "1629.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-117", "amount": "1629.00"}], "toCredit": "0.00"},
+        {"id": 1018, "kind": "transfer", "receivedOn": "2026-11-20", "amount": "1666.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-118", "amount": "1666.00"}], "toCredit": "0.00"},
+        {"id": 1019, "kind": "transfer", "receivedOn": "2026-11-21", "amount": "1703.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202611-119", "amount": "1703.00"}], "toCredit": "0.00"},
+        {"id": 1020, "kind": "transfer", "receivedOn": "2026-10-22", "amount": "1740.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-120", "amount": "1740.00"}], "toCredit": "0.00"},
+        {"id": 1021, "kind": "transfer", "receivedOn": "2026-10-23", "amount": "1777.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-121", "amount": "1777.00"}], "toCredit": "0.00"},
+        {"id": 1022, "kind": "transfer", "receivedOn": "2026-10-24", "amount": "1814.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-122", "amount": "1814.00"}], "toCredit": "0.00"},
+        {"id": 1023, "kind": "transfer", "receivedOn": "2026-10-25", "amount": "1851.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-123", "amount": "1851.00"}], "toCredit": "0.00"},
+        {"id": 1024, "kind": "transfer", "receivedOn": "2026-10-26", "amount": "1888.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-124", "amount": "1888.00"}], "toCredit": "0.00"},
+        {"id": 1025, "kind": "transfer", "receivedOn": "2026-10-27", "amount": "1925.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-125", "amount": "1925.00"}], "toCredit": "0.00"},
+        {"id": 1026, "kind": "transfer", "receivedOn": "2026-10-28", "amount": "1962.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-126", "amount": "1962.00"}], "toCredit": "0.00"},
+        {"id": 1027, "kind": "transfer", "receivedOn": "2026-10-20", "amount": "1999.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-127", "amount": "1999.00"}], "toCredit": "0.00"},
+        {"id": 1028, "kind": "transfer", "receivedOn": "2026-10-21", "amount": "2036.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-128", "amount": "2036.00"}], "toCredit": "0.00"},
+        {"id": 1029, "kind": "transfer", "receivedOn": "2026-10-22", "amount": "2073.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202610-129", "amount": "2073.00"}], "toCredit": "0.00"},
+        {"id": 1030, "kind": "transfer", "receivedOn": "2026-09-23", "amount": "2110.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-130", "amount": "2110.00"}], "toCredit": "0.00"},
+        {"id": 1031, "kind": "transfer", "receivedOn": "2026-09-24", "amount": "2147.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-131", "amount": "2147.00"}], "toCredit": "0.00"},
+        {"id": 1032, "kind": "transfer", "receivedOn": "2026-09-25", "amount": "2184.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-132", "amount": "2184.00"}], "toCredit": "0.00"},
+        {"id": 1033, "kind": "transfer", "receivedOn": "2026-09-26", "amount": "2221.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-133", "amount": "2221.00"}], "toCredit": "0.00"},
+        {"id": 1034, "kind": "transfer", "receivedOn": "2026-09-27", "amount": "2258.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-134", "amount": "2258.00"}], "toCredit": "0.00"},
+        {"id": 1035, "kind": "transfer", "receivedOn": "2026-09-28", "amount": "2295.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-135", "amount": "2295.00"}], "toCredit": "0.00"},
+        {"id": 1036, "kind": "transfer", "receivedOn": "2026-09-20", "amount": "2332.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-136", "amount": "2332.00"}], "toCredit": "0.00"},
+        {"id": 1037, "kind": "transfer", "receivedOn": "2026-09-21", "amount": "2369.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-137", "amount": "2369.00"}], "toCredit": "0.00"},
+        {"id": 1038, "kind": "transfer", "receivedOn": "2026-09-22", "amount": "2406.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-138", "amount": "2406.00"}], "toCredit": "0.00"},
+        {"id": 1039, "kind": "transfer", "receivedOn": "2026-09-23", "amount": "2443.00", "thbAmount": null, "status": "received", "paidByAgent": false, "allocations": [{"billNo": "B202609-139", "amount": "2443.00"}], "toCredit": "0.00"}
+      ]
+    },
+    {
+      "serverTime": "2026-12-17T10:00:00.000+07:00",
+      "mark": "DEMO-BILL-06",
+      "name": "核对中演示客户",
+      "currency": "CNY",
+      "summary": {"billed": "3000.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "0.00", "checking": "3000.00", "outstanding": "3000.00", "overdue": "0.00", "credit": "0.00", "billCount": 1, "unpaidCount": 1},
+      "bills": [
+        {"billNo": "B202612-011", "kind": "bulk", "month": "2026-12", "sentOn": "2026-12-16", "dueDate": "2026-12-16", "currency": "CNY", "total": "3000.00", "reduced": "0.00", "fxWriteoff": "0.00", "paid": "0.00", "checking": "3000.00", "outstanding": "3000.00", "status": "unpaid", "overdueDays": 0, "thb": null}
+      ],
+      "payments": [
+        {"id": 55, "kind": "transfer", "receivedOn": "2026-12-17", "amount": "3000.00", "thbAmount": null, "status": "checking", "paidByAgent": false, "allocations": [{"billNo": "B202612-011", "amount": "3000.00"}], "toCredit": "0.00"}
+      ]
+    }
+  ],
+  "notFound": {"error": "not_found", "serverTime": "2026-12-17T10:00:00.000+07:00"},
+  "unauthorized": {"error": "unauthorized", "serverTime": "2026-12-17T10:00:00.000+07:00"}
+}

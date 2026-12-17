@@ -72,10 +72,11 @@ for (const lang of ["th", "en"] as const) {
     ["/m/addresses", "addresses"], ["/m/china-warehouse", "chinaWarehouseTitle"], ["/m/account/password", "security"],
     ["/m/clearance", "clearance"], ["/m/clearance/products/p1", "clearanceProductTitle"], ["/m/clearance/inquiries", "clearance"],
     ["/m/clearance/inquiries/i1", "clearanceChatTitle"], ["/m/clearance/bills", "clearance"], ["/m/clearance/bills/b1", "clearanceBillTitle"],
-    ["/m/privacy", "privacyTitle"], ["/m/ledger", "ledger"],
+    ["/m/privacy", "privacyTitle"], ["/m/ledger", "ledger"], ["/m/bills", "bills"],
   ];
   for (const [path, key] of deeper) {
     const bar = headers(renderShell(path));
+    if (path === "/m/bills") assert.ok(!renderShell(path).includes(words.demo));
     assert.equal(bar.length, 1, path);
     assert.match(bar[0], new RegExp(`^<header class="bar"><button type="button" disabled="" aria-label="${words.back}"><svg[\\s\\S]*</svg></button><h1>${words[key].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</h1></header>$`), path);
   }

@@ -334,7 +334,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
 
   return <NotificationProvider allowed={access.state === "allowed" && !isPrivacy && !isLogin && !guest}><div className={`${styles.page} ${pathname === "/m" ? "" : styles.light}`}>
     <div className={styles.top} data-dh-bar="">
-      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && pathname !== "/m/china-warehouse" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && !pathname.startsWith("/m/sourcing") && !pathname.startsWith("/m/clearance") && <div className={styles.demo}>{t("demo")}</div>}
+      {!isPrivacy && pathname !== "/m/login" && pathname !== "/m/notifications" && pathname !== "/m" && pathname !== "/m/orders" && pathname !== "/m/messages" && pathname !== "/m/addresses" && pathname !== "/m/bills" && pathname !== "/m/china-warehouse" && !pathname.startsWith("/m/account") && !pathname.startsWith("/m/prealert") && !pathname.startsWith("/m/orders/") && !pathname.startsWith("/m/sourcing") && !pathname.startsWith("/m/clearance") && <div className={styles.demo}>{t("demo")}</div>}
       {/* Round 79: one slim bar (same as the chat page's, messages/page.tsx). Home: H mark + brand; other tabs: title only;
           deeper pages: back + title (the inquiry chat covers it with its own, as before). The chat page draws its own; the login page has none
           and carries its own language switch. */}

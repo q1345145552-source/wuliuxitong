@@ -66,6 +66,7 @@ export default function RoleShell(props: {
   allowedRole: AuthRole | AuthRole[];
   title: string;
   children: ReactNode;
+  menuLabels?: Readonly<Record<string, string>>;
   /** 保留旧调用方的布局变体；三端视觉统一由 ledger-shell 管理。 */
   variant?: "default" | "a3";
 }) {
@@ -441,7 +442,7 @@ export default function RoleShell(props: {
   // 品牌钩子（B4 接）：藏哪些菜单、改哪些名字。为 null 时全部照旧
   const hiddenMenuIds = new Set([...(brand?.hiddenMenuIds ?? []), ...sourcing.hidden, ...clearanceHiddenMenuIds(session.role, clearanceMenu.perms)]);
   const visibleItems = <T extends MenuItem>(items: T[]) => items.filter((item) => !hiddenMenuIds.has(item.id));
-  const menuLabel = (item: MenuItem) => brand?.labelOverrides[item.id] ?? item.label;
+  const menuLabel = (item: MenuItem) => brand?.labelOverrides[item.id] ?? props.menuLabels?.[item.id] ?? item.label;
 
   /**
    * 菜单链接统一走 next/link（2026-09-16 导航根治）：
