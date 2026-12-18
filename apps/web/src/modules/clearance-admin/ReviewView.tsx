@@ -3,25 +3,29 @@
 /**
  * 系统后台「尾货清仓 → 审核」（/staff/clearance/review，尾货清仓第 71 轮）。要「尾货审核」权限（admin 两项都有）。
  *
- * 上面：待审核的商品（先提交的在前），点开看全部图片（能放大）、全部栏目、内部备注；admin 还看得到是谁发的。
+ * 两个分页（第 100 轮）：「商品审核」和「商品改动」（卖家改了已上架商品的内容，RevisionsPanel.tsx）。
+ * 商品审核 —— 上面：待审核的商品（先提交的在前），点开看全部图片（能放大）、全部栏目、内部备注；admin 还看得到是谁发的。
  *   · 通过；退回（必须写意见，页面里先核，空的点不了）。
- *   · 自己发的：两个按钮变灰并写明「不能审核自己发布的商品」（后端也会拒）。
- * 下面：上架中的商品，有审核权限的人可以下架任何一件（先出页面里的确认框）。
+ *   · 员工自己发的：两个按钮变灰并写明「不能审核自己发布的商品」（后端也会拒）；admin 可以审自己发的（第 100 轮）。
+ *   · 客户上传的（第 100 轮）：列表标「客户上传」；通过前必须填对外价（ListPriceBox：默认空、显示卖家价、实时差价、不能低于卖家价）。
+ * 下面：上架中的商品，所有员工都可以下架任何一件（先出页面里的确认框）。
  * 一次只做一件事，连点只发一次；失败页面回原样并提示后端给的原因（按当前语言）。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  approveClearanceProduct, fetchClearancePending, fetchClearanceProduct, fetchClearanceProducts, offlineClearanceProduct, rejectClearanceProduct,
-  type ClearanceStaffProduct, type ClearanceStaffProductDetail,
+  approveClearanceProduct, fetchClearancePending, fetchClearanceProduct, fetchClearanceProducts, fetchClearanceRevisions, offlineClearanceProduct,
+  rejectClearanceProduct, type ClearanceRevisionItem, type ClearanceStaffProduct, type ClearanceStaffProductDetail,
 } from "../../services/clearance-admin-api";
 import { subscribeRealtime } from "../../services/realtime";
 import { Modal } from "../../components/admin/agents/agent-ui";
 import { createRequestGate } from "../shared/request-gate";
-import { checkRejectComment, formatSatang } from "./rules";
-import { ProductDetails, unitLabel } from "./ProductDetails";
+import { checkListPrice, checkRejectComment, formatSatang } from "./rules";
+import { ListPriceBox } from "./ListPriceBox";
+import { PriceCell, ProductDetails, unitLabel } from "./ProductDetails";
+import { RevisionsPanel } from "./RevisionsPanel";
 import { notifyClearanceMenu } from "./useClearanceMenu";
 import {
-  ClearanceFrame, ConfirmDialog, ErrorLine, MineTag, StatusBadge, Thumb, ToastLine, btnDanger, btnGhost, btnPrimary, btnSmall, dim, formatTime,
+  ClearanceFrame, ConfirmDialog, ErrorLine, MineTag, SourceTag, StatusBadge, Thumb, ToastLine, btnDanger, btnGhost, btnPrimary, btnSmall, dim, formatTime,
   inputStyle, tdStyle, thStyle, type ClearanceCtx,
   note, noteErr, renderNote, type Note,
 } from "./ui";
@@ -50,6 +54,11 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
   const [comment, setComment] = useState("");
   const [commentError, setCommentError] = useState<Note | null>(null);
   const [offlineTarget, setOfflineTarget] = useState<ClearanceStaffProduct | null>(null);
+  const [tab, setTab] = useState<"products" | "revisions">("products");
+  const [revisions, setRevisions] = useState<ClearanceRevisionItem[] | null>(null);
+  const [revisionTotal, setRevisionTotal] = useState(0);
+  const [listPrice, setListPrice] = useState("");
+  const [listPriceShown, setListPriceShown] = useState(false);
   const [busy, setBusy] = useState("");
   const busyRef = useRef(false);
   const [error, setError] = useState<Note | null>(null);
@@ -59,15 +68,18 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
   const load = useCallback(async () => {
     const ticket = gate.begin();
     try {
-      const [p, l] = await Promise.all([
+      const [p, l, r] = await Promise.all([
         fetchClearancePending({ page: 1, pageSize: 100 }),
         fetchClearanceProducts({ status: "listed", page: 1, pageSize: LISTED_PAGE_SIZE }),
+        fetchClearanceRevisions({ page: 1, pageSize: 100 }),
       ]);
       if (!gate.isCurrent(ticket)) return;
       setPending(p.items);
       setPendingTotal(p.total);
       setListed(l.items);
       setListedTotal(l.total);
+      setRevisions(r.items);
+      setRevisionTotal(r.total);
       setLoadError(null);
     } catch (e) {
       if (gate.isCurrent(ticket)) setLoadError(e);
@@ -93,6 +105,9 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
         setRejecting(false);
         setComment("");
         setCommentError(null);
+        // 对外价默认空（卖家价只作参考），每次打开都重填
+        setListPrice("");
+        setListPriceShown(false);
       } catch (e) {
         setError(note("failed", { action: note("actOpen"), reason: noteErr(e) }));
       }
@@ -101,10 +116,17 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
 
   function approve() {
     const item = detail;
-    if (!item || item.isMine || busyRef.current) return;
+    if (!item || selfBlocked || busyRef.current) return;
+    // 客户上传的：先核对外价（不填、格式不对、低于卖家价都不发请求）
+    let price: number | undefined;
+    if (item.source === "seller") {
+      const c = checkListPrice(listPrice, item.sellerPriceSatang);
+      if (!c.ok) { setListPriceShown(true); return; }
+      price = c.satang;
+    }
     void run("approve", async () => {
       try {
-        await approveClearanceProduct(item.id);
+        await approveClearanceProduct(item.id, price);
         setDetail(null);
         notifyClearanceMenu();
         setToast(note("tApproved"));
@@ -117,7 +139,7 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
 
   function reject() {
     const item = detail;
-    if (!item || item.isMine || busyRef.current) return;
+    if (!item || selfBlocked || busyRef.current) return;
     const c = checkRejectComment(comment);
     if (!c.ok) { setCommentError(note(c.error)); return; }
     setCommentError(null);
@@ -154,8 +176,10 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
   }
 
   const isBusy = busy !== "";
-  const selfBlocked = !!detail?.isMine;
+  // 第 100 轮：只挡员工自审；admin 可以审自己发的（后端同样判）
+  const selfBlocked = !!detail?.isMine && !isAdmin;
   const commentOk = checkRejectComment(comment).ok;
+  const sellerDetail = detail?.source === "seller";
 
   const table = (rows: ClearanceStaffProduct[], kind: "pending" | "listed") => (
     <div style={{ overflowX: "auto" }}>
@@ -177,9 +201,9 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
               <td style={tdStyle}><Thumb url={p.mainImageUrl} alt={p.name} /></td>
               <td style={{ ...tdStyle, minWidth: 180, overflowWrap: "anywhere" }}>
                 <div style={{ fontWeight: 600 }}>{p.name}{!isAdmin && p.isMine ? <MineTag t={t} /> : null}</div>
-                <div style={{ fontSize: 12, color: "var(--t-muted)" }}>{p.categoryName}</div>
+                <div style={{ fontSize: 12, color: "var(--t-muted)", display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>{p.categoryName}<SourceTag source={p.source} t={t} /></div>
               </td>
-              <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{t("pricePerUnit", { price: formatSatang(p.unitPriceSatang), unit: unitLabel(ctx, p.unit) })}</td>
+              <td style={{ ...tdStyle, whiteSpace: "nowrap" }}><PriceCell ctx={ctx} p={p} /></td>
               <td style={{ ...tdStyle, textAlign: "right" }}>{p.stock.toLocaleString("en-US")}</td>
               {kind === "listed"
                 ? <td style={{ ...tdStyle, textAlign: "right" }}>{p.viewCount.toLocaleString("en-US")}</td>
@@ -204,10 +228,31 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
     </div>
   );
 
+  const tabBtn = (key: "products" | "revisions", label: string, n: number) => (
+    <button
+      key={key}
+      type="button"
+      role="tab"
+      data-review-tab={key}
+      aria-selected={tab === key}
+      onClick={() => setTab(key)}
+      style={{
+        padding: "8px 14px", border: "none", borderBottom: tab === key ? "2px solid var(--c-blue)" : "2px solid transparent",
+        background: "transparent", cursor: "pointer", fontSize: 14, fontWeight: tab === key ? 700 : 400, color: tab === key ? "var(--c-blue)" : "var(--t-body)",
+      }}
+    >
+      {label} <span style={{ fontSize: 12, color: n > 0 ? "var(--c-red)" : "var(--t-muted)" }}>({n})</span>
+    </button>
+  );
+
   return (
     <div data-review-view>
-      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
-        <button type="button" onClick={() => void load()} style={btnGhost}>{t("refresh")}</button>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 8, flexWrap: "wrap", borderBottom: "1px solid var(--l-soft)", marginBottom: 12 }}>
+        <div role="tablist" style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+          {tabBtn("products", t("tabProducts"), pendingTotal)}
+          {tabBtn("revisions", t("tabRevisions"), revisionTotal)}
+        </div>
+        <button type="button" onClick={() => void load()} style={{ ...btnGhost, marginBottom: 6 }}>{t("refresh")}</button>
       </div>
       <ToastLine text={show(toast)} onClose={() => setToast(null)} />
       {!detail ? <ErrorLine text={show(error)} /> : null}
@@ -218,6 +263,9 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
         </div>
       ) : null}
 
+      {tab === "revisions" ? (
+        <RevisionsPanel ctx={ctx} items={revisions} total={revisionTotal} loadError={loadError} reload={load} />
+      ) : (<>
       <h3 style={{ fontSize: 16, margin: "8px 0" }}>{t("pendingSection")} <span style={{ fontSize: 13, color: "var(--t-muted)" }}>({pendingTotal})</span></h3>
       {pending === null ? (loadError ? null : <p style={{ color: "var(--t-faint)", fontSize: 14 }}>{t("loading")}</p>)
         : pending.length === 0 ? <p data-review-empty style={{ color: "var(--t-faint)", fontSize: 14 }}>{t("reviewEmpty")}</p>
@@ -230,6 +278,7 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
         : listed.length === 0 ? <p style={{ color: "var(--t-faint)", fontSize: 14 }}>{t("listedEmpty")}</p>
           : table(listed, "listed")}
       {listed && listedTotal > listed.length ? <div data-shown-first style={{ fontSize: 12, color: "var(--t-muted)", marginTop: 6 }}>{t("shownFirst", { n: listed.length, total: listedTotal })}</div> : null}
+      </>)}
 
       {detail ? (
         <Modal wide onClose={() => { if (!busyRef.current) setDetail(null); }}>
@@ -243,6 +292,12 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
             <div data-review-actions style={{ position: "sticky", bottom: -24, background: "var(--white)", borderTop: "1px solid var(--l-soft)", marginTop: 14, padding: "12px 0" }}>
               {selfBlocked ? (
                 <div data-self-review style={{ marginBottom: 10, padding: "8px 12px", borderRadius: 8, background: "var(--c-amber-bg)", color: "var(--c-amber-deep)", fontSize: 13 }}>{t("selfReview")}</div>
+              ) : null}
+              {sellerDetail && !selfBlocked && !rejecting ? (
+                <ListPriceBox
+                  ctx={ctx} idSuffix={detail.id} sellerPriceSatang={detail.sellerPriceSatang} unit={unitLabel(ctx, detail.unit)}
+                  value={listPrice} onChange={(v) => { setListPrice(v); }} disabled={isBusy} showError={listPriceShown}
+                />
               ) : null}
               {rejecting && !selfBlocked ? (
                 <div style={{ marginBottom: 10 }}>
@@ -292,3 +347,4 @@ function ReviewBody({ ctx }: { ctx: ClearanceCtx }) {
     </div>
   );
 }
+

@@ -22,9 +22,10 @@ for (const role of ["admin", "staff"] as const) {
   }).map(i => i.label);
   assert.deepEqual(access, ["询价工作台", "报价单", "工厂", "产品", "审核", "估算运价表", ...(role === "admin" ? ["分类"] : [])]);
 }
-const checks = readFileSync("apps/web/src/components/admin/StaffClearancePermissions.tsx", "utf8");
-assert.doesNotMatch(checks, /sourcing|货源/i);
-assert.match(checks, /尾货发布.*尾货审核/);
+// 第 100 轮：尾货也照货源第 93 轮放开，员工管理里两边的权限勾都不再显示（勾选组件整块删掉）
+const adminPage = readFileSync("apps/web/src/app/admin/page.tsx", "utf8");
+assert.doesNotMatch(adminPage, /useStaffSourcingPermissions|data-sourcing-perms|货源发布|货源审核/);
+assert.doesNotMatch(adminPage, /StaffClearancePermissionChecks|尾货发布|尾货审核/);
 for (const key of ["srcHistory", "srcTime", "srcRelisted", "srcOfflineReason", "srcRejected", "srcDeletedFactories"] as const) {
   assert.match(TH[key], /[ก-๙]/);
   assert.match(ZH[key], /[一-龥]/);

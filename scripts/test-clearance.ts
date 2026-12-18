@@ -154,7 +154,8 @@ async function main(): Promise<void> {
     const src = code(`${MOD}/client.ts`);
     const ret = src.match(/export async function getClientClearanceDetail[\s\S]*?return \{([\s\S]*?)\};\n\}/)![1];
     const keys = [...ret.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]);
-    assert.deepEqual(keys, ["id", "images", "name", "unitPriceSatang", "unit", "minOrderQty", "availableQty", "specText", "warehouse", "categoryId", "categoryName"]);
+    // 第 99 轮加了 locationProvince（货在泰国哪个府；员工发的是 null），别的一个不多
+    assert.deepEqual(keys, ["id", "images", "name", "unitPriceSatang", "unit", "minOrderQty", "availableQty", "specText", "warehouse", "categoryId", "categoryName", "locationProvince"]);
     assert.ok(!/\.\.\.row|\.\.\.r\b/.test(src), "客户这边不许整行展开");
     for (const k of ["internalNote", "createdBy", "reviewedBy", "viewCount"]) assert.ok(!new RegExp(`\\b${k}\\b`).test(src.replace(/view_count/g, "")), `client.ts 里出现了 ${k}`);
   });
@@ -176,12 +177,14 @@ async function main(): Promise<void> {
     const drift = read("scripts/check-schema-drift.sql");
     const tables = [...sql.matchAll(/CREATE TABLE IF NOT EXISTS "(\w+)" \(([\s\S]*?)\n\);/g)];
     assert.deepEqual(tables.map((t) => t[1]), ["clearance_categories", "clearance_products", "clearance_product_images", "staff_permissions"]);
+    // 第 99 轮给 clearance_products 加的 6 列在 20261223_clearance_seller_upload 里（那份的逐列核对在 test-clearance-seller.ts），这里比第 70 轮的
+    const R99_COLS = new Set(["seller_id", "seller_price_satang", "location_province", "pickup_address", "pickup_contact_name", "pickup_contact_phone"]);
     for (const [, table, body] of tables) {
       const cols = [...body.matchAll(/^\s+"(\w+)" /gm)].map((m) => m[1]);
-      assert.deepEqual([...drift.matchAll(new RegExp(`\\('${table}','(\\w+)'\\)`, "g"))].map((m) => m[1]), cols, `${table} 体检清单跟迁移对不上`);
+      assert.deepEqual([...drift.matchAll(new RegExp(`\\('${table}','(\\w+)'\\)`, "g"))].map((m) => m[1]).filter((c) => !R99_COLS.has(c)), cols, `${table} 体检清单跟迁移对不上`);
       const end = schema.indexOf(`@@map("${table}")`);
       const model = schema.slice(schema.lastIndexOf("\nmodel ", end), end);
-      const mapped = [...model.matchAll(/^\s+(\w+)\s+(String|Int|DateTime|Boolean)\??[^\n]*$/gm)].map((m) => m[0].match(/@map\("(\w+)"\)/)?.[1] ?? m[1]);
+      const mapped = [...model.matchAll(/^\s+(\w+)\s+(String|Int|DateTime|Boolean)\??[^\n]*$/gm)].map((m) => m[0].match(/@map\("(\w+)"\)/)?.[1] ?? m[1]).filter((c) => !R99_COLS.has(c));
       assert.deepEqual(mapped, cols, `${table} 设计图跟迁移对不上`);
     }
     assert.match(drift, /共 83 张表 \/ 987 个字段/);

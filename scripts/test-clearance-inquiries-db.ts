@@ -689,8 +689,9 @@ async function main(): Promise<void> {
     const NOTE = "หมายเหตุภายใน test r74 内部备注";
     await db.clearanceProduct.update({ where: { id: pMain }, data: { internalNote: NOTE, specText: "สเปก test r74" } });
 
-    await test("V12a 没有尾货权限的员工、admin 的询单（列表、消息里那张、接单返回的）都带标价 / 单位 / 起批量 / 可选数量 / 商品状态，值对", async () => {
-      await expectFail("GET", `${P.staffDetail}?id=${pMain}`, STAFF_A, undefined, 403); // STAFF_A 确实没有尾货权限
+    await test("V12a 员工（第 100 轮前没有尾货权限的那位）、admin 的询单（列表、消息里那张、接单返回的）都带标价 / 单位 / 起批量 / 可选数量 / 商品状态，值对", async () => {
+      // 第 100 轮起所有员工都有尾货权限（按角色给，不再看勾选），STAFF_A 直接读商品详情也是 200；这里照旧验询单这条路带的商品信息
+      assert.equal((await http("GET", `${P.staffDetail}?id=${pMain}`, STAFF_A)).status, 200);
       const avail = await available(pMain);
       const check = (x: Row) => {
         assert.equal(x.unitPriceSatang, 5000);

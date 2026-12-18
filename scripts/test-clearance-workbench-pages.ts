@@ -225,7 +225,7 @@ async function main() {
     assert.deepEqual(wr.billCreatorLabel({ createdByMe: false }, false), { key: "byColleague" }, "员工看不到别人名字");
   });
 
-  await check("W4 菜单：管理员六项、员工四项；询单工作台和账单对所有员工都显示；挂数字", () => {
+  await check("W4 菜单：管理员八项、员工六项（第 100 轮加卖家结算、举报）；所有员工都显示（第 100 轮起不看勾选）；挂数字", () => {
     const admin = roleFunctionGroups.admin.find((g) => g.groupLabel === "尾货清仓")!;
     assert.deepEqual(admin.items.map((i) => [i.id, i.label, i.href]), [
       ["admin-func-clearance-products", "商品", "/staff/clearance/products"],
@@ -234,6 +234,8 @@ async function main() {
       ["admin-func-clearance-inquiries", "询单工作台", "/staff/clearance/inquiries"],
       ["admin-func-clearance-bills", "账单", "/staff/clearance/bills"],
       ["admin-func-clearance-payment-account", "收款账户", "/staff/clearance/payment-account"],
+      ["admin-func-clearance-settlements", "卖家结算", "/staff/clearance/settlements"],
+      ["admin-func-clearance-reports", "举报", "/staff/clearance/reports"],
     ]);
     const staff = roleFunctionGroups.staff.find((g) => g.groupLabel === "尾货清仓")!;
     assert.deepEqual(staff.items.map((i) => [i.id, i.href]), [
@@ -241,16 +243,13 @@ async function main() {
       ["staff-func-clearance-review", "/staff/clearance/review"],
       ["staff-func-clearance-inquiries", "/staff/clearance/inquiries"],
       ["staff-func-clearance-bills", "/staff/clearance/bills"],
+      ["staff-func-clearance-settlements", "/staff/clearance/settlements"],
+      ["staff-func-clearance-reports", "/staff/clearance/reports"],
     ]);
-    const visible = (perms: rules.ClearancePermission[] | null) => {
-      const hidden = new Set(rules.clearanceHiddenMenuIds("staff", perms ? new Set(perms) : null));
-      return staff.items.map((i) => i.id).filter((id) => !hidden.has(id));
-    };
-    assert.deepEqual(visible([]), ["staff-func-clearance-inquiries", "staff-func-clearance-bills"], "没有尾货权限的员工只看到询单工作台和账单");
-    assert.deepEqual(visible(null), ["staff-func-clearance-inquiries", "staff-func-clearance-bills"], "权限还没取到也先给这两项");
-    assert.deepEqual(visible(["clearance_publish", "clearance_review"]), staff.items.map((i) => i.id));
-    assert.deepEqual(rules.clearanceHiddenMenuIds("admin", null), [], "admin 全都能看到");
-    assert.ok(rules.clearanceHiddenMenuIds("staff", new Set(["clearance_publish", "clearance_review"])).includes("admin-func-clearance-payment-account"), "收款账户只给 admin");
+    const hidden = new Set(rules.clearanceHiddenMenuIds("staff"));
+    assert.deepEqual(staff.items.map((i) => i.id).filter((id) => !hidden.has(id)), staff.items.map((i) => i.id), "第 100 轮：员工（不管勾没勾过）尾货菜单全显示");
+    assert.deepEqual(rules.clearanceHiddenMenuIds("admin"), [], "admin 全都能看到");
+    assert.ok(hidden.has("admin-func-clearance-payment-account"), "收款账户只给 admin");
     assert.ok(rules.canUseClearancePage("any", { role: "staff", perms: new Set() }) && !rules.canUseClearancePage("any", { role: "client", perms: new Set() }));
     assert.deepEqual(rules.CLEARANCE_INQUIRY_MENU_IDS, ["admin-func-clearance-inquiries", "staff-func-clearance-inquiries"]);
     const shell = code("apps/web/src/modules/layout/RoleShell.tsx");

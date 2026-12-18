@@ -74,6 +74,9 @@ export const OPERATOR_IDENTITY_FIELDS = [
   // ClearanceBill 尾货采购账单：谁作废的（2026-12-14 尾货清仓第 73 轮）。谁出的、谁记的收款走上面的 createdBy / paidBy；
   // 收款账户谁改的走上面的 updatedBy。接口逐字段下发、只给超管（员工只拿到「是不是我」），这里登记兜底
   "voidedBy",
+  // 尾货客户上传（2026-12-18 第 99 轮）：ClearanceProductRevision 谁提交的改动（卖家本人，员工接口不下发）、
+  // ClearanceSellerSettlement 谁标的「已转卖家」、ClearanceReport 谁处理的举报。接口逐字段下发、只给超管（员工只拿到「是不是我」），这里登记兜底
+  "submittedBy", "transferredBy", "handledBy",
   // SourcingQuote 货源报价单的确认、收款和各步跟单操作人
   "confirmedBy", "depositPaidBy", "orderedBy", "producingBy",
   "leftFactoryBy", "inWarehouseBy", "shippedBy", "balancePaidBy",

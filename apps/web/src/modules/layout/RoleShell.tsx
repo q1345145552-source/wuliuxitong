@@ -17,7 +17,7 @@ import { isSamePageHashLink, navigateToHash } from "./navigate-to-hash";
 import { useSourcingMenu } from "../sourcing-admin/useSourcingMenu";
 // 尾货清仓那一组（2026-12-14 第 71 轮）：按尾货权限藏项、「审核」旁边挂待审核数量
 import { useClearanceMenu } from "../clearance-admin/useClearanceMenu";
-import { CLEARANCE_INQUIRY_MENU_IDS, CLEARANCE_REVIEW_MENU_IDS, clearanceHiddenMenuIds } from "../clearance-admin/rules";
+import { CLEARANCE_INQUIRY_MENU_IDS, CLEARANCE_REPORT_MENU_IDS, CLEARANCE_REVIEW_MENU_IDS, clearanceHiddenMenuIds } from "../clearance-admin/rules";
 // 分组展开的默认值和记忆（代理单独一个键、默认展开「我的客户」，原因见该文件）
 import { defaultExpandedGroups, initialExpandedGroups, saveExpandedGroups } from "./sidebar-expanded-groups";
 
@@ -440,7 +440,7 @@ export default function RoleShell(props: {
   const closeSidebar = () => setSidebarOpen(false);
 
   // 品牌钩子（B4 接）：藏哪些菜单、改哪些名字。为 null 时全部照旧
-  const hiddenMenuIds = new Set([...(brand?.hiddenMenuIds ?? []), ...sourcing.hidden, ...clearanceHiddenMenuIds(session.role, clearanceMenu.perms)]);
+  const hiddenMenuIds = new Set([...(brand?.hiddenMenuIds ?? []), ...sourcing.hidden, ...clearanceHiddenMenuIds(session.role)]);
   const visibleItems = <T extends MenuItem>(items: T[]) => items.filter((item) => !hiddenMenuIds.has(item.id));
   const menuLabel = (item: MenuItem) => brand?.labelOverrides[item.id] ?? props.menuLabels?.[item.id] ?? item.label;
 
@@ -504,6 +504,14 @@ export default function RoleShell(props: {
           style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
         >
           {clearanceMenu.inquiries > 99 ? "99+" : clearanceMenu.inquiries}
+        </span>
+      ) : null}
+      {CLEARANCE_REPORT_MENU_IDS.includes(item.id) && clearanceMenu.reports > 0 ? (
+        <span
+          aria-label={`${clearanceMenu.reports} 条举报未处理`}
+          style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
+        >
+          {clearanceMenu.reports > 99 ? "99+" : clearanceMenu.reports}
         </span>
       ) : null}
     </Link>
@@ -614,6 +622,9 @@ export default function RoleShell(props: {
                 ) : null}
                 {!isExpanded && clearanceMenu.inquiries > 0 && items.some((it) => CLEARANCE_INQUIRY_MENU_IDS.includes(it.id)) ? (
                   <span aria-label="有待接单或未读的尾货询单" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
+                ) : null}
+                {!isExpanded && clearanceMenu.reports > 0 && items.some((it) => CLEARANCE_REPORT_MENU_IDS.includes(it.id)) ? (
+                  <span aria-label="有未处理的尾货举报" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
                 ) : null}
               </button>
               {/* 收起时不摘节点，只把外层高度收到 0：摘掉就没法放收起动画了 */}

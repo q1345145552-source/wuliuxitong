@@ -204,3 +204,33 @@
 .galleryCached { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #edf2f5; opacity: 0; transition: opacity .2s ease-out; }
 .galleryCached[data-loaded] { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .galleryCached { transition: none; } }
+
+/* Round 102: "Report this item" — a quiet link under the product, and a bottom sheet (real <dialog>) */
+.reportLine { margin: 4px 0 12px; text-align: center; }
+.content .reportLink { min-height: 44px; padding: 8px 12px; border: 0; background: transparent !important; color: #7a8c99 !important; font-size: 12px; line-height: 1.5; text-decoration: underline; text-underline-offset: 3px; }
+.sheet { box-sizing: border-box; width: 100%; max-width: 480px; max-height: 88dvh; margin: auto auto 0; overflow: auto; overscroll-behavior: contain;
+  padding: 20px max(18px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom, 0px)) max(18px, env(safe-area-inset-left));
+  border: 1px solid #d8c09f; border-bottom: 0; border-radius: 16px 16px 0 0; background: #fff; color: #24394e; overflow-wrap: anywhere; }
+.sheet *, .sheet *::before, .sheet *::after { box-sizing: border-box; }
+.sheet::backdrop { background: rgb(17 32 46 / 55%); }
+.sheet h2 { margin: 0 0 8px; font-size: 17px; line-height: 1.6; }
+.sheet p { margin: 0 0 12px; font-size: 13px; line-height: 1.7; color: #4b6274; }
+.sheet button, .sheet textarea { font: inherit; }
+.sheet button { cursor: pointer; }
+.sheet .primaryButton { min-height: 46px; padding: 10px 16px; border: 0; border-radius: 10px; background: #a96f37 !important; color: #fff !important; font-weight: 700; line-height: 1.5; }
+.sheet .secondaryButton { min-height: 46px; padding: 10px 16px; border: 1px solid #d8c09f; border-radius: 10px; background: #f9f5ee !important; color: #24394e !important; line-height: 1.5; }
+.sheet .primaryButton:disabled, .sheet .secondaryButton:disabled { opacity: .65; cursor: default; }
+.sheet .dialogActions { margin-top: 12px; }
+.sheet .sheetDone { color: #24394e; font-size: 15px; font-weight: 600; }
+.sheet .sheetError { margin: 4px 0 0; color: #a03925; font-size: 12px; }
+.reportReasons { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
+.reportReasons legend { margin: 0 0 6px; padding: 0; font-size: 13px; font-weight: 700; }
+.reportReason { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 10px; margin: 0 0 6px; border: 1px solid #e2e8ed; border-radius: 10px; font-size: 14px; line-height: 1.5; cursor: pointer; }
+.reportReason:has(input:checked) { border-color: #a96f37; background: #fbf6ef; }
+.reportReason input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: #a96f37; }
+.reportReason span { min-width: 0; }
+.reportNote { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 700; }
+.reportNote textarea { display: block; width: 100%; min-height: 76px; padding: 10px 12px; border: 1px solid #d3dce3; border-radius: 10px; background: #fff; color: #24394e; font-size: 16px; font-weight: 400; line-height: 1.5; resize: vertical; }
+.reportNote textarea[aria-invalid="true"] { border-color: #a03925; }
+.reportNote small { align-self: flex-end; color: #7a8c99; font-size: 12px; font-weight: 400; }
+.reportNote small[data-over="true"] { color: #a03925; font-weight: 700; }

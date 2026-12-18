@@ -330,8 +330,8 @@ async function main(): Promise<void> {
       assert.deepEqual((await must("GET", P.mine, STAFF_R)).permissions, ["sourcing_publish", "sourcing_review"]);
     });
 
-    await test("P 两边权限不能互用", async () => {
-      await expectFail("POST", "/staff/clearance-products/create", STAFF_P, {}, 403);
+    await test("P 两边权限键不能互用（第 100 轮起尾货也对所有员工放开：员工进得了尾货发布入口，空内容按校验拒）", async () => {
+      await expectFail("POST", "/staff/clearance-products/create", STAFF_P, {}, 400);
       await expectFail("POST", P.set, ADMIN, { userId: STAFF_P, permission: "clearance_publish", enabled: true }, 400);
       await expectFail("POST", "/admin/clearance-permissions/set", ADMIN, { userId: STAFF_P, permission: "sourcing_review", enabled: true }, 400);
     });

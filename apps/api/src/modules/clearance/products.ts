@@ -2,10 +2,11 @@
  * 尾货商品：员工发布、审核、下架（2026-12-14，尾货清仓第 70 轮）。需求见 开发队列/需求定稿_尾货清仓.md。
  *
  * 谁能做什么（公司只从登录信息里取；路由那一步已经只放 admin、staff）：
+ *   · 第 100 轮起（照工厂货源第 93 轮）所有员工都有发布和审核权限（permissions.ts），下面按权限的分支仍保留，读起来照旧对。
  *   · 看：有发布或审核权限的人。只有发布权限的员工只看得到自己发的；有审核权限的人（admin 默认有）看得到本公司全部。
- *   · 新建、改、传图删图排序、提交审核：要发布权限，而且只能动自己发的（admin 也一样，看得到别人的但不改别人的）。
+ *   · 新建、改、传图删图排序、提交审核：要发布权限；员工只能动自己发的，admin 能动任何员工发的（第 100 轮）。客户上传的谁都不能改内容（第 99 轮）。
  *   · 下架：自己发的可以（要发布权限）；有审核权限的人可以下架任何一件。
- *   · 审核（通过 / 退回）：要审核权限；自己发的自己不能审（admin 也一样）。
+ *   · 审核（通过 / 退回）：要审核权限；员工自己发的自己不能审，admin 可以审自己发的（第 100 轮）。
  * 状态：draft 草稿 → pending 待审核 → listed 上架中 / offline 已下架（下架原因 manual 手动、sold_out 卖完、review_rejected 审核退回）。
  *   · 草稿、已下架的随便改；待审核的不能改（先下架）；上架中的只能改单价、库存、规格说明、内部备注、图片。
  *   · 改库存不能低于当前冻结的数量（getFrozenQuantities，第 72 轮已接上询单）；库存变成 0 的上架商品自动下架、原因卖完（offlineIfSoldOut，第 73 轮确认账单扣库存也走它）。
@@ -24,6 +25,8 @@ import {
   type Parsed, type Tx,
 } from "./common";
 import { recordNewArrival } from "./push";
+import { notifySeller } from "./seller-notify";
+import { describeRevisionsForStaff, type StaffRevisionView } from "./revision-view";
 
 type Db = Tx | typeof prisma;
 
@@ -76,12 +79,16 @@ const SNAP_SELECT = {
   id: true, companyId: true, name: true, categoryId: true, unitPriceSatang: true, unit: true, minOrderQty: true, stock: true,
   specText: true, warehouse: true, internalNote: true, status: true, offlineReason: true, rejectComment: true,
   createdBy: true, reviewedBy: true, reviewedAt: true, listedAt: true, deletedAt: true,
+  // 第 99 轮 客户上传：卖家、卖家价、府、取货信息（员工发的全是空）
+  sellerId: true, sellerPriceSatang: true, locationProvince: true, pickupAddress: true, pickupContactName: true, pickupContactPhone: true,
 } as const;
 
 type SnapRow = {
   id: string; companyId: string; name: string; categoryId: string; unitPriceSatang: number; unit: string; minOrderQty: number; stock: number;
   specText: string | null; warehouse: string; internalNote: string | null; status: string; offlineReason: string | null; rejectComment: string | null;
   createdBy: string; reviewedBy: string | null; reviewedAt: Date | null; listedAt: Date | null; deletedAt: Date | null;
+  sellerId: string | null; sellerPriceSatang: number | null; locationProvince: string | null;
+  pickupAddress: string | null; pickupContactName: string | null; pickupContactPhone: string | null;
 };
 
 function snapshot(p: SnapRow): Record<string, unknown> {
@@ -90,8 +97,20 @@ function snapshot(p: SnapRow): Record<string, unknown> {
     specText: p.specText, warehouse: p.warehouse, internalNote: p.internalNote, status: p.status, offlineReason: p.offlineReason,
     rejectComment: p.rejectComment, createdBy: p.createdBy, reviewedBy: p.reviewedBy,
     reviewedAt: p.reviewedAt ? p.reviewedAt.toISOString() : null, listedAt: p.listedAt ? p.listedAt.toISOString() : null,
+    // 第 99 轮：客户上传的才多记这几项（员工发的审计内容跟原来一字不差）
+    ...(p.sellerId
+      ? {
+        sellerId: p.sellerId, sellerPriceSatang: p.sellerPriceSatang, locationProvince: p.locationProvince,
+        pickupAddress: p.pickupAddress, pickupContactName: p.pickupContactName, pickupContactPhone: p.pickupContactPhone,
+      }
+      : {}),
   };
 }
+
+/** 给第 99 轮 seller.ts / revisions.ts / reports.ts 用：同一份审计快照 */
+export const productSnapshot = (p: SnapRow) => snapshot(p);
+export const PRODUCT_SNAP_SELECT = SNAP_SELECT;
+export type ProductSnapRow = SnapRow;
 
 /* ══════════════════════════ 读请求 ══════════════════════════ */
 
@@ -114,7 +133,7 @@ const LISTED_EDITABLE = new Set<string>(["unitPriceSatang", "stock", "specText",
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
 
 /** 逐项校验带上来的栏目（只看认得的这几个键，公司、状态、浏览次数这些带了也不看）。必填的缺了算错 */
-function parseFields(b: Record<string, unknown>, required: boolean): Parsed<Partial<ProductFields>> {
+export function parseFields(b: Record<string, unknown>, required: boolean): Parsed<Partial<ProductFields>> {
   const out: Partial<ProductFields> = {};
   const has = (k: string) => b[k] !== undefined;
 
@@ -197,6 +216,18 @@ export function parseProductUpdate(body: unknown): Parsed<{ id: string; fields: 
 export function parseProductIdOnly(body: unknown): Parsed<{ id: string }> {
   const id = parseId((body as { id?: unknown } | null)?.id);
   return id ? { id } : { error: "缺少商品编号" };
+}
+
+/** 审核通过 { id, listPriceSatang? }：客户上传的商品必须带对外价（萨当整数，≥ 卖家价在锁里核）；员工发的带了也不看 */
+export function parseApprove(body: unknown): Parsed<{ id: string; listPriceSatang: number | null }> {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const id = parseId(b.id);
+  if (!id) return { error: "缺少商品编号" };
+  const v = b.listPriceSatang;
+  if (v === undefined || v === null) return { id, listPriceSatang: null };
+  if (!isInt(v) || v <= 0) return { error: "对外价必须大于 0（按萨当填整数）" };
+  if (v > PRICE_MAX_SATANG) return { error: "对外价最多 1000 万泰铢" };
+  return { id, listPriceSatang: v };
 }
 
 export function parseReject(body: unknown): Parsed<{ id: string; comment: string }> {
@@ -291,6 +322,20 @@ export interface StaffProduct {
   isMine: boolean;
   createdAt: string;
   updatedAt: string;
+  /**
+   * ↓ 第 99 轮 尾货客户上传。source：staff 员工发布 / seller 客户上传。员工（发布或审核权限）都看得到卖家名字电话、卖家价、府、取货信息。
+   * listPriceSatang = 对外价：员工发的 = unitPriceSatang；客户上传的从没审核通过过时是 null（那时 unitPriceSatang 只是占位，不是对外价）。
+   */
+  source: "staff" | "seller";
+  seller: { id: string; name: string | null; phone: string | null } | null;
+  sellerPriceSatang: number | null;
+  listPriceSatang: number | null;
+  locationProvince: string | null;
+  pickupAddress: string | null;
+  pickupContactName: string | null;
+  pickupContactPhone: string | null;
+  /** 待审改动（只有客户上传、已上架的商品会有） */
+  pendingRevision: StaffRevisionView | null;
 }
 
 export interface StaffProductDetail extends StaffProduct { images: StaffProductImage[] }
@@ -312,7 +357,13 @@ export async function namesOf(companyId: string, ids: Array<string | null>): Pro
   return new Map(rows.map((r) => [r.id, r.name]));
 }
 
-function toStaff(row: StaffRow, mainImage: string | null, frozen: number, names: Map<string, string>, viewer: ClearanceActor): StaffProduct {
+type SellerInfo = Map<string, { name: string; phone: string }>;
+
+function toStaff(
+  row: StaffRow, mainImage: string | null, frozen: number, names: Map<string, string>, viewer: ClearanceActor,
+  sellers: SellerInfo = new Map(), revisions: Map<string, StaffRevisionView> = new Map(),
+): StaffProduct {
+  const seller = row.sellerId ? sellers.get(row.sellerId) : undefined;
   return {
     id: row.id,
     name: row.name,
@@ -347,7 +398,24 @@ function toStaff(row: StaffRow, mainImage: string | null, frozen: number, names:
     isMine: row.createdBy === viewer.userId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    source: row.sellerId ? "seller" : "staff",
+    seller: row.sellerId ? { id: row.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,
+    sellerPriceSatang: row.sellerPriceSatang,
+    listPriceSatang: row.sellerId && !row.listedAt ? null : row.unitPriceSatang,
+    locationProvince: row.locationProvince,
+    pickupAddress: row.pickupAddress,
+    pickupContactName: row.pickupContactName,
+    pickupContactPhone: row.pickupContactPhone,
+    pendingRevision: revisions.get(row.id) ?? null,
   };
+}
+
+/** 卖家名字和电话（客户上传的商品；员工都看得到，审核时要联系卖家） */
+export async function sellersOf(companyId: string, ids: Array<string | null>): Promise<SellerInfo> {
+  const want = [...new Set(ids.filter((x): x is string => !!x))];
+  if (want.length === 0) return new Map();
+  const rows = await prisma.user.findMany({ where: { companyId, id: { in: want } }, select: { id: true, name: true, phone: true } });
+  return new Map(rows.map((r) => [r.id, { name: r.name, phone: r.phone }]));
 }
 
 /** 一批商品 → 输出（主图、冻结、人名各一次查完） */
@@ -355,14 +423,17 @@ async function toStaffList(viewer: ClearanceActor, rows: StaffRow[]): Promise<St
   const companyId = viewer.companyId;
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
-  const [frozen, names, images] = await Promise.all([
+  const sellerRows = rows.filter((r) => r.sellerId);
+  const [frozen, names, images, sellers, revisions] = await Promise.all([
     getFrozenQuantities(prisma, companyId, ids),
     canSeeOperatorIdentity(viewer.role) ? namesOf(companyId, rows.flatMap((r) => [r.createdBy, r.reviewedBy])) : Promise.resolve(new Map<string, string>()),
     prisma.clearanceProductImage.findMany({ where: { productId: { in: ids } }, select: { productId: true, imagePath: true }, orderBy: IMAGE_ORDER }),
+    sellersOf(companyId, sellerRows.map((r) => r.sellerId)),
+    sellerRows.length > 0 ? describeRevisionsForStaff(companyId, sellerRows.map((r) => r.id)) : Promise.resolve(new Map<string, StaffRevisionView>()),
   ]);
   const main = new Map<string, string>();
   for (const img of images) if (!main.has(img.productId)) main.set(img.productId, img.imagePath);
-  return rows.map((r) => toStaff(r, main.get(r.id) ?? null, frozen.get(r.id) ?? 0, names, viewer));
+  return rows.map((r) => toStaff(r, main.get(r.id) ?? null, frozen.get(r.id) ?? 0, names, viewer, sellers, revisions));
 }
 
 async function detailOf(viewer: ClearanceActor, id: string): Promise<StaffProductDetail> {
@@ -387,13 +458,16 @@ function visibleWhere(actor: ClearanceActor, perms: Perms) {
   };
 }
 
-export interface StaffListQuery { status: ClearanceStatus | null; q: string; page: number; pageSize: number }
+export interface StaffListQuery { status: ClearanceStatus | null; q: string; page: number; pageSize: number; source?: "staff" | "seller" | null }
 
 export function parseStaffListQuery(query: Record<string, string | undefined>): Parsed<StaffListQuery> {
   const status = query.status?.trim() || null;
   if (status !== null && !isOneOf(CLEARANCE_STATUSES, status)) return { error: "状态只能是草稿、待审核、上架中、已下架" };
   const q = (query.q ?? "").trim().slice(0, PRODUCT_NAME_MAX);
-  return { status: status as ClearanceStatus | null, q, ...parsePaging(query, 50, 100) };
+  // 第 99 轮：?source=staff|seller 只看员工发的 / 客户上传的（不带 = 全部）
+  const source = query.source?.trim() || null;
+  if (source !== null && source !== "staff" && source !== "seller") return { error: "来源只能是员工发布或客户上传" };
+  return { status: status as ClearanceStatus | null, q, ...parsePaging(query, 50, 100), ...(source ? { source } : {}) };
 }
 
 /** 商品列表（按状态、按品名搜）。顺带回各状态的件数（页面标签上用），都是在「看得到的」范围里数 */
@@ -403,6 +477,7 @@ export async function listStaffProducts(actor: ClearanceActor, perms: Perms, que
     ...base,
     ...(query.status ? { status: query.status } : {}),
     ...(query.q ? { name: { contains: query.q, mode: "insensitive" as const } } : {}),
+    ...(query.source === "staff" ? { sellerId: null } : query.source === "seller" ? { sellerId: { not: null } } : {}),
   };
   const [total, rows, grouped] = await Promise.all([
     prisma.clearanceProduct.count({ where }),
@@ -458,10 +533,12 @@ async function loadVisibleLocked(tx: Tx, actor: ClearanceActor, perms: Perms, id
   return row;
 }
 
-/** 只能动自己发的（看得到别人的审核员 / 管理员也不行） */
+/** 员工只能动自己发的；admin 能动任何员工发的（第 100 轮）。客户上传的谁都不能改 */
 async function loadOwnLocked(tx: Tx, actor: ClearanceActor, perms: Perms, id: string): Promise<SnapRow> {
   const row = await loadVisibleLocked(tx, actor, perms, id);
-  if (row.createdBy !== actor.userId) throw new BusinessError(MSG.notOwner, 403, "FORBIDDEN");
+  // 第 99 轮：客户上传的商品员工、管理员一律不能改内容（只能审核时填对外价，或者退回让卖家改）
+  if (row.sellerId) throw new BusinessError(MSG.sellerProductLocked, 403, "FORBIDDEN");
+  if (actor.role !== "admin" && row.createdBy !== actor.userId) throw new BusinessError(MSG.notOwner, 403, "FORBIDDEN");
   return row;
 }
 
@@ -555,12 +632,17 @@ async function loadForReview(tx: Tx, actor: ClearanceActor, id: string): Promise
   const row = await tx.clearanceProduct.findFirst({ where: { id, companyId: actor.companyId, deletedAt: null }, select: SNAP_SELECT });
   if (!row) throw new BusinessError(MSG.productNotFound, 404, "NOT_FOUND");
   if (row.status !== "pending") throw new BusinessError(MSG.notPending);
-  if (row.createdBy === actor.userId) throw new BusinessError(MSG.selfReview, 403, "FORBIDDEN");
+  // 第 100 轮：只挡员工自审；admin 可以审自己发的
+  if (actor.role !== "admin" && row.createdBy === actor.userId) throw new BusinessError(MSG.selfReview, 403, "FORBIDDEN");
   return row;
 }
 
-/** 通过：变成上架中，记谁审的、审核时间、上架时间 */
-export async function approveProduct(actor: ClearanceActor, id: string): Promise<StaffProductDetail> {
+/**
+ * 通过：变成上架中，记谁审的、审核时间、上架时间。
+ * 第 99 轮：客户上传的商品必须带对外价（listPriceSatang ≥ 卖家价），存进 unit_price_satang；卖家价、府、取货信息再核一次。员工发的照旧（带了对外价也不看）。
+ */
+export async function approveProduct(actor: ClearanceActor, id: string, listPriceSatang: number | null = null): Promise<StaffProductDetail> {
+  let sellerEvent = null as { companyId: string; sellerId: string; productId: string } | null;
   await prisma.$transaction(async (tx: Tx) => {
     await lockClearanceProduct(tx, id);
     const before = await loadForReview(tx, actor, id);
@@ -568,22 +650,37 @@ export async function approveProduct(actor: ClearanceActor, id: string): Promise
     const images = await tx.clearanceProductImage.count({ where: { productId: id } });
     if (images < 1) throw new BusinessError(MSG.submitNoImage);
     if (before.stock <= 0) throw new BusinessError(MSG.submitNoStock);
+    let price: { unitPriceSatang: number } | Record<string, never> = {};
+    if (before.sellerId) {
+      if (before.sellerPriceSatang === null || !before.locationProvince || !before.pickupAddress || !before.pickupContactName || !before.pickupContactPhone) {
+        throw new BusinessError(MSG.submitSellerInfo);
+      }
+      if (listPriceSatang === null) throw new BusinessError(MSG.listPriceRequired);
+      if (listPriceSatang < before.sellerPriceSatang) throw new BusinessError(MSG.listPriceBelowSeller);
+      price = { unitPriceSatang: listPriceSatang };
+    }
     const now = new Date();
     const after = await tx.clearanceProduct.update({
       where: { id },
-      data: { status: "listed", offlineReason: null, rejectComment: null, reviewedBy: actor.userId, reviewedAt: now, listedAt: now },
+      data: { status: "listed", offlineReason: null, rejectComment: null, reviewedBy: actor.userId, reviewedAt: now, listedAt: now, ...price },
       select: SNAP_SELECT,
     });
-    await writeClearanceAudit(tx, actor, { action: "APPROVE", resourceType: AUDIT_PRODUCT, resourceId: id, before: snapshot(before), after: snapshot(after), remark: "尾货商品审核通过，上架" });
+    await writeClearanceAudit(tx, actor, {
+      action: "APPROVE", resourceType: AUDIT_PRODUCT, resourceId: id, before: snapshot(before), after: snapshot(after),
+      remark: before.sellerId ? `客户上传的尾货商品审核通过，上架（对外价 ${listPriceSatang} 萨当，卖家价 ${before.sellerPriceSatang} 萨当）` : "尾货商品审核通过，上架",
+    });
+    if (before.sellerId) sellerEvent = { companyId: actor.companyId, sellerId: before.sellerId, productId: id };
     // 第 77 轮：记一笔待推送的上新（每分钟扫描合并后推给打开了上新开关的客户）。卖完下架后因作废重新上架的不走这里，不算上新
     await recordNewArrival(tx, actor.companyId, id, now);
   });
+  // 第 99 轮：给第 102 轮留的挂钩（审核通过推给卖家）
+  if (sellerEvent) notifySeller({ kind: "product_approved", ...sellerEvent });
   return detailOf(actor, id);
 }
 
 /** 退回：必须写意见；变成已下架、原因审核退回，发布的员工能看到意见 */
 export async function rejectProduct(actor: ClearanceActor, id: string, comment: string): Promise<StaffProductDetail> {
-  await prisma.$transaction(async (tx: Tx) => {
+  const sellerEvent = await prisma.$transaction(async (tx: Tx) => {
     await lockClearanceProduct(tx, id);
     const before = await loadForReview(tx, actor, id);
     const after = await tx.clearanceProduct.update({
@@ -592,7 +689,10 @@ export async function rejectProduct(actor: ClearanceActor, id: string, comment: 
       select: SNAP_SELECT,
     });
     await writeClearanceAudit(tx, actor, { action: "REJECT", resourceType: AUDIT_PRODUCT, resourceId: id, before: snapshot(before), after: snapshot(after), remark: `尾货商品审核退回：${comment}` });
+    return before.sellerId ? { companyId: actor.companyId, sellerId: before.sellerId, productId: id } : null;
   });
+  // 第 99 轮：给第 102 轮留的挂钩（被退回推给卖家）
+  if (sellerEvent) notifySeller({ kind: "product_rejected", ...sellerEvent });
   return detailOf(actor, id);
 }
 
