@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import type { AuthRole } from "../../auth/auth-session";
 import RoleShell from "./RoleShell";
 import { useClearanceLang, type ClearanceMsgKey } from "../clearance-admin/i18n";
+import { useMyClearanceLang } from "../client-clearance/i18n";
 
 /**
  * 工作台外壳挂在根布局上（2026-09-16 导航根治）。
@@ -74,6 +75,8 @@ const PAGE_TITLES: Record<string, string> = {
   "/client/chat": "在线客服",
   "/client/wallet": "余额",
   "/client/address-book": "常用地址库",
+  // 第 101 轮：兜底（中文）；实际显示跟着页面右上角的「ไทย / 中文」切换（这一页自己的语言，默认中文），见 CLIENT_CLEARANCE_TITLE_KEYS
+  "/client/my-clearance": "我的尾货",
   "/agent": "代理工作台",
 };
 
@@ -96,6 +99,11 @@ const CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
   "/staff/clearance/reports": "reportsTitle",
 };
 
+/** 网站客户后台「我的尾货」（第 101 轮）：顶栏标题跟着这一页自己的语言（默认中文，跟后台那组分开记） */
+const CLIENT_CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
+  "/client/my-clearance": "myTitle",
+};
+
 export function resolveWorkbench(pathname: string): { allowedRole: AuthRole[]; title: string } | null {
   const segments = pathname.split("/").filter(Boolean);
   const allowedRole = segments[0] ? SHELL_ROLES[segments[0]] : undefined;
@@ -108,8 +116,11 @@ export function resolveWorkbench(pathname: string): { allowedRole: AuthRole[]; t
 
 export default function WorkbenchFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "";
-  const workbench = resolveWorkbench(pathname);
   const { t: clearanceT } = useClearanceLang();
+  const { t: myClearanceT } = useMyClearanceLang();
+  const resolved = resolveWorkbench(pathname);
+  const myClearanceKey = CLIENT_CLEARANCE_TITLE_KEYS[`/${pathname.split("/").filter(Boolean).join("/")}`];
+  const workbench = resolved && myClearanceKey ? { ...resolved, title: myClearanceT(myClearanceKey) } : resolved;
   if (!workbench) return <>{children}</>;
   const clearanceKey = CLEARANCE_TITLE_KEYS[`/${pathname.split("/").filter(Boolean).join("/")}`];
   const title = clearanceKey ? clearanceT(clearanceKey) : workbench.title;

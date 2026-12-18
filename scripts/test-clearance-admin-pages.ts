@@ -50,7 +50,7 @@ async function main() {
     const zh = msgs.ZH as Record<string, string>;
     assert.deepEqual(Object.keys(th).sort(), Object.keys(zh).sort(), "两份词条键不一样");
     const ph = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(",");
-    const neutral = new Set(["langTh", "langZh", "pricePerUnit", "emptyValue", "colon"]);
+    const neutral = new Set(["langTh", "langZh", "pricePerUnit", "emptyValue", "colon", "myMissingItem"]); // myMissingItem「· {name}」只有占位符（第 101 轮）
     for (const k of Object.keys(th)) {
       assert.ok(th[k].trim() || k === "colon", `泰语 ${k} 是空的`);
       assert.ok(zh[k].trim() || k === "colon", `中文 ${k} 是空的`);

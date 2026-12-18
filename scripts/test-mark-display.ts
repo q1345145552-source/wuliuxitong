@@ -118,6 +118,7 @@ const WEB_NOT_CLIENT: NotClient[] = [
   { file: /\/app\/m\/(?:clearance\/|clearance-data\.ts$)/, recv: /^(?:item|product|category|c|r)$/, why: "第 75 轮 App 尾货栏目：尾货品名 / 分类名（商品内容，不是客户名字）" },
   { file: /\/modules\/clearance-admin\//, recv: /^handler$/, why: "询单跟进人（员工名字，只在后台尾货清仓页面）" },
   // 2026-12-18 第 100 轮商品改动对照：product = 商品现在的样子、fields = 卖家改后的内容，.name 都是品名
+  { file: /\/modules\/client-clearance\//, recv: /^(?:p|c|form|detail|offlineFor|product|content)$/, why: "第 101 轮 网站客户后台「我的尾货」：卖家自己上传的尾货品名 / 分类名（商品内容，不是客户名字）" },
   { file: /\/modules\/clearance-admin\/RevisionsPanel\.tsx$/, recv: /^(?:product|fields)$/, why: "尾货品名（商品改动对照，不是客户名字）" },
 ];
 

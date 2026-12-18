@@ -254,6 +254,14 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
       ],
     },
     {
+      // 第 101 轮（老板 12-18 定）：所有客户都能在网站客户后台上传尾货（App 里不放上传入口）。
+      // 网址 /client/my-clearance（接口在 /client/clearance-my-products/…，页面不能跟接口重名）
+      groupLabel: "尾货",
+      items: [
+        { id: "client-func-my-clearance", label: "我的尾货", href: "/client/my-clearance" },
+      ],
+    },
+    {
       groupLabel: "服务",
       items: [
         { id: "client-func-main", label: "主页与AI", href: "/client#client-main" },

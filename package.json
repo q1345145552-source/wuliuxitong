@@ -196,6 +196,7 @@
     "test:clearance-seller-db": "tsx scripts/test-clearance-seller-db.ts",
     "test:clearance-admin-pages": "tsx scripts/test-clearance-admin-pages.ts",
     "test:clearance-workbench-pages": "tsx scripts/test-clearance-workbench-pages.ts",
+    "test:client-clearance-pages": "tsx scripts/test-client-clearance-pages.ts",
     "test:mobile-tracking": "tsx scripts/test-mobile-tracking.ts",
     "test:list-loading": "tsx scripts/test-list-loading.ts",
     "test:wallet-adjust-db": "tsx scripts/test-wallet-adjust-db.ts",
