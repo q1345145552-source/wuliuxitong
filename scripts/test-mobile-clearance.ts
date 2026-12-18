@@ -6,6 +6,7 @@
  * 页面上真的点一遍（滑图、全屏、数量、提交、未登录提示）由总控在模拟器 / 浏览器里验收。
  */
 import assert from "node:assert/strict";
+import { checkGuestCatalog } from "./mobile-guest-catalog-check";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -142,6 +143,10 @@ async function main() {
     reply = () => Response.json({ code: "OK", data: { items: [{ id: "p2", mainImageUrl: "https://evil.example/a.png", name: "x", unitPriceSatang: 1, unit: "box" }], page: 1, pageSize: 20, total: 1 } });
     assert.equal((await data.fetchClearancePage(false, "", 1, controller.signal)).items[0].mainImageUrl, null);
   });
+
+  await check("旧浏览器游客可读清仓列表和分类，切换分类时能中止响应体", () =>
+    checkGuestCatalog("clearance", signal => data.fetchClearancePage(false, "c1", 1, signal),
+      signal => data.fetchClearanceCategories(false, signal)));
 
   await check("登录后：列表、分类、详情、提交询单都走统一入口（带令牌）；详情从 { item } 取；提交只带商品和数量", async () => {
     signIn(); sent = [];

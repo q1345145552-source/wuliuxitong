@@ -12,7 +12,7 @@ import { fetchWithDeadline, readBodyWithDeadline } from "../core/fetch-deadline"
 export type CallResult<T> =
   | { kind: "ok"; value: T }
   /** retryable：5xx / 超时 / 连不上 / 429，下一次可以再试；4xx 和格式错不重试 */
-  | { kind: "error"; reason: string; retryable: boolean; retryAfterSec?: number; /** 对方回的 HTTP 状态码（连不上 / 超时没有） */ status?: number };
+  | { kind: "error"; reason: string; retryable: boolean; retryAfterSec?: number; status?: number; confirmedNotFound?: boolean };
 
 export interface HoldList {
   generatedAt: Date;
@@ -104,8 +104,11 @@ function retryAfter(header: string | null): number | undefined {
   return Number.isInteger(n) && n >= 0 ? n : undefined;
 }
 
-/** 带密钥 GET 一个财务系统2 的只读接口、读出 JSON（扣货名单和代理钱包共用） */
-export async function getFinance2Json(cfg: Finance2Remote, url: string, timeoutMs: number, maxBytes: number): Promise<CallResult<unknown>> {
+/** 只有客户账单需要区分财务明确的 not_found 和网关/路由 404，其他调用方仍直接丢弃错误正文。 */
+export async function getFinance2Json(
+  cfg: Finance2Remote, url: string, timeoutMs: number, maxBytes: number,
+  options?: { verifyNotFound: boolean },
+): Promise<CallResult<unknown>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -117,8 +120,17 @@ export async function getFinance2Json(cfg: Finance2Remote, url: string, timeoutM
         signal: controller.signal,
       });
       if (response.status !== 200) {
-        await response.body?.cancel().catch(() => undefined);
         const s = response.status;
+        if (s === 404 && options?.verifyNotFound) {
+          const payload = await readBodyWithDeadline(response, controller.signal, 8192);
+          let confirmedNotFound = false;
+          if (payload) {
+            try { confirmedNotFound = JSON.parse(payload.toString("utf8"))?.error === "not_found"; }
+            catch { /* HTML、截断的 JSON 等不能当作没有账单 */ }
+          }
+          return { kind: "error", status: s, reason: "HTTP 404", retryable: false, confirmedNotFound };
+        }
+        await response.body?.cancel().catch(() => undefined);
         return {
           kind: "error",
           reason: s === 401 || s === 403 ? `HTTP ${s}（密钥不对或不许调）` : `HTTP ${s}`,

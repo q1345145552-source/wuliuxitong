@@ -1,3 +1,4 @@
+import { createRequestDeadline, discardResponseBody } from "../../modules/shared/request-deadline";
 import { clearanceUnitKey } from "./clearance-data";
 import { bangkokDateTime } from "./clearance-orders-data";
 import { bannerImageUrl as imageUrl } from "./home-banner-data";
@@ -130,13 +131,21 @@ export function failure(error: unknown): Problem {
 
 async function browse<T>(signedIn: boolean, resource: "products" | "categories", signal: AbortSignal, query = ""): Promise<T> {
   if (signedIn) return requestMobileApi<T>(`/client/sourcing-${resource}/list${query}`, { signal });
-  const response = await fetch(`/client/sourcing-${resource}/public${query}`, {
-    credentials: "omit", cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-  });
-  if (!response.ok) throw new MobileApiError("response", response.status);
-  const body = await response.json();
-  if (body?.code !== "OK") throw new MobileApiError("response");
-  return body.data;
+  const request = createRequestDeadline(signal, 15_000);
+  try {
+    const response = await fetch(`/client/sourcing-${resource}/public${query}`, {
+      credentials: "omit", cache: "no-store", redirect: "error", signal: request.signal,
+    });
+    if (!response.ok) {
+      void discardResponseBody(response);
+      throw new MobileApiError("response", response.status);
+    }
+    const body = await response.json();
+    if (body?.code !== "OK") throw new MobileApiError("response");
+    return body.data;
+  } finally {
+    request.dispose();
+  }
 }
 
 function product({ id, name, unit, unitPriceFen, minOrderQty }: ApiProduct): Product {

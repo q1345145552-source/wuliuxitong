@@ -1,3 +1,4 @@
+import { discardResponseBody, withRequestTimeout } from "../../modules/shared/request-deadline";
 import { clearCustomerSession, readCustomerSession } from "./customer-session";
 import { releasePushDevice } from "./push";
 
@@ -14,10 +15,11 @@ export function logoutCustomer(transition?: (clear: () => void) => void): Promis
     const release = releasePushDevice();
     if (release) await release;
     try {
-      await fetch("/auth/logout", {
+      const response = await withRequestTimeout(4_000, signal => fetch("/auth/logout", {
         method: "POST", headers: { Authorization: `Bearer ${session.token}` },
-        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(4000),
-      });
+        cache: "no-store", redirect: "error", signal,
+      }));
+      void discardResponseBody(response);
     } catch {
       // Offline or timed out: local sign-out must still finish.
     } finally {

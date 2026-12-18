@@ -1,5 +1,6 @@
 import type { AuthRole } from "../../auth/auth-session";
 import { AGENT_WHR_FEATURES_ENABLED } from "../agent/agent-features";
+import { billMenu } from "../customer-bills/navigation";
 
 export interface MenuItem {
   id: string;
@@ -265,6 +266,7 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
       groupLabel: "服务",
       items: [
         { id: "client-func-main", label: "主页与AI", href: "/client#client-main" },
+        billMenu,
         // 客服对话（2026-09-28）。代理名下的客户按品牌藏掉（branding/brand-core.ts，老板：「代理的不开这个功能」）
         { id: "client-func-chat", label: "在线客服", href: "/client/chat" },
         { id: "client-func-address", label: "地址库", href: "/client/address-book" },

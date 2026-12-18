@@ -42,6 +42,7 @@ import { registerAgentPortalRoutes } from "./modules/agent-portal/routes";
 import { registerBrandingRoutes } from "./modules/branding/routes";
 import { registerFinance2HoldRoutes } from "./modules/finance2-holds/routes";
 import { registerFinance2WalletRoutes } from "./modules/finance2-wallet/routes";
+import { registerFinance2BillsRoutes } from "./modules/finance2-bills/routes";
 import { startFinance2HoldScheduler } from "./modules/finance2-holds/sync";
 import { createApp } from "./server";
 import { startDailyExchangeRateScheduler } from "./modules/exchange-rate/rate-sync";
@@ -127,6 +128,8 @@ registerAgentApplicationAdminRoutes(app);
 registerAgentPortalRoutes(app);
 // 代理端「我的钱包」（2026-11-19，财务系统2 第 13 期）：只读，从财务系统2 现取
 registerFinance2WalletRoutes(app);
+// 湘泰客户端和 Double H 共用；只读财务系统2 的已发账单，不走物流余额。
+registerFinance2BillsRoutes(app);
 registerBrandingRoutes(app);
 startAgentRebateScheduler();
 // 财务系统2 扣货名单（2026-11-19，第 9 期）：放货页那一块的接口 + 每 15 分钟取名单（取不到 / 恢复了报给财务）。

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkAuthCompatibility } from "./mobile-auth-compat-check";
 import { logoutCustomer } from "../apps/web/src/app/m/customer-logout";
 import { clearCustomerSession, MOBILE_CUSTOMER_CHANGED, readCustomerSession, saveCustomerSession } from "../apps/web/src/app/m/customer-session";
 import { getOptionalSession, setAuthSession } from "../apps/web/src/auth/auth-session";
@@ -46,6 +47,7 @@ async function main() {
       assert.equal(init?.method, "POST");
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-only");
       assert.equal(init?.redirect, "error");
+      assert.equal(init?.signal?.aborted, false);
       return new Promise<Response>(resolve => { complete = resolve; });
     };
     temporaryValues.set("double-h.login-account", "test");
@@ -58,8 +60,10 @@ async function main() {
     assert.equal(logoutCustomer(), first);
     assert.equal(calls, 1);
     assert.ok(readCustomerSession(), "Server notification starts before clearing local identity");
-    complete(Response.json({ code: "OK", data: { loggedOut: true } }));
+    let released = false;
+    complete(new Response(new ReadableStream({ cancel() { released = true; } })));
     await first;
+    assert.ok(released, "Sign-out cancels the unused body without waiting for it");
     assert.equal(captured, true, "the transition captures the old page before clearing the customer");
     assert.equal(readCustomerSession(), null);
     assert.equal(temporaryValues.has("double-h.login-account"), false);
@@ -98,4 +102,4 @@ async function main() {
     globalThis.fetch = originalFetch;
   }
 }
-void main().catch(() => { console.error("Mobile logout test failed"); process.exitCode = 1; });
+void checkAuthCompatibility(main).catch(error => { console.error("Mobile logout test failed", error); process.exitCode = 1; });

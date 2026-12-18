@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkGuestCatalog } from "./mobile-guest-catalog-check";
 import { readFileSync } from "node:fs";
 import { isGuestBrowsePath, safeMobileNext } from "../apps/web/src/app/m/customer-session";
 import { setAuthSession } from "../apps/web/src/auth/auth-session";
@@ -67,6 +68,8 @@ async function main() {
   const { name: productName, ...fields } = card;
   assert.deepEqual((await source.fetchPage(false, "c", 2, signal)).items, [{ ...fields, productName }]);
   assert.equal((await source.fetchCategories(false, signal))[0].categoryName, "ของเล่น");
+  await checkGuestCatalog("sourcing", signal => source.fetchPage(false, "c", 1, signal),
+    signal => source.fetchCategories(false, signal));
   setAuthSession({ userId: "customer", companyId: "company", role: "client", token: "test" });
   await source.fetchPage(true, "", 1, signal);
   const detail = await source.fetchProduct("p1", signal);

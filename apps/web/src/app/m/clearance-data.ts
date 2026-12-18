@@ -1,3 +1,4 @@
+import { createRequestDeadline, discardResponseBody } from "../../modules/shared/request-deadline";
 import type { MessageKey } from "./i18n";
 import { MobileApiError, requestMobileApi } from "./mobile-api";
 import { thaiProvinceOf } from "../../../../../packages/shared-types/thai-provinces";
@@ -183,19 +184,27 @@ export function parseClearanceDetail(data: unknown): ClearanceDetail {
 
 /** The two public requests: no token is ever attached, only these two addresses. */
 async function requestPublic(path: "/client/clearance-products/public" | "/client/clearance-categories/public", query: string, signal: AbortSignal): Promise<unknown> {
-  let response: Response;
+  const request = createRequestDeadline(signal, 15_000);
   try {
-    response = await fetch(`${path}${query}`, { cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
-  } catch {
-    throw new MobileApiError("connection");
-  }
-  if (!response.ok) throw new MobileApiError("response", response.status);
-  try {
-    const body = await response.json();
-    if (body?.code !== "OK" || !("data" in body)) throw new Error();
-    return body.data;
-  } catch {
-    throw new MobileApiError("response");
+    let response: Response;
+    try {
+      response = await fetch(`${path}${query}`, { cache: "no-store", redirect: "error", signal: request.signal });
+    } catch {
+      throw new MobileApiError("connection");
+    }
+    if (!response.ok) {
+      void discardResponseBody(response);
+      throw new MobileApiError("response", response.status);
+    }
+    try {
+      const body = await response.json();
+      if (body?.code !== "OK" || !("data" in body)) throw new Error();
+      return body.data;
+    } catch {
+      throw new MobileApiError("response");
+    }
+  } finally {
+    request.dispose();
   }
 }
 

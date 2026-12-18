@@ -49,13 +49,14 @@ export default function ClearanceListPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A failed request leaves categories null, so refresh must also trigger this effect via reload.
   useEffect(() => {
     if (categories) return;
     const controller = new AbortController();
     fetchClearanceCategories(signedIn, controller.signal).then(items => { if (!controller.signal.aborted) setCategories(items); })
       .catch(() => undefined); // Without categories the list still works under "All".
     return () => controller.abort();
-  }, [categories, signedIn, setCategories]);
+  }, [categories, signedIn, setCategories, reload]);
 
   useEffect(() => {
     const controller = new AbortController();
