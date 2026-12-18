@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
-import { matchesShipmentListFilter } from "../../../../../packages/shared-types/shipment-status";
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE, matchesShipmentListFilter } from "../../../../../packages/shared-types/shipment-status";
 import { domesticNosLabel, productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import ExportConditionFields, { type ExportFieldDef } from "../../modules/shipment/ExportConditionFields";
 import { EMPTY_SHIPMENT_FILTER, adminArrivedDate, adminOrderFilterRow, matchesShipmentFilter, mergeDateFrom, mergeDateTo, shipmentFilterDateInvalid, type ShipmentFilterValue } from "../../modules/shipment/export-filter";
@@ -25,6 +25,7 @@ import { ShipmentOverviewStrip } from "../../modules/shipment/ShipmentOverviewSt
 import LastmileAddressPanel from "../../components/lastmile/LastmileAddressPanel";
 import StaffOrderPrealertDialog from "../../modules/orders/StaffOrderPrealertDialog";
 import { staffOrderBatchFailureReason } from "../../modules/orders/staff-order-prealert-message";
+import OriginTransferPanel from "../../modules/shipment/OriginTransferPanel";
 import DetailModal from "../../modules/layout/DetailModal";
 import MarkPicker from "../../modules/layout/MarkPicker";
 import { activeMarkOptions, bannedChangeHint, bannedClientIds } from "../../modules/shared/client-ban";
@@ -848,6 +849,7 @@ export default function AdminHomePage() {
   const startEditOrder = (order: AdminOrderItem) => {
     /* 待入库的货资料以「到货通知」为准，这里改了后端也会整单拒（admin/routes.ts 的待入库拦截，文案同 PENDING_INBOUND_EDIT_ELSEWHERE_MESSAGE）。
        电脑那一行和手机那一块都走这里，先在这里拦住，别让超管白填（2026-10-08 审查 F08） */
+    if (isOriginTransferStatus(order.currentStatus)) { setToast(TRANSFER_LOCKED_MESSAGE); return; }
     if (order.currentStatus === "pendingInbound") {
       setToast("这票货还是「待入库」，资料请到「到货通知」里补，补全后点「转正式运单」");
       return;
@@ -1412,6 +1414,7 @@ export default function AdminHomePage() {
 
   /** 运单行的「删除」「打印」：电脑宽表和手机一单一块共用 */
   const deleteOrderRow = async (o: (typeof filteredOrderList)[number]) => {
+    if (isOriginTransferStatus(o.currentStatus)) { setToast(TRANSFER_LOCKED_MESSAGE); return; }
     if (!confirm(`确定删除运单 ${o.trackingNo ?? "—"}（${o.itemName ?? ""}）？\n\n此操作不可撤销，将级联删除运单、状态日志、产品行等所有关联数据。`)) return;
     try {
       await deleteAdminOrder(o.orderId ?? o.id);
@@ -2329,6 +2332,7 @@ export default function AdminHomePage() {
                       >
                         详情
                       </button>
+                      {!isOriginTransferStatus(o.currentStatus) && <>
                       <button
                         type="button"
                         onClick={() => {
@@ -2349,6 +2353,7 @@ export default function AdminHomePage() {
                       >
                         删除
                       </button>
+                      </>}
                       <button
                         type="button"
                         onClick={() => openShipmentTrack(o.trackingNo ? { trackingNo: o.trackingNo } : { shipmentId: o.id })}
@@ -2412,6 +2417,8 @@ export default function AdminHomePage() {
               onClose={() => setExpandedOrderId("")}
             >
             <div>
+              <OriginTransferPanel key={o.id} shipmentId={o.id} status={o.currentStatus} trackingNo={o.trackingNo}
+                onChanged={async (notice) => { setToast(notice); void loadShipmentOverview(); await loadOrders(); }} />
               <AdminShipmentDetail
                 order={o}
                 warehouseLabel={warehouseOptions.find(w => w.id === o.warehouseId)?.label ?? warehouseLabelFromId(o.warehouseId)}

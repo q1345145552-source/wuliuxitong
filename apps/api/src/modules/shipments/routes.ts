@@ -1,3 +1,4 @@
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../../../../../packages/shared-types/shipment-status";
 // B-5: 已从 node:sqlite 迁移到 Prisma + PostgreSQL（2026-05-20）
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -55,6 +56,7 @@ interface Kuaidi100WebQueryResponse {
 }
 
 export function canTransit(fromStatus: string, toStatus: string): boolean {
+  if (isOriginTransferStatus(fromStatus) || isOriginTransferStatus(toStatus)) return false;
   if (fromStatus === toStatus) return true;
   if (EXCEPTION_STATUSES.has(toStatus)) return true;
   // STATUS_FLOW 是字面量元组，indexOf 只收流程内的那几个字面量；
@@ -232,12 +234,14 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
       fail(res, 400, "BAD_REQUEST", PENDING_INBOUND_EDIT_ELSEWHERE_MESSAGE);
       return;
     }
-    const updated = await prisma.shipment.update({
-      where: { id: shipmentId },
-      data: { containerNo },
-      select: { updatedAt: true },
+    if (isOriginTransferStatus(shipment.currentStatus)) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
+    const updatedAt = new Date();
+    const updated = await prisma.shipment.updateMany({
+      where: { id: shipmentId, companyId: auth.companyId, currentStatus: shipment.currentStatus },
+      data: { containerNo, updatedAt },
     });
-    ok(res, { shipmentId, containerNo, updatedAt: updated.updatedAt.toISOString() });
+    if (!updated.count) throw new BusinessError("运单状态已变，请刷新后再操作");
+    ok(res, { shipmentId, containerNo, updatedAt: updatedAt.toISOString() });
   });
 
   // 2026-08-11 删除：/public/track（运单号 + 手机后4位的免登录查单接口）。
@@ -616,7 +620,7 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
       packageUnit: ((r.order?.packageUnit === "bag" ? "bag" : "box") as "bag" | "box"),
       cargoType: r.order?.cargoType ?? "normal",
       // 待入库的单在「运单管理」改不了（底稿在到货通知，后端两条改单路都挡）：别给编辑按钮（F08）
-      canEdit: auth.role === "admin" && r.currentStatus !== PENDING_INBOUND,
+      canEdit: auth.role === "admin" && r.currentStatus !== PENDING_INBOUND && !isOriginTransferStatus(r.currentStatus),
       remark: r.remark ?? undefined,
       productImages: undefined as any[] | undefined,
       products: undefined as any[] | undefined,
@@ -813,6 +817,7 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
         // 只按一条流程比会查不到记录的状态而放行，客户看到「已装柜」的货上面多一条「已开船」。
         //   · 哪条流程里两个状态都在、记录排在货现在的状态后面 → 这一步已经撤了，不许恢复；
         //   · 两条流程里都比不出先后（又不是同一个状态，比如货已退回）→ 说不准会不会跟状态对不上，也不许恢复。
+        if (isOriginTransferStatus(ship.currentStatus) || isOriginTransferStatus(before.toStatus)) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
         const rec = String(before.toStatus ?? "");
         const cur = ship.currentStatus;
         let comparable = rec === cur;
@@ -935,9 +940,12 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
       const sameStatusCount = await tx.statusLog.count({
         where: { shipmentId: log.shipmentId, toStatus: lockedShipment.currentStatus },
       });
-      const blockedReason = deleteBlockedReasonOf(lockedLog, lockedShipment.currentStatus, sameStatusCount);
+      const hasTransferHistory = lockedLog.toStatus === "inWarehouseCN" && !!(await tx.statusLog.findFirst({
+        where: { shipmentId: log.shipmentId, toStatus: "originTransferPending" }, select: { id: true },
+      }));
+      const blockedReason = deleteBlockedReasonOf(lockedLog, lockedShipment.currentStatus, sameStatusCount, hasTransferHistory);
       if (blockedReason) {
-        const message = blockedReason === "lastmile"
+        const message = blockedReason === "originTransfer" ? "转出关联轨迹不能删除" : blockedReason === "lastmile"
           ? MANAGED_LASTMILE_LOG_MESSAGE
           : blockedReason === "containerPush"
             ? CONTAINER_PUSH_LOG_MESSAGE

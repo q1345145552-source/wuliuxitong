@@ -32,6 +32,7 @@ export const OPERATOR_IDENTITY_FIELDS = [
   // OrderProductImage、Payment、AiKnowledgeGap、AuditLog
   "uploadedBy",
   "recordedBy",
+  "requestedBy", // 国内仓转出申请人
   "resolvedBy",
   "actorId",
   "actorRole",

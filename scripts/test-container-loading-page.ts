@@ -50,7 +50,10 @@ check("柜货方式一致才可勾选，不能靠流程默认值；封柜和跳�
   }
   for (const stage of ["LOADING", "HOLD_LOADING", "SEALED"]) assert.ok(requiresLoadingCheck(stage));
   assert.equal(requiresLoadingCheck("IN_TRANSIT"), false);
-  assert.match(source, /const problem = loadingModeProblem\(detail\.transportMode, s\.transportMode\)/);
+  assert.match(source, /const problem = selectionProblem\(s\.trackingNo\)/);
+  assert.match(source, /if \(isOriginTransferStatus\(item\.currentStatus\)\) return TRANSFER_LOCKED_MESSAGE;/);
+  assert.match(source, /return loadingModeProblem\(detail\?\.transportMode, item\.transportMode\)/);
+  assert.match(source, /selectedNos\.find\(no => selectionProblem\(no\)\)/);
   assert.match(source, /const disabled = [^;]*problem && !isSelected/);
   assert.match(source, /if \(!selectedId \|\| !canAdd\) return;/);
   assert.doesNotMatch(source, /modeWarnings|已装进去，如需调整请卸柜/);

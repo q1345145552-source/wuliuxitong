@@ -20,6 +20,7 @@ function compile(source: string, filename: string, requireFn: (id: string) => an
 function load(filename: string): any {
   if (cache.has(filename)) return cache.get(filename)!.exports;
   const exported = compile(readFileSync(filename, "utf8"), filename, (id) => {
+    if (id.endsWith(".module.css")) return { default: {} };
     if (!id.startsWith(".")) return requireWeb(id);
     const base = path.resolve(path.dirname(filename), id);
     const resolved = [base, base + ".ts", base + ".tsx"].find(existsSync);
@@ -40,7 +41,7 @@ function visit(node: ts.Node) {
 visit(ast);
 assert.equal(dialogs.length, 1, "须定位管理员真正的运单详情弹窗");
 const mounted = compile(`export default function Detail(ctx: any) {
- const { o, warehouseOptions, orderImagesCache, DetailModal, AdminShipmentDetail, warehouseLabelFromId, apiBaseUrl, setExpandedOrderId, deleteStaffOrderProductImage, fetchShipmentImages, setOrderImagesCache, uploadStaffOrderProductImage, setToast, setMessage } = ctx;
+ const { o, warehouseOptions, orderImagesCache, DetailModal, OriginTransferPanel, AdminShipmentDetail, warehouseLabelFromId, apiBaseUrl, setExpandedOrderId, deleteStaffOrderProductImage, fetchShipmentImages, setOrderImagesCache, uploadStaffOrderProductImage, setToast, setMessage } = ctx;
  return (${dialogs[0].getText(ast)});
 }`, "mounted-detail.tsx", requireWeb).default;
 const utils = load(path.join(root, "modules/staff/utils.ts"));
@@ -52,6 +53,7 @@ function render(overrides: object = {}, images: Record<string, unknown[]> = {}) 
   return renderToStaticMarkup(createElement(mounted, {
     o: { ...order, ...overrides }, warehouseOptions: [{ id: "wh_dongguan_01", label: "东莞仓" }], orderImagesCache: images,
     DetailModal: load(path.join(root, "modules/layout/DetailModal.tsx")).default,
+    OriginTransferPanel: load(path.join(root, "modules/shipment/OriginTransferPanel.tsx")).default,
     AdminShipmentDetail: existsSync(detailPath) ? load(detailPath).default : undefined,
     warehouseLabelFromId: utils.warehouseLabelFromId, apiBaseUrl: () => "",
   }));
@@ -59,6 +61,12 @@ function render(overrides: object = {}, images: Record<string, unknown[]> = {}) 
 let passed = 0;
 function test(name: string, f: () => void) { f(); passed++; console.log("PASS", name); }
 const contains = (html: string, values: string[]) => { for (const v of values) assert.ok(html.includes(v), `详情漏显示: ${v}`); };
+test("国内仓转出入口只在国内仓及转出流程中显示", () => {
+  contains(render({ currentStatus: "inWarehouseCN" }), ["申请转出"]);
+  contains(render({ currentStatus: "originTransferPending" }), ["禁止装柜", "查看交接"]);
+  contains(render({ currentStatus: "originTransferred" }), ["国内仓已转出", "查看交接"]);
+  assert.doesNotMatch(render(), /申请转出|查看交接/);
+});
 test("合计名称统一为总箱数，暂不调整重量标签与取值", () => {
   const html = render();
   contains(html, ["<dt>总箱数</dt><dd>2</dd>", "<dt>总重量 (kg)</dt><dd>19.75</dd>", ">重量(kg)</th>", "<td>9.88</td>"]);

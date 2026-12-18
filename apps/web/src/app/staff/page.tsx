@@ -1,6 +1,6 @@
 "use client";
 
-import { matchesShipmentListFilter } from "../../../../../packages/shared-types/shipment-status";
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE, matchesShipmentListFilter } from "../../../../../packages/shared-types/shipment-status";
 import { domesticNosLabel, productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import ExportConditionFields, { type ExportFieldDef } from "../../modules/shipment/ExportConditionFields";
 import { EMPTY_SHIPMENT_FILTER, matchesShipmentFilter, mergeDateFrom, mergeDateTo, shipmentFilterDateInvalid, staffShipmentFilterRow, type ShipmentFilterValue } from "../../modules/shipment/export-filter";
@@ -33,6 +33,7 @@ import { optionalIntegerForReceive, optionalNumberForReceive, productDim, valida
 import EmptyStateCard from "../../modules/layout/EmptyStateCard";
 import StaffOrderPrealertDialog from "../../modules/orders/StaffOrderPrealertDialog";
 import { staffOrderBatchFailureReason } from "../../modules/orders/staff-order-prealert-message";
+import OriginTransferPanel from "../../modules/shipment/OriginTransferPanel";
 import DetailModal from "../../modules/layout/DetailModal";
 import MarkPicker from "../../modules/layout/MarkPicker";
 import { activeMarkOptions, bannedChangeHint, bannedClientIds } from "../../modules/shared/client-ban";
@@ -921,6 +922,7 @@ export default function StaffHomePage() {
   }, [waybillEditId, shipments, waybillEditMeta]);
   const startWaybillEdit = (item: ShipmentItem) => {
     // 待入库的货资料以「到货通知」为准，后端也会整单拒（同超管页）
+    if (isOriginTransferStatus(item.currentStatus)) { setToast(TRANSFER_LOCKED_MESSAGE); return; }
     if (item.currentStatus === "pendingInbound") {
       setToast("这票货还是「待入库」，资料请到「到货通知」里补，补全后点「转正式运单」");
       return;
@@ -1513,7 +1515,7 @@ export default function StaffHomePage() {
       柜号: item.batchNo ?? "-", 国内单号: domesticNosLabel(item.products, item.domesticTrackingNo) || "-",
       产品数量: item.productQuantity ?? "-", 到仓日期: formatDateTime(item.arrivedAt, "-"),
       // 「可编辑」= 能不能开「编辑运单」（2026-10-19 员工也能改；canEdit 管的是只给超管的旧「保存订单信息」，别拿它）
-      可编辑: item.orderId && item.currentStatus !== "pendingInbound" ? "是" : "否",
+      可编辑: item.orderId && item.currentStatus !== "pendingInbound" && !isOriginTransferStatus(item.currentStatus) ? "是" : "否",
       // 北京时间「2026-12-02 12:10」（2026-12-02 老板「要」：原来原样写接口时间串，比北京时间慢 8 小时；四个端一起改）
       更新时间: formatBeijingTimeShort(item.updatedAt, "-"),
     }));
@@ -2221,6 +2223,8 @@ export default function StaffHomePage() {
                                 onClose={() => setShipmentTableExpandedId(null)}
                               >
                               <div>
+                                <OriginTransferPanel key={item.id} shipmentId={item.id} status={item.currentStatus}
+                                  trackingNo={item.trackingNo} onChanged={notice => { setToast(notice); return loadPageData(); }} />
                                 {/* 隐藏信息栏：不用色块，靠一条细线跟下面分开 */}
                                 <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 24px", marginBottom: 14, paddingBottom: 12, borderBottom: "1px solid #eceae6", fontSize: 12, color: "#8B94A3" }}>
                                   <span>仓库：<strong>{warehouseLabelFromId(item.warehouseId)}</strong></span>
@@ -2590,7 +2594,7 @@ export default function StaffHomePage() {
                                           </ShipmentEditFormField>
 
                                           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                                            <InfoItem label="可编辑" value={item.orderId && item.currentStatus !== "pendingInbound" ? "是" : "否"} />
+                                            <InfoItem label="可编辑" value={item.orderId && item.currentStatus !== "pendingInbound" && !isOriginTransferStatus(item.currentStatus) ? "是" : "否"} />
                                             <InfoItem label="更新时间" value={item.updatedAt ?? "-"} />
                                           </div>
                                         </div>
@@ -2638,7 +2642,7 @@ export default function StaffHomePage() {
                                     </>
                                   ) : null}
                                   {/* 编辑运单（2026-10-19 员工也能改运单）：关掉详情、开跟超管同一个编辑框；待入库的不给（资料在到货通知里补） */}
-                                  {item.orderId && item.currentStatus !== "pendingInbound" ? (
+                                  {item.orderId && item.currentStatus !== "pendingInbound" && !isOriginTransferStatus(item.currentStatus) ? (
                                     <button
                                       type="button"
                                       disabled={loading}

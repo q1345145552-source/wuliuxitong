@@ -21,6 +21,7 @@ import { registerLoadingManifestRoutes } from "./modules/loading-manifests/route
 import { registerFinanceRoutes } from "./modules/finance/routes";
 import { registerShippingConfigRoutes } from "./modules/shipping-config/routes";
 import { registerOrderRoutes } from "./modules/orders/routes";
+import { registerOriginTransferRoutes } from "./modules/origin-transfer/routes";
 import { registerShipmentRoutes } from "./modules/shipments/routes";
 import { registerFclInquiryRoutes } from "./modules/fcl-inquiries/routes";
 import { registerCsChatRoutes } from "./modules/cs-chat/routes";
@@ -71,6 +72,7 @@ prisma
 registerAuthRoutes(app);
 registerOrderRoutes(app);
 registerShipmentRoutes(app);
+registerOriginTransferRoutes(app);
 registerClientAddressRoutes(app);
 registerClientNotificationRoutes(app);
 // Double H App 手机推送（2026-12-12）：登记 / 注销手机的推送地址、读改通知开关

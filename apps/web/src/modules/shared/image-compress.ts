@@ -14,9 +14,9 @@
  *   1. 长边超过 MAX_EDGE 就等比缩到 MAX_EDGE
  *   2. 转成 JPEG，质量从 0.82 起，还超 TARGET_BYTES 就逐档降到 0.6
  *   3. 还超就把长边降到 1280 再来一轮
- *   4. 压完反而比原图大（本来就是小图），就用原图
+ *   4. 普通上传压完反而比原图大（本来就是小图），就用原图
  *
- * 任何一步失败都退回「原图直接转 base64」，保证功能不会因为压缩而挂掉。
+ * 默认失败退回原图。转出凭证要求 JPEG，转换失败就提示换图，不回退到原文件。
  */
 
 export type UploadImage = {
@@ -137,15 +137,14 @@ function toJpegFileName(fileName: string): string {
 }
 
 /**
- * 上传前压缩。压不动或压不了就原样返回，绝不因为压缩失败而阻断上传。
+ * 上传前压缩。requireJpeg 要求重编码，其他场景保留原图回退。
  */
-export async function compressImageForUpload(file: File): Promise<UploadImage> {
+export async function compressImageForUpload(file: File, options?: { requireJpeg?: boolean }): Promise<UploadImage> {
   const originalMime = file.type || "image/jpeg";
-  const fallback = async (): Promise<UploadImage> => ({
-    fileName: file.name,
-    mime: originalMime,
-    base64: await readAsBase64(file),
-  });
+  const fallback = async (): Promise<UploadImage> => {
+    if (options?.requireJpeg) throw new Error("照片无法转换，请选择清晰的 JPEG、PNG 或 WebP 图片");
+    return { fileName: file.name, mime: originalMime, base64: await readAsBase64(file) };
+  };
 
   if (!originalMime.startsWith("image/") || SKIP_COMPRESS_MIME.has(originalMime)) {
     return fallback();
@@ -168,7 +167,7 @@ export async function compressImageForUpload(file: File): Promise<UploadImage> {
       if (best && best.size <= TARGET_BYTES) break;
     }
     // 压完没变小（原本就是小图/已经压过），用原图更划算
-    if (!best || best.size >= file.size) return fallback();
+    if (!best || (!options?.requireJpeg && best.size >= file.size)) return fallback();
     return {
       fileName: toJpegFileName(file.name),
       mime: "image/jpeg",

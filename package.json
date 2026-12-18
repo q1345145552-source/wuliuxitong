@@ -131,6 +131,7 @@
     "test:finance2-wallet-db": "tsx scripts/test-finance2-wallet-db.ts",
     "test:finance2-bills": "tsx scripts/test-finance2-bills.ts",
     "test:finance2-bills-page": "tsx scripts/test-finance2-bills-page.ts",
+    "test:origin-transfer-db": "tsx scripts/test-origin-transfer-db.ts",
     "test:finance2-bills-db": "tsx scripts/test-finance2-bills-db.ts",
     "test:finance2-balance-source": "tsx scripts/test-finance2-balance-source.ts",
     "test:finance2-balance-db": "tsx scripts/test-finance2-balance-db.ts",

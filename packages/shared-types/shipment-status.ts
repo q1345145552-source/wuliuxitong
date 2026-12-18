@@ -11,6 +11,8 @@ export type ShipmentStatus =
   //   ⚠️ 故意**不进**下面两条流程表：不进流程就推不动 —— 装柜、柜子推进（canTransitLoose 只认流程表里的）都碰不到它，
   //   老板说的「待入库不能装柜」靠的就是这个（装柜接口另外还挡了一道）。唯一的出口是到货通知的「转正式运单」。
   | "pendingInbound"
+  | "originTransferPending"
+  | "originTransferred"
   | "delayDeparted"
   | "departed"
   | "delayInTransit"
@@ -124,7 +126,14 @@ export const SHIPMENT_EXCEPTION_STATUSES: ShipmentStatus[] = [
   "returned",
   "cancelled",
 ];
+// 转出是独立分支，不能放进柜子推进流程或允许任意跳转的异常名单。
+export const TRANSFER_LOCKED_MESSAGE = "国内仓待转出或已转出的运单不能修改、删除或装柜。仍在仓需继续运输的，请先撤回待转出申请。";
+export function isOriginTransferStatus(status: string | null | undefined): boolean {
+  return status === "originTransferPending" || status === "originTransferred";
+}
+
 export const COMPLETED_STATUSES: ShipmentStatus[] = [
+  "originTransferred",
   "delivered",
   "returned",
   "cancelled",
@@ -177,6 +186,7 @@ export const LASTMILE_DISPATCHABLE_STATUSES: ShipmentStatus[] = [...AT_WAREHOUSE
  * ⚠️ 全系统数「未发出」都要从这里取（2026-10-06 加待入库时把两处手写的名单改成引用它）。
  */
 export const PENDING_STATUSES: ShipmentStatus[] = [
+  "originTransferPending",
   "created",
   // 2026-10-06：待入库 = 货在国内仓、资料还没补全，同样还没发走（客户「未发出」那格、顶部「未发出」那个数都算它）
   "pendingInbound",
@@ -250,7 +260,7 @@ export type ClientStatusGroup = "pending" | "transit" | "arrived" | "delivered" 
 export function classifyStatusGroup(status: string | null | undefined): ClientStatusGroup {
   if (!status || PENDING_STATUSES.includes(status as ShipmentStatus)) return "pending";
   if (status === "delivered") return "delivered";
-  if (SHIPMENT_EXCEPTION_STATUSES.includes(status as ShipmentStatus)) return "closed";
+  if (status === "originTransferred" || SHIPMENT_EXCEPTION_STATUSES.includes(status as ShipmentStatus)) return "closed";
   if (AT_WAREHOUSE_STATUSES.includes(status as ShipmentStatus)) return "arrived";
   return "transit";
 }
@@ -261,7 +271,7 @@ export const CLIENT_STATUS_GROUP_ZH: Record<ClientStatusGroup, string> = {
   transit: "在途",
   arrived: "已到仓",
   delivered: "已签收",
-  closed: "退回/取消/异常",
+  closed: "退回/取消/异常/转出",
 };
 
 /** 异常是关注维度，不改在途/到仓阶段；历史关闭状态仍可在全部订单中查看。 */

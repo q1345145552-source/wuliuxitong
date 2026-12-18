@@ -37,7 +37,7 @@ interface TimelineItem {
    * 为什么不能删（2026-09-17 推进账本）：currentStatus 当前状态最后一条 / containerPush 柜子推进改了状态的记录 /
    * lastmile 派送记录 / chaipai 拆派仓回传写的（2026-10-12）；能删是 null。只发给员工和管理员
    */
-  deleteBlockedReason?: "currentStatus" | "containerPush" | "lastmile" | "chaipai" | null;
+  deleteBlockedReason?: "currentStatus" | "containerPush" | "lastmile" | "chaipai" | "originTransfer" | null;
   /** 该条记录来自哪张运单。父运单标签里会混入子运单的记录，用它区分是哪一件货 */
   trackingNo?: string;
   fromStatus: string;
@@ -151,6 +151,8 @@ const STATUS_CONFIG: Record<string, { zh: string; color: string; bg: string; ico
   delivered:      { zh: "派送完成",   color: "var(--c-green-3)", bg: "#f0fdf4", icon: "" },
   exception:      { zh: "异常",       color: "var(--c-red-2)", bg: "#fef2f2", icon: "" },
   returned:       { zh: "已退回",     color: "var(--c-red-dark)", bg: "var(--c-red-bg)", icon: "" },
+  origintransferpending: { zh: "国内仓待转出", color: "var(--t-primary)", bg: "var(--s-sunken)", icon: "" },
+  origintransferred: { zh: "国内仓已转出", color: "var(--t-muted)", bg: "var(--s-sunken)", icon: "" },
   cancelled:      { zh: "已取消",     color: "var(--t-muted)", bg: "var(--s-sunken)", icon: "" },
   // 容器状态（旧日志兼容）
   intransit:      { zh: "运输中",     color: "var(--c-blue-deep)", bg: "var(--c-blue-bg-2)", icon: "" },
@@ -193,7 +195,8 @@ function LoadingSkeleton() {
 }
 
 /** 员工/管理员看到的「这条为什么不能删」（2026-09-17 推进账本） */
-const DELETE_BLOCKED_HINT: Record<"currentStatus" | "containerPush" | "lastmile" | "chaipai", string> = {
+const DELETE_BLOCKED_HINT: Record<"currentStatus" | "containerPush" | "lastmile" | "chaipai" | "originTransfer", string> = {
+  originTransfer: "国内仓转出关联记录，不能单删",
   currentStatus: "当前状态，推错请到装柜管理撤销",
   containerPush: "推进记录，推错请到装柜管理撤销",
   lastmile: "派送记录，在尾端派送里处理",

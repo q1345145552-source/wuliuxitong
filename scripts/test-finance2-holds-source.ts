@@ -313,6 +313,7 @@ async function main(): Promise<void> {
       "containers/routes.ts status", // 撤销柜子状态（两处）：只退回推进之前的状态；柜子在派送中 / 已签收时不许撤
       "containers/routes.ts status",
       "loading-manifests/routes.ts finalStatus", // 加货（E4）
+      "origin-transfer/routes.ts next", // 独立转出：只进待转出、已转出或撤回入库；交接强制实时核扣货
       "shipments/parent-status.ts slowest", // 父单跟着子单走：子单拦住了父单就到不了
     ].sort());
   });

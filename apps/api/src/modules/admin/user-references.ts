@@ -22,6 +22,9 @@ import type { Prisma } from "@prisma/client";
 
 export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
   ["orders", "client_id"],
+  ["origin_transfers", "client_id"],
+  ["origin_transfers", "requested_by"],
+  ["origin_transfers", "resolved_by"],
   ["orders", "paid_by"],
   ["container_push_batches", "operator_id"],
   ["status_logs", "operator_id"],

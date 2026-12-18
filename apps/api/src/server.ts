@@ -230,7 +230,7 @@ export function createApp(): MinimalHttpApp {
         const requestUrl = new URL(rawReq.url ?? "/", "http://localhost");
         const path = requestUrl.pathname;
         // 账单 URL 对每位客户都相同，公用设备换号时不能复用上个客户的响应。
-        if (path === CLIENT_FINANCE2_BILLS_PATH) rawRes.setHeader("Cache-Control", "private, no-store");
+        if (path === CLIENT_FINANCE2_BILLS_PATH || path.startsWith("/staff/origin-transfer/")) rawRes.setHeader("Cache-Control", "private, no-store");
         const query: Record<string, string | undefined> = {};
         requestUrl.searchParams.forEach((value, key) => {
           query[key] = value;

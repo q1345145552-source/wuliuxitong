@@ -44,6 +44,8 @@ export const WAYBILL_STATUS_ZH: Record<string, string> = {
   delivered: "已签收",
   exception: "异常",
   returned: "已退回",
+  origintransferpending: "国内仓待转出",
+  origintransferred: "国内仓已转出",
   cancelled: "已取消",
   customs: "清关中",
   loading: "装柜中",

@@ -2561,3 +2561,33 @@ model SourcingArrivalBatch {
 
   @@map("sourcing_arrival_batches")
 }
+
+/// 国内起运仓整票转出留档。撤回后再申请另起一行；关联快照不随运单编辑、删除级联丢失。
+/// 非撤回记录按 shipment_id 唯一（见迁移中的部分唯一索引）。凭证只走员工专用单票查询。
+model OriginTransfer {
+  id             String    @id
+  companyId      String    @map("company_id")
+  shipmentId     String    @map("shipment_id")
+  orderId        String    @map("order_id")
+  trackingNo     String    @map("tracking_no")
+  clientId       String    @map("client_id")
+  warehouseId    String    @map("warehouse_id")
+  packageCount   Int       @map("package_count")
+  method         String
+  reason         String
+  destination    String
+  instruction    String
+  state          String
+  requestedAt    DateTime  @map("requested_at")
+  requestedBy    String    @map("requested_by")
+  resolvedAt     DateTime? @map("resolved_at")
+  resolvedBy     String?   @map("resolved_by")
+  carrier        String?
+  externalNo     String?   @map("external_no")
+  proof          Bytes?
+  holdCheckedAt  DateTime? @map("hold_checked_at")
+  hasSurcharges  Boolean?  @map("has_surcharges")
+
+  @@index([companyId, shipmentId, requestedAt])
+  @@map("origin_transfers")
+}

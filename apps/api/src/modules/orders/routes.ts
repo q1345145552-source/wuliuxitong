@@ -1,3 +1,4 @@
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../../../../../packages/shared-types/shipment-status";
 import { customerTimeline } from "../shipments/customer-timeline";
 import { guardLoadedModeEdit } from "../containers/loading-mode";
 // B-3 ~ B-7: 已从 node:sqlite 迁移到 Prisma + PostgreSQL（2026-05-18）
@@ -876,6 +877,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         freshShipmentStatus = s2?.currentStatus ?? shipment.currentStatus;
         /* 2026-10-06「待入库」的单不从这里收货：它是到货通知转过来的、底稿在到货通知（审查抓到这是第四个能改它的口子）。
            用锁内重读的状态判断（CLAUDE.md 第 28 条）。 */
+        if (isOriginTransferStatus(freshShipmentStatus)) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
         if (freshShipmentStatus === PENDING_INBOUND) throw new BusinessError(PENDING_INBOUND_EDIT_ELSEWHERE_MESSAGE);
         if (s2) await guardLoadedModeEdit(tx, auth.companyId, orderId, body.transportMode, [s2]);
         if (s2?.trackingNo) {
@@ -2226,8 +2228,9 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       // trackingNo 可能已被并发编辑改掉，查子单合计要用锁内的值
       const lockedShipment = await tx.shipment.findFirst({
         where: { id: shipmentId, companyId: auth.companyId },
-        select: { trackingNo: true, transportMode: true, order: { select: { transportMode: true } } },
+        select: { currentStatus: true, trackingNo: true, transportMode: true, order: { select: { transportMode: true } } },
       });
+      if (isOriginTransferStatus(lockedShipment?.currentStatus)) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
       if (!lockedShipment) {
         // 预读到拿锁之间被并发硬删了 —— 跟锁函数内部一个语义，按 404 报
         throw new ShipmentsNotFoundError([shipmentId]);

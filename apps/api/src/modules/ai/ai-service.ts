@@ -64,7 +64,7 @@ const SUGGESTIONS = [
   "能开对账单和发票吗？",
 ];
 
-const COMPLETED_STATUSES: ShipmentStatus[] = ["delivered", "returned", "cancelled"];
+const COMPLETED_STATUSES: ShipmentStatus[] = ["delivered", "returned", "cancelled", "originTransferred"];
 const EXCEPTION_STATUSES: ShipmentStatus[] = ["exception", "returned", "cancelled"];
 // 「在途」= 已装柜到派送完成之前的所有环节。2026-08-13 把新加的 8 个也算进在途。
 // ⚠️ 2026-08-21：原来这里手写了一份在途状态清单，**漏掉了全部 5 个陆运状态**

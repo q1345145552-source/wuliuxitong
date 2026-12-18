@@ -877,7 +877,7 @@ export default function ClientHomePage() {
 
   const statusToneClass = (status?: string): string => {
     const value = (status ?? "").toLowerCase();
-    if (value === "delivered" || value === "returned" || value === "cancelled") return "order-badge order-badge-land";
+    if (value === "delivered" || value === "returned" || value === "cancelled" || value === "origintransferred") return "order-badge order-badge-land";
     if (value === "loaded" || value === "delaydeparted" || value === "departed" || value === "delayintransit" || value === "arrivedport" || value === "customsth" || value === "customscleared" || value === "inwarehouseth" || value === "outfordelivery") {
       return "order-badge order-badge-sea";
     }

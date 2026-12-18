@@ -1,3 +1,4 @@
+import { isOriginTransferStatus } from "../../../../../packages/shared-types/shipment-status";
 /** 派送业务同时维护 WD、运单和父单，日志不应脱离业务单独回退。 */
 export function isManagedLastmileLog(log: { id: string }): boolean {
   return /^sl_lm(?:_|unsign_|del_)/.test(log.id);
@@ -60,7 +61,7 @@ export function isChaipaiLog(log: { id: string }): boolean {
 
 export const CHAIPAI_LOG_MESSAGE = "这条是拆派仓自动同步的记录，不能单删。";
 
-export type DeleteBlockedReason = "lastmile" | "containerPush" | "chaipai" | "currentStatus";
+export type DeleteBlockedReason = "originTransfer" | "lastmile" | "containerPush" | "chaipai" | "currentStatus";
 
 /**
  * 这条为什么不能删；能删返回 null。
@@ -71,7 +72,11 @@ export function deleteBlockedReasonOf(
   log: { id: string; fromStatus: string; toStatus: string },
   currentStatus: string,
   sameStatusCount: number,
+  hasTransferHistory = false,
 ): DeleteBlockedReason | null {
+  // 撤回也回到 inWarehouseCN，但不能因此把最初的收货轨迹删掉（财务按最早入库日核价）。
+  if (hasTransferHistory && log.toStatus === "inWarehouseCN") return "originTransfer";
+  if (log.id.startsWith("sl_ot_") || isOriginTransferStatus(currentStatus)) return "originTransfer";
   if (isManagedLastmileLog(log)) return "lastmile";
   if (isContainerPushTransitionLog(log)) return "containerPush";
   if (isChaipaiLog(log)) return "chaipai";
