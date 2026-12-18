@@ -35,13 +35,14 @@ async function main() {
   }
   assert.ok("error" in parseImageOrder({ productId: "p", ids: ["x", "x"] }));
   const actor = { companyId: "c", userId: "u", role: "staff" };
-  const db = { staffPermission: { findMany: async () => [{ permission: "clearance_publish" }, { permission: "sourcing_review" }] } } as never;
-  Object.assign(prisma.staffPermission, { findMany: async () => assert.fail("货源不应查员工权限表") });
+  Object.assign(prisma.staffPermission, { findMany: async () => assert.fail("货源、尾货（第 100 轮起）都不应查员工权限表") });
   for (const role of ["staff", "admin", "agent", "client"]) {
     assert.deepEqual([...(await loadSourcingPermissions({ ...actor, role }))],
       ["staff", "admin"].includes(role) ? ["sourcing_publish", "sourcing_review"] : []);
+    // 第 100 轮：尾货照货源第 93 轮放开，所有员工两项都有
+    assert.deepEqual([...(await loadClearancePermissions({ ...actor, role }))],
+      ["staff", "admin"].includes(role) ? ["clearance_publish", "clearance_review"] : []);
   }
-  assert.deepEqual([...(await loadClearancePermissions(actor, db))], ["clearance_publish"]);
   assert.ok("error" in parsePermissionChange({ userId: "u", permission: "clearance_publish", enabled: true }));
 
   const routes = readFileSync("apps/api/src/modules/sourcing/routes.ts", "utf8");

@@ -2,10 +2,11 @@
  * 尾货商品：员工发布、审核、下架（2026-12-14，尾货清仓第 70 轮）。需求见 开发队列/需求定稿_尾货清仓.md。
  *
  * 谁能做什么（公司只从登录信息里取；路由那一步已经只放 admin、staff）：
+ *   · 第 100 轮起（照工厂货源第 93 轮）所有员工都有发布和审核权限（permissions.ts），下面按权限的分支仍保留，读起来照旧对。
  *   · 看：有发布或审核权限的人。只有发布权限的员工只看得到自己发的；有审核权限的人（admin 默认有）看得到本公司全部。
- *   · 新建、改、传图删图排序、提交审核：要发布权限，而且只能动自己发的（admin 也一样，看得到别人的但不改别人的）。
+ *   · 新建、改、传图删图排序、提交审核：要发布权限；员工只能动自己发的，admin 能动任何员工发的（第 100 轮）。客户上传的谁都不能改内容（第 99 轮）。
  *   · 下架：自己发的可以（要发布权限）；有审核权限的人可以下架任何一件。
- *   · 审核（通过 / 退回）：要审核权限；自己发的自己不能审（admin 也一样）。
+ *   · 审核（通过 / 退回）：要审核权限；员工自己发的自己不能审，admin 可以审自己发的（第 100 轮）。
  * 状态：draft 草稿 → pending 待审核 → listed 上架中 / offline 已下架（下架原因 manual 手动、sold_out 卖完、review_rejected 审核退回）。
  *   · 草稿、已下架的随便改；待审核的不能改（先下架）；上架中的只能改单价、库存、规格说明、内部备注、图片。
  *   · 改库存不能低于当前冻结的数量（getFrozenQuantities，第 72 轮已接上询单）；库存变成 0 的上架商品自动下架、原因卖完（offlineIfSoldOut，第 73 轮确认账单扣库存也走它）。
@@ -532,12 +533,12 @@ async function loadVisibleLocked(tx: Tx, actor: ClearanceActor, perms: Perms, id
   return row;
 }
 
-/** 只能动自己发的（看得到别人的审核员 / 管理员也不行） */
+/** 员工只能动自己发的；admin 能动任何员工发的（第 100 轮）。客户上传的谁都不能改 */
 async function loadOwnLocked(tx: Tx, actor: ClearanceActor, perms: Perms, id: string): Promise<SnapRow> {
   const row = await loadVisibleLocked(tx, actor, perms, id);
-  // 第 99 轮：客户上传的商品员工一律不能改内容（只能审核时填对外价，或者退回让卖家改）
+  // 第 99 轮：客户上传的商品员工、管理员一律不能改内容（只能审核时填对外价，或者退回让卖家改）
   if (row.sellerId) throw new BusinessError(MSG.sellerProductLocked, 403, "FORBIDDEN");
-  if (row.createdBy !== actor.userId) throw new BusinessError(MSG.notOwner, 403, "FORBIDDEN");
+  if (actor.role !== "admin" && row.createdBy !== actor.userId) throw new BusinessError(MSG.notOwner, 403, "FORBIDDEN");
   return row;
 }
 
@@ -631,7 +632,8 @@ async function loadForReview(tx: Tx, actor: ClearanceActor, id: string): Promise
   const row = await tx.clearanceProduct.findFirst({ where: { id, companyId: actor.companyId, deletedAt: null }, select: SNAP_SELECT });
   if (!row) throw new BusinessError(MSG.productNotFound, 404, "NOT_FOUND");
   if (row.status !== "pending") throw new BusinessError(MSG.notPending);
-  if (row.createdBy === actor.userId) throw new BusinessError(MSG.selfReview, 403, "FORBIDDEN");
+  // 第 100 轮：只挡员工自审；admin 可以审自己发的
+  if (actor.role !== "admin" && row.createdBy === actor.userId) throw new BusinessError(MSG.selfReview, 403, "FORBIDDEN");
   return row;
 }
 

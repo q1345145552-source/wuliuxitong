@@ -64,6 +64,8 @@ const PAGE_TITLES: Record<string, string> = {
   "/staff/clearance/inquiries": "尾货询单工作台",
   "/staff/clearance/bills": "尾货账单",
   "/staff/clearance/payment-account": "尾货收款账户",
+  "/staff/clearance/settlements": "尾货卖家结算",
+  "/staff/clearance/reports": "尾货举报",
   "/client": "客户端工作台",
   "/client/imports": "客户端批量下单",
   "/client/consolidation": "集货拼柜",
@@ -90,6 +92,8 @@ const CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
   "/staff/clearance/inquiries": "inquiriesTitle",
   "/staff/clearance/bills": "billsTitle",
   "/staff/clearance/payment-account": "accountTitle",
+  "/staff/clearance/settlements": "settlementsTitle",
+  "/staff/clearance/reports": "reportsTitle",
 };
 
 export function resolveWorkbench(pathname: string): { allowedRole: AuthRole[]; title: string } | null {

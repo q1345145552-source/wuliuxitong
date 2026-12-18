@@ -100,7 +100,10 @@ async function main(): Promise<void> {
       assert.ok(isErr(reports.parseReportCreate(b)), JSON.stringify(b).slice(0, 60));
     }
     assert.ok(isErr(reports.parseReportResolve({ id: "r", action: "delete" })));
-    assert.deepEqual(reports.parseReportResolve({ id: "r", action: "offline" }), { id: "r", action: "offline", note: null });
+    // 第 100 轮：驳回、下架都必须写备注
+    assert.ok(isErr(reports.parseReportResolve({ id: "r", action: "offline" })));
+    assert.ok(isErr(reports.parseReportResolve({ id: "r", action: "dismiss", note: "  " })));
+    assert.deepEqual(reports.parseReportResolve({ id: "r", action: "offline", note: " ปลอม " }), { id: "r", action: "offline", note: "ปลอม" });
     assert.ok(isErr(reports.parseReportQuery({ status: "x" })));
     assert.equal((reports.parseReportQuery({}) as { status: string }).status, "open");
     assert.ok(isErr(settlements.parseSettlementIds({ ids: [] })));

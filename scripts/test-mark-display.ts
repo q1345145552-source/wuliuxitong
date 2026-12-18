@@ -117,6 +117,8 @@ const WEB_NOT_CLIENT: NotClient[] = [
   // 2026-12-14 第 74 轮询单工作台：handler = 跟进这张询单的员工（「跟进人：xx」「接手 xx 的询单」），不是客户；客户在这里只显示唛头 clientMark
   { file: /\/app\/m\/(?:clearance\/|clearance-data\.ts$)/, recv: /^(?:item|product|category|c|r)$/, why: "第 75 轮 App 尾货栏目：尾货品名 / 分类名（商品内容，不是客户名字）" },
   { file: /\/modules\/clearance-admin\//, recv: /^handler$/, why: "询单跟进人（员工名字，只在后台尾货清仓页面）" },
+  // 2026-12-18 第 100 轮商品改动对照：product = 商品现在的样子、fields = 卖家改后的内容，.name 都是品名
+  { file: /\/modules\/clearance-admin\/RevisionsPanel\.tsx$/, recv: /^(?:product|fields)$/, why: "尾货品名（商品改动对照，不是客户名字）" },
 ];
 
 const WEB_GENERIC: Array<{ re: RegExp; why: string }> = [
@@ -168,6 +170,9 @@ const WEB_ALLOW: Allow[] = [
   { file: "apps/web/src/app/admin/page.tsx", re: /^<span><strong>客户名字<\/strong> \{u\.name\}<\/span>$/, why: "客户管理卡片" },
   { file: "apps/web/src/app/admin/page.tsx", re: /^name: u\.name,$/, why: "客户管理「编辑」带出原名字" },
   { file: "apps/web/src/app/admin/page.tsx", re: /^<span><strong>姓名<\/strong> \{u\.name\}<\/span>$|^onClick=\{\(\) => void confirmToggleBan\(u\.id, u\.name, u\.status, loadStaff, "员工"\)\}$/, why: "员工管理（员工不是客户）" },
+
+  // ── 尾货客户上传（第 100 轮任务书）：员工端尾货页面显示卖家「唛头 + 名字 + 电话」，只从这一个函数读（接口第 99 轮只在员工端给）──
+  { file: "apps/web/src/modules/clearance-admin/ProductDetails.tsx", re: exactLine('return s?.name ?? "";'), why: "尾货卖家名字（员工端商品详情、改动、结算、举报共用，第 100 轮）" },
 
   // ── 不是客户名字 ──
   { file: "apps/web/src/app/admin/page.tsx", re: /^<Cell key=\{item\.name\} fill=\{item\.color\} \/>$/, why: "图表色块" },

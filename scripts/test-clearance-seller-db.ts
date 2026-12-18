@@ -15,8 +15,10 @@
  *   R   改动重审：上架后改品名、卖家价、加图 → 买家看到的仍是旧的 → 通过并填新对外价 → 买家看到新的；退回时卖家看到意见、商品保持旧版
  *   S   改库存：低于冻结被拒；改 0 自动下架；卖家下架时有冻结被拒
  *   V   卖家给自己商品询单被拒；卖家账号停用后商品对买家消失、恢复后回来
- *   K   举报：重复 open 被拒；处理 offline 会下架；没审核权限 403；客户调员工接口 403
+ *   K   举报：重复 open 被拒；处理 offline 会下架；处理必须写备注（第 100 轮）；客户调员工接口 403
  *   A   审计、挂钩、员工端的来源 / 卖家 / 待审改动字段；员工不能改客户上传的内容
+ *   N   第 100 轮权限放开：从没勾过的员工能发布、能审别人发的、不能审自己发的、能审客户上传的；admin 能审自己发的、能改能下架别的员工发的；
+ *       待审改动、结算列表、举报所有员工都能看；「已转卖家 / 撤销」仍只给 admin
  *
  * 用法：npm run test:clearance-seller-db
  */
@@ -345,9 +347,9 @@ async function main(): Promise<void> {
       assert.equal(created.actorRole, "client");
     });
 
-    await test("F 员工端：只有发布权限的看不到客户上传的；审核权限的看得到来源 / 卖家名字电话 / 卖家价 / 府 / 取货信息，对外价还是 null；员工不能改内容", async () => {
-      assert.ok(!(await mustRaw("GET", P.sList, STAFF_P)).includes(P1));
-      await expectFail("GET", `${P.sDetail}?id=${P1}`, STAFF_P, undefined, 404);
+    await test("F 员工端：所有员工都看得到客户上传的（第 100 轮）、来源 / 卖家名字电话 / 卖家价 / 府 / 取货信息，对外价还是 null；员工不能改内容", async () => {
+      assert.ok((await mustRaw("GET", P.sList, STAFF_P)).includes(P1));
+      assert.equal((await must("GET", `${P.sDetail}?id=${P1}`, STAFF_N)).item.source, "seller");
       const d = (await must("GET", `${P.sDetail}?id=${P1}`, STAFF_R)).item;
       assert.equal(d.source, "seller");
       assert.deepEqual(d.seller, { id: A, name: `名字 ${A}`, phone: A_PHONE });
@@ -367,10 +369,9 @@ async function main(): Promise<void> {
       await expectFail("GET", `${P.sDetail}?id=${P1}`, ADMIN_X, undefined, 404);
     });
 
-    await test("F 审核：不填对外价拒、低于卖家价拒、没审核权限 403；填 12000 通过 → 上架，买家看到 12000 和府，卖家看不到对外价", async () => {
+    await test("F 审核：不填对外价拒、低于卖家价拒、客户 403；填 12000 通过 → 上架，买家看到 12000 和府，卖家看不到对外价", async () => {
       await expectFail("POST", P.approve, STAFF_R, { id: P1 }, 400, "客户上传的商品审核通过时要填对外价");
       await expectFail("POST", P.approve, STAFF_R, { id: P1, listPriceSatang: 9999 }, 400, "对外价不能低于卖家价");
-      await expectFail("POST", P.approve, STAFF_P, { id: P1, listPriceSatang: 12000 }, 403);
       await expectFail("POST", P.approve, A, { id: P1, listPriceSatang: 12000 }, 403);
       const d = (await must("POST", P.approve, STAFF_R, { id: P1, listPriceSatang: 12000 })).item;
       assert.equal(d.status, "listed"); assert.equal(d.listPriceSatang, 12000); assert.equal(d.unitPriceSatang, 12000);
@@ -426,7 +427,7 @@ async function main(): Promise<void> {
       assert.equal((await must("GET", P.settlements, X)).items.length, 0);
     });
 
-    await test("F 员工结算列表（审核权限 / admin）：账单号、是否已收款、买家唛头、卖家名字电话；没权限 403；标已转只给 admin", async () => {
+    await test("F 员工结算列表（所有员工 / admin，第 100 轮）：账单号、是否已收款、买家唛头、卖家名字电话；客户 403；标已转只给 admin", async () => {
       const l = await must("GET", `${P.setList}?sellerId=${A}`, STAFF_R);
       assert.equal(l.items.length, 1);
       const it = l.items[0];
@@ -434,8 +435,8 @@ async function main(): Promise<void> {
       assert.deepEqual(it.seller, { id: A, name: `名字 ${A}`, phone: A_PHONE });
       assert.match(it.billNo, /^DHC-/);
       assert.ok(!("transferredBy" in it), "员工看不到是谁标的");
-      await expectFail("GET", P.setList, STAFF_P, undefined, 403);
-      await expectFail("GET", P.setList, STAFF_N, undefined, 403);
+      assert.equal((await must("GET", `${P.setList}?sellerId=${A}`, STAFF_P)).items.length, 1);
+      assert.equal((await must("GET", `${P.setList}?sellerId=${A}`, STAFF_N)).totals.pending.amountSatang, 20000);
       await expectFail("GET", P.setList, A, undefined, 403);
       await expectFail("POST", P.mark, STAFF_R, { ids: [settlementId] }, 403);
       await expectFail("POST", P.mark, ADMIN_X, { ids: [settlementId] }, 404);
@@ -481,13 +482,12 @@ async function main(): Promise<void> {
       assert.deepEqual(sd.pendingRevision.changedKeys, ["name", "sellerPriceSatang", "images"]);
     });
 
-    await test("R 员工通过改动：卖家价变了不填对外价拒、低于新卖家价拒、没权限 403；填 13000 → 买家看到新品名、新价、两张图；商品保持上架", async () => {
+    await test("R 员工通过改动：卖家价变了不填对外价拒、低于新卖家价拒、客户 403；填 13000 → 买家看到新品名、新价、两张图；商品保持上架", async () => {
       const list = await must("GET", P.revPending, STAFF_R);
       const rev = list.items.find((i: Row) => i.productId === P1);
       assert.ok(rev);
       assert.equal(rev.seller.phone, A_PHONE); assert.equal(rev.product.listPriceSatang, 12000); assert.equal(rev.fields.sellerPriceSatang, 10500);
-      await expectFail("GET", P.revPending, STAFF_P, undefined, 403);
-      await expectFail("POST", P.revApprove, STAFF_P, { revisionId: rev.id, listPriceSatang: 13000 }, 403);
+      assert.ok((await must("GET", P.revPending, STAFF_N)).items.some((i: Row) => i.id === rev.id), "从没勾过的员工也看得到待审改动");
       await expectFail("POST", P.revApprove, B, { revisionId: rev.id, listPriceSatang: 13000 }, 403);
       await expectFail("POST", P.revApprove, ADMIN_X, { revisionId: rev.id, listPriceSatang: 13000 }, 404);
       await expectFail("POST", P.revApprove, STAFF_R, { revisionId: rev.id }, 400, "卖家价改了，请重新填对外价");
@@ -551,12 +551,11 @@ async function main(): Promise<void> {
       assert.equal((await must("GET", `${P.cDetail}?id=${P2}`, B)).item.unitPriceSatang, 21000);
     });
 
-    await test("S 员工（审核权限）可以下架任何一件客户上传的，写审计；只有发布权限的看不到", async () => {
+    await test("S 员工（第 100 轮起都有审核权限）可以下架任何一件客户上传的，写审计", async () => {
       const P3 = await listedSellerProduct("test r99 ซี");
-      await expectFail("POST", P.sOffline, STAFF_P, { id: P3 }, 404);
-      await must("POST", P.sOffline, STAFF_R, { id: P3 });
+      await must("POST", P.sOffline, STAFF_N, { id: P3 });
       assert.equal((await db.clearanceProduct.findUnique({ where: { id: P3 } })).status, "offline");
-      assert.ok(await db.auditLog.findFirst({ where: { actorId: STAFF_R, action: "OFFLINE", resourceId: P3 } }));
+      assert.ok(await db.auditLog.findFirst({ where: { actorId: STAFF_N, action: "OFFLINE", resourceId: P3 } }));
       assert.equal((await must("GET", `${P.detail}?id=${P3}`, A)).item.status, "offline");
     });
 
@@ -638,7 +637,7 @@ async function main(): Promise<void> {
 
     /* ==================== K 举报 ==================== */
     console.log("\n【举报】");
-    await test("K 举报：原因只认固定几类、说明最多 500 字；同一客户同一商品重复 open 拒；别的客户可以；没审核权限 / 客户调员工接口 403", async () => {
+    await test("K 举报：原因只认固定几类、说明最多 500 字；同一客户同一商品重复 open 拒；别的客户可以；所有员工能看；处理要写备注；客户调员工接口 403", async () => {
       const P5 = await listedSellerProduct("test r99 เอฟ");
       await expectFail("POST", P.report, B, { productId: P5, reason: "spam" }, 400, "请选择举报原因");
       await expectFail("POST", P.report, B, { productId: P5, reason: "other", note: "ก".repeat(501) }, 400);
@@ -647,23 +646,28 @@ async function main(): Promise<void> {
       await expectFail("POST", P.report, B, { productId: P5, reason: "other" }, 400, "你已经举报过这件商品，我们正在处理");
       const r2 = (await must("POST", P.report, C, { productId: P5, reason: "misleading" })).item;
       await expectFail("POST", P.report, X, { productId: P5, reason: "other" }, 404);
-      await expectFail("GET", P.repList, STAFF_N, undefined, 403);
-      await expectFail("GET", P.repList, STAFF_P, undefined, 403);
+      assert.equal((await must("GET", P.repList, STAFF_N)).counts.open, 2);
       await expectFail("GET", P.repList, B, undefined, 403);
-      await expectFail("POST", P.resolve, B, { id: r1.id, action: "dismiss" }, 403);
-      await expectFail("POST", P.resolve, STAFF_P, { id: r1.id, action: "dismiss" }, 403);
+      await expectFail("POST", P.resolve, B, { id: r1.id, action: "dismiss", note: "x" }, 403);
+      await expectFail("POST", P.resolve, STAFF_P, { id: r1.id, action: "dismiss" }, 400, "请填写处理备注");
+      await expectFail("POST", P.resolve, STAFF_P, { id: r1.id, action: "offline", note: "   " }, 400, "请填写处理备注");
+      assert.equal((await db.clearanceReport.findUnique({ where: { id: r1.id } })).status, "open", "没写备注的不能处理");
       const list = await must("GET", P.repList, STAFF_R);
       const it = list.items.find((i: Row) => i.id === r1.id);
       assert.equal(it.reporterMark, B); assert.equal(it.source, "seller"); assert.equal(it.seller.phone, A_PHONE); assert.equal(it.reason, "counterfeit");
       assert.equal(list.counts.open, 2);
       // 驳回 → 同一客户可以再举报
-      await expectFail("POST", P.resolve, STAFF_R, { id: r1.id, action: "delete" }, 400);
-      await expectFail("POST", P.resolve, ADMIN_X, { id: r1.id, action: "dismiss" }, 404);
+      await expectFail("POST", P.resolve, STAFF_R, { id: r1.id, action: "delete", note: "x" }, 400);
+      await expectFail("POST", P.resolve, ADMIN_X, { id: r1.id, action: "dismiss", note: "x" }, 404);
       assert.equal((await must("POST", P.resolve, STAFF_R, { id: r1.id, action: "dismiss", note: "ไม่ผิด" })).item.status, "dismissed");
-      await expectFail("POST", P.resolve, STAFF_R, { id: r1.id, action: "offline" }, 400, "这条举报已经处理过了");
+      await expectFail("POST", P.resolve, STAFF_R, { id: r1.id, action: "offline", note: "x" }, 400, "这条举报已经处理过了");
       await must("POST", P.report, B, { productId: P5, reason: "other" });
       // 处理 offline → 商品下架
-      assert.equal((await must("POST", P.resolve, STAFF_R, { id: r2.id, action: "offline" })).item.status, "actioned");
+      const done = (await must("POST", P.resolve, STAFF_R, { id: r2.id, action: "offline", note: "ปลอมจริง test r100" })).item;
+      assert.equal(done.status, "actioned"); assert.equal(done.handleNote, "ปลอมจริง test r100"); assert.equal(done.handledByMe, true);
+      assert.ok(!("handledBy" in done), "员工看不到处理人是谁（只有我 / 同事）");
+      const adminView = (await must("GET", `${P.repList}?status=actioned`, ADMIN)).items.find((i: Row) => i.id === r2.id);
+      assert.equal(adminView.handledBy, STAFF_R); assert.equal(adminView.handledByMe, false);
       assert.equal((await db.clearanceProduct.findUnique({ where: { id: P5 } })).status, "offline");
       await expectFail("GET", `${P.cDetail}?id=${P5}`, B, undefined, 404);
       assert.ok(await db.auditLog.findFirst({ where: { resourceType: "ClearanceReport", action: "ACTION", resourceId: r2.id } }));
@@ -700,6 +704,64 @@ async function main(): Promise<void> {
       assert.equal(ok.listPriceSatang, 777);
       const audit = await db.auditLog.findFirst({ where: { action: "APPROVE", resourceId: s.id } });
       assert.ok(!audit.afterJson.includes("sellerId"), "员工商品的审计快照跟原来一样");
+    });
+
+    /* ==================== N 第 100 轮权限放开 ==================== */
+    console.log("\n【第 100 轮：所有员工都能发布和审核】");
+    await test("N 从没勾过的员工 STAFF_N：能发布、能审别人发的、不能审自己发的、能审客户上传的（买家看到对外价）", async () => {
+      assert.equal(await db.staffPermission.count({ where: { userId: STAFF_N } }), 0, "STAFF_N 从没被勾过");
+      const staffBody = (name: string) => ({ name, categoryId: CAT1, unitPriceSatang: 888, unit: "box", minOrderQty: 1, stock: 5, warehouse: "guangzhou" });
+      const own = (await must("POST", "/staff/clearance-products/create", STAFF_N, staffBody("test r100 ของ N"))).item;
+      await must("POST", "/staff/clearance-products/images/upload", STAFF_N, img(own.id));
+      await must("POST", "/staff/clearance-products/submit", STAFF_N, { id: own.id });
+      assert.equal((await must("GET", `${P.sDetail}?id=${own.id}`, STAFF_N)).item.isMine, true);
+      await expectFail("POST", P.approve, STAFF_N, { id: own.id }, 403, "不能审核自己发布的商品");
+      await expectFail("POST", "/staff/clearance-review/reject", STAFF_N, { id: own.id, comment: "x" }, 403, "不能审核自己发布的商品");
+      // 别的员工发的：STAFF_N 能审
+      const other = (await must("POST", "/staff/clearance-products/create", STAFF_P, staffBody("test r100 ของ P"))).item;
+      await must("POST", "/staff/clearance-products/images/upload", STAFF_P, img(other.id));
+      await must("POST", "/staff/clearance-products/submit", STAFF_P, { id: other.id });
+      assert.equal((await must("POST", P.approve, STAFF_N, { id: other.id })).item.status, "listed");
+      await must("POST", P.approve, STAFF_P, { id: own.id });
+      // 客户上传的：STAFF_N 能审，买家看到的是对外价
+      const d = (await must("POST", P.create, A, draftBody("test r100 ลูกค้า", SELLER_FULL))).item;
+      await must("POST", P.upload, A, img(d.id));
+      await must("POST", P.submit, A, { id: d.id });
+      await expectFail("POST", P.approve, STAFF_N, { id: d.id }, 400, "客户上传的商品审核通过时要填对外价");
+      await expectFail("POST", P.approve, STAFF_N, { id: d.id, listPriceSatang: 9999 }, 400, "对外价不能低于卖家价");
+      await must("POST", P.approve, STAFF_N, { id: d.id, listPriceSatang: 12500 });
+      assert.equal((await must("GET", `${P.cDetail}?id=${d.id}`, B)).item.unitPriceSatang, 12500);
+      assert.ok(!(await mustRaw("GET", `${P.detail}?id=${d.id}`, A)).includes("12500"), "卖家看不到对外价");
+    });
+
+    await test("N admin 能审自己发的；能改、能下架别的员工发的；员工改不了别人发的", async () => {
+      const staffBody = (name: string) => ({ name, categoryId: CAT1, unitPriceSatang: 999, unit: "box", minOrderQty: 1, stock: 5, warehouse: "yiwu" });
+      const mine = (await must("POST", "/staff/clearance-products/create", ADMIN, staffBody("test r100 ของแอดมิน"))).item;
+      await must("POST", "/staff/clearance-products/images/upload", ADMIN, img(mine.id));
+      await must("POST", "/staff/clearance-products/submit", ADMIN, { id: mine.id });
+      assert.equal((await must("POST", P.approve, ADMIN, { id: mine.id })).item.status, "listed");
+      const p = (await must("POST", "/staff/clearance-products/create", STAFF_P, staffBody("test r100 ของ P สอง"))).item;
+      await expectFail("POST", P.sUpdate, STAFF_N, { id: p.id, specText: "x" }, 403, "只能改自己发布的商品");
+      await expectFail("POST", P.sUpload, STAFF_N, img(p.id), 403, "只能改自己发布的商品");
+      assert.equal((await must("POST", P.sUpdate, ADMIN, { id: p.id, specText: "test r100 แอดมินแก้" })).item.specText, "test r100 แอดมินแก้");
+      await must("POST", P.sUpload, ADMIN, img(p.id));
+      await must("POST", "/staff/clearance-products/submit", ADMIN, { id: p.id });
+      assert.equal((await must("POST", P.sOffline, ADMIN, { id: p.id })).item.status, "offline");
+      assert.equal((await db.clearanceProduct.findUnique({ where: { id: p.id } })).createdBy, STAFF_P, "admin 改了以后发布人不变");
+    });
+
+    await test("N 待审改动、结算列表、举报所有员工都能看；「已转卖家 / 撤销」仍只给 admin", async () => {
+      for (const who of [STAFF_N, STAFF_P, STAFF_R]) {
+        await must("GET", P.revPending, who);
+        await must("GET", P.setList, who);
+        await must("GET", `${P.repList}?status=all`, who);
+      }
+      const any = await db.clearanceSellerSettlement.findFirst({ select: { id: true } });
+      for (const who of [STAFF_N, STAFF_P]) {
+        await expectFail("POST", P.mark, who, { ids: [any ? any.id : "x"] }, 403);
+        await expectFail("POST", P.unmark, who, { id: any ? any.id : "x" }, 403);
+      }
+      for (const who of [A, AGENT]) await expectFail("GET", P.setList, who, undefined, 403);
     });
 
     await test("服务器没出过 500（日志里没有 unhandled error）", async () => {

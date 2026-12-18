@@ -4,7 +4,7 @@
  *   · 客户举报（只给 client）{ productId, reason, note? }：只能举报买家看得到的商品（上架中、没删、卖家没停用）；
  *     原因只认 prohibited 违禁品 / counterfeit 假冒 / misleading 描述不符 / offensive 不当内容 / other 其他，说明可选、最多 500 字。
  *     同一个客户对同一件商品同时只能有一条 open（锁里查 + 库里部分唯一索引兜底）。每个客户每分钟最多 10 条。
- *   · 员工（审核权限，admin 默认有）：列表按状态筛；处理 { id, action: "dismiss" | "offline", note? }：
+ *   · 员工（审核权限；第 100 轮起所有员工都有）：列表按状态筛；处理 { id, action: "dismiss" | "offline", note }（第 100 轮起备注必填）：
  *     dismiss → dismissed；offline → 同时把商品下架（原因：手动），actioned。只有 open 的能处理。
  *   · 举报人只给后台看唛头（= 账号），卖家永远看不到谁举报的（卖家接口里没有举报）。
  * 排队：举报和处理都拿这件商品的 lockClearanceProduct，拿到以后重读再判。
@@ -34,6 +34,7 @@ export const REPORT_MSG = {
   action: "处理方式只能是驳回或下架",
   badStatus: "状态筛选不对",
   tooFast: "举报得太快了，请稍后再试",
+  noteRequired: "请填写处理备注",
 } as const;
 
 const cleanNote = (v: unknown): string | null | { error: string } => {
@@ -54,14 +55,16 @@ export function parseReportCreate(body: unknown): Parsed<{ productId: string; re
   return { productId, reason: b.reason, note: note as string | null };
 }
 
-export function parseReportResolve(body: unknown): Parsed<{ id: string; action: "dismiss" | "offline"; note: string | null }> {
+export function parseReportResolve(body: unknown): Parsed<{ id: string; action: "dismiss" | "offline"; note: string }> {
   const b = (body ?? {}) as Record<string, unknown>;
   const id = parseId(b.id);
   if (!id) return { error: REPORT_MSG.missingId };
   if (b.action !== "dismiss" && b.action !== "offline") return { error: REPORT_MSG.action };
   const note = cleanNote(b.note);
   if (note && typeof note === "object") return note;
-  return { id, action: b.action, note: note as string | null };
+  // 第 100 轮：驳回、下架都必须写备注（后台页面也先核一遍）
+  if (!note) return { error: REPORT_MSG.noteRequired };
+  return { id, action: b.action, note: note as string };
 }
 
 export function parseReportQuery(query: Record<string, string | undefined>): Parsed<{ status: ReportStatus | "all"; page: number; pageSize: number }> {

@@ -7,10 +7,12 @@
  *   P3 规则：单价泰铢 ↔ 萨当（两位小数、不经过浮点）、表单检查每个栏目的反面、提交前至少 1 张图且库存大于 0、上架中只发能改的四项（跟后端 LISTED_EDITABLE 一致）、
  *      上限和键跟后端 common.ts 一致、图片只认 JPG / PNG / WebP（GIF、PDF 拦）、长边缩到 1600、第 10 张进不来、上移下移拖动
  *   P4 菜单：管理员「尾货清仓」在「客服与 AI」后面（商品 / 审核 / 分类）、员工的在「客服」后面（商品 / 审核）；
- *      按权限藏：admin 全给、只发布的只剩商品、只审核的只剩审核、都没有的整组没了、权限还没取到时员工先全藏
+ *      第 100 轮起所有员工都有发布、审核权限：只按角色藏（员工藏分类、收款账户），不用等权限接口；举报旁边挂未处理数
  *   P5 源码：页面里没有浏览器自带的弹窗；三页借员工端网址、外壳 staff+admin、顶栏标题登记；每页套 ClearanceFrame 且要的权限对；
  *      接口网址都在后端 routes.ts 里、都不在 /staff/clearance/ 下；RoleShell 接了藏菜单和待审核数字；实时通道有 clearance；
- *      员工管理每个员工下面有两个勾（中文）；表单底部常驻禁发提示、内部备注旁写明客户看不到；默认泰语、记在本地
+ *      员工管理不再出现尾货两个勾（第 100 轮）；表单底部常驻禁发提示、内部备注旁写明客户看不到；默认泰语、记在本地
+ *   P9 第 100 轮：对外价检查和差价、改动对照逐栏比（跟后端键一致）、改动审核对外价默认值、结算勾选合计、举报备注必填、府名；
+ *      商品 / 审核页来源标签和筛选、客户上传的审核要填对外价、商品改动分页、卖家结算（admin 才有按钮）、举报（处理要写备注）
  *   P6 CI 登记了这个测试
  *   P7 新文件里没有看不见的字符（CLAUDE.md 第 48 条）
  *   P8 提示 / 报错存词条键和原始错误，显示时按当前语言翻（切语言后已显示的提示也换）；三页顶栏标题跟着语言切
@@ -55,7 +57,8 @@ async function main() {
       assert.equal(ph(th[k]), ph(zh[k]), `${k} 两边的占位符不一样`);
       if (!neutral.has(k)) {
         assert.ok(THAI.test(th[k]), `泰语 ${k} 里没有泰文：${th[k]}`);
-        assert.ok(!THAI.test(zh[k]), `中文 ${k} 里混了泰文：${zh[k]}`);
+        // ฿ 是泰铢符号（Unicode 落在泰文区），中文界面里也照用（第 100 轮「差价 ฿X（+Y%）」），不算混了泰文
+        assert.ok(!THAI.test(zh[k].replace(/฿/g, "")), `中文 ${k} 里混了泰文：${zh[k]}`);
         assert.ok(!CJK.test(th[k]), `泰语 ${k} 里混了中文：${th[k]}`);
       }
     }
@@ -210,25 +213,30 @@ async function main() {
     const allIds = [...admin, ...staff].flatMap((g) => g.items.map((i) => i.id)).filter((id) => id.includes("clearance"));
     assert.deepEqual(allIds.sort(), Object.keys(rules.CLEARANCE_MENU_NEEDS).sort(), "菜单里的尾货项要都登记要什么权限");
     const P = (...p: rules.ClearancePermission[]) => new Set(p);
-    assert.deepEqual(rules.clearanceHiddenMenuIds("admin", null), []);
-    const needPerm = Object.entries(rules.CLEARANCE_MENU_NEEDS).filter(([, need]) => need !== "any").map(([id]) => id).sort();
-    assert.deepEqual(rules.clearanceHiddenMenuIds("staff", null).sort(), needPerm, "权限还没取到时员工先藏掉要权限的几项（询单工作台、账单直接给）");
-    const visibleStaff = (perms: Set<rules.ClearancePermission>) => {
-      const hidden = new Set(rules.clearanceHiddenMenuIds("staff", perms));
-      return staff[cs + 1].items.map((i) => i.id).filter((id) => !hidden.has(id) && !id.endsWith("inquiries") && !id.endsWith("bills"));
-    };
-    assert.deepEqual(visibleStaff(P("clearance_publish")), ["staff-func-clearance-products"]);
-    assert.deepEqual(visibleStaff(P("clearance_review")), ["staff-func-clearance-review"]);
-    assert.deepEqual(visibleStaff(P("clearance_publish", "clearance_review")), ["staff-func-clearance-products", "staff-func-clearance-review"]);
-    assert.deepEqual(visibleStaff(P()), [], "都没有的员工看不到商品、审核（第 74 轮起这一组还剩询单工作台、账单）");
-    assert.ok(rules.clearanceHiddenMenuIds("staff", P("clearance_publish", "clearance_review")).includes("admin-func-clearance-categories"), "分类只给 admin");
+    // 第 100 轮：admin 全给；员工从没勾过也看得到商品、审核（只藏分类、收款账户）；客户、代理全藏
+    assert.deepEqual(rules.clearanceHiddenMenuIds("admin"), []);
+    const staffIds = staff[cs + 1].items.map((i) => i.id);
+    const hiddenStaff = new Set(rules.clearanceHiddenMenuIds("staff"));
+    assert.deepEqual(staffIds.filter((id) => !hiddenStaff.has(id)), staffIds, "员工菜单里的尾货项都要显示");
+    assert.ok(staffIds.includes("staff-func-clearance-products") && staffIds.includes("staff-func-clearance-review"));
+    assert.ok(hiddenStaff.has("admin-func-clearance-categories") && hiddenStaff.has("admin-func-clearance-payment-account"), "分类、收款账户只给 admin");
+    assert.deepEqual(rules.clearanceHiddenMenuIds("client").sort(), Object.keys(rules.CLEARANCE_MENU_NEEDS).sort(), "客户全藏");
     assert.ok(rules.canUseClearancePage("admin", { role: "admin", perms: P() }));
     assert.ok(!rules.canUseClearancePage("admin", { role: "staff", perms: P("clearance_publish", "clearance_review") }));
-    assert.ok(!rules.canUseClearancePage("publish", { role: "staff", perms: P("clearance_review") }));
-    assert.ok(!rules.canUseClearancePage("review", { role: "staff", perms: P("clearance_publish") }));
+    for (const need of ["publish", "review", "any"] as const) {
+      assert.ok(rules.canUseClearancePage(need, { role: "staff", perms: P() }), `从没勾过的员工也能开 ${need} 页`);
+      assert.ok(!rules.canUseClearancePage(need, { role: "client", perms: P("clearance_publish", "clearance_review") }));
+      assert.ok(!rules.canUseClearancePage(need, { role: "agent", perms: P() }));
+    }
     const shell = code("apps/web/src/modules/layout/RoleShell.tsx");
     assert.match(shell, /useClearanceMenu\(session, currentPath \+ currentHash\)/);
-    assert.match(shell, /clearanceHiddenMenuIds\(session\.role, clearanceMenu\.perms\)/, "RoleShell 没按尾货权限藏菜单");
+    assert.match(shell, /clearanceHiddenMenuIds\(session\.role\)/, "RoleShell 没按角色藏尾货菜单");
+    assert.match(shell, /CLEARANCE_REPORT_MENU_IDS\.includes\(item\.id\) && clearanceMenu\.reports > 0/, "「举报」旁边没挂未处理数");
+    assert.deepEqual(rules.CLEARANCE_REPORT_MENU_IDS, ["admin-func-clearance-reports", "staff-func-clearance-reports"]);
+    const hook = code(`${WEB}/useClearanceMenu.ts`);
+    assert.match(hook, /fetchClearanceReports\(\{ status: "open", page: 1, pageSize: 1 \}\)/, "菜单没问未处理举报数");
+    assert.match(hook, /fetchClearanceRevisions\(\{ page: 1, pageSize: 1 \}\)/, "审核数字没算上待审改动");
+    assert.ok(!/fetchMyClearancePermissions/.test(hook), "菜单不再等权限接口");
     assert.match(shell, /CLEARANCE_REVIEW_MENU_IDS\.includes\(item\.id\) && clearanceMenu\.pending > 0/, "「审核」旁边没挂待审核数量");
     assert.match(shell, /if \(items\.length === 0\) return null;/, "一组全藏了要整组不画");
     assert.deepEqual(rules.CLEARANCE_REVIEW_MENU_IDS, ["admin-func-clearance-review", "staff-func-clearance-review"]);
@@ -237,7 +245,10 @@ async function main() {
   await check("P5a 页面：借员工端网址、外壳给 staff+admin、顶栏标题、每页要的权限；没有浏览器自带弹窗", async () => {
     const framePath = "../apps/web/src/modules/layout/WorkbenchFrame";
     const { resolveWorkbench } = await import(framePath);
-    const pages: Array<[string, string, string]> = [["products", "ProductsView", "publish"], ["review", "ReviewView", "review"], ["categories", "CategoriesView", "admin"]];
+    const pages: Array<[string, string, string]> = [
+      ["products", "ProductsView", "publish"], ["review", "ReviewView", "review"], ["categories", "CategoriesView", "admin"],
+      ["settlements", "SettlementsView", "any"], ["reports", "ReportsView", "any"],
+    ];
     for (const [dir, view, need] of pages) {
       const r = resolveWorkbench(`/staff/clearance/${dir}`);
       assert.deepEqual(r.allowedRole, ["staff", "admin"]);
@@ -245,13 +256,13 @@ async function main() {
       assert.match(read(`apps/web/src/app/staff/clearance/${dir}/page.tsx`), new RegExp(`modules/clearance-admin/${view}"`));
       assert.match(code(`${WEB}/${view}.tsx`), new RegExp(`<ClearanceFrame need="${need}"`), `${view} 要的权限不对`);
     }
-    const files = [...fs.readdirSync(path.join(ROOT, WEB)).map((f) => `${WEB}/${f}`), "apps/web/src/components/admin/StaffClearancePermissions.tsx", "apps/web/src/services/clearance-admin-api.ts"];
+    const files = [...fs.readdirSync(path.join(ROOT, WEB)).map((f) => `${WEB}/${f}`), "apps/web/src/services/clearance-admin-api.ts"];
     for (const f of files) {
       const src = code(f);
       assert.ok(!/\b(window\.)?(alert|confirm|prompt)\(/.test(src.replace(/ConfirmDialog|setConfirm\w*\(|confirm(Offline|Delete|DeleteNow)\(/g, "")), `${f} 里有浏览器自带的弹窗`);
     }
     const wf = code("apps/web/src/modules/layout/WorkbenchFrame.tsx");
-    for (const [dir, key] of [["products", "productsTitle"], ["review", "reviewTitle"], ["categories", "categoriesTitle"]]) {
+    for (const [dir, key] of [["products", "productsTitle"], ["review", "reviewTitle"], ["categories", "categoriesTitle"], ["settlements", "settlementsTitle"], ["reports", "reportsTitle"]]) {
       assert.ok(wf.includes(`"/staff/clearance/${dir}": "${key}"`), `顶栏标题 ${dir} 没跟着语言切换`);
     }
     assert.match(wf, /const title = clearanceKey \? clearanceT\(clearanceKey\) : workbench\.title;/, "顶栏标题没用当前语言");
@@ -264,7 +275,7 @@ async function main() {
   });
 
   await check("P5b 接口：页面用到的网址后端都有、都不在 /staff/clearance/ 下；实时通道有 clearance", () => {
-    const routes = read(`${API}/routes.ts`);
+    const routes = read(`${API}/routes.ts`) + read(`${API}/seller-routes.ts`);
     const used = [...read("apps/web/src/services/clearance-admin-api.ts").matchAll(/["`](\/(?:staff|admin)\/clearance-[a-z-]+\/[a-z/-]+)/g)].map((m) => m[1]);
     assert.ok(new Set(used).size >= 20, `只找到 ${used.length} 个接口`);
     for (const u of new Set(used)) {
@@ -286,7 +297,7 @@ async function main() {
     assert.match(ed, /if \(busyRef\.current\) return;\s*busyRef\.current = true;/, "表单没挡连点");
     assert.match(ed, /setDetail\(before\);/, "调图片顺序失败没放回原样");
     const rv = code(`${WEB}/ReviewView.tsx`);
-    assert.match(rv, /const selfBlocked = !!detail\?\.isMine;/);
+    assert.match(rv, /const selfBlocked = !!detail\?\.isMine && !isAdmin;/, "只挡员工自审，admin 可以审自己发的（第 100 轮）");
     assert.match(rv, /disabled=\{isBusy \|\| selfBlocked\}/, "自己的商品审核按钮没变灰");
     assert.match(rv, /t\("selfReview"\)/);
     assert.match(rv, /disabled=\{isBusy \|\| !commentOk\}/, "没写意见也能点退回");
@@ -297,15 +308,15 @@ async function main() {
     assert.match(cat, /setItems\(before\);/, "分类调顺序失败没放回原样");
   });
 
-  await check("P5d 员工管理：每个员工下面两个勾（中文）、马上保存、失败回原样", () => {
+  await check("P5d 员工管理：不再出现尾货两个勾（第 100 轮，照货源第 93 轮）；后端勾选接口保留", () => {
     const page = code("apps/web/src/app/admin/page.tsx");
-    assert.match(page, /useStaffClearancePermissions\(staffList\.map\(\(u\) => u\.id\)\.join\(","\), activeSection === "staff"\)/);
     const staffSection = page.slice(page.indexOf('<section id="staff"'), page.indexOf("</section>", page.indexOf('<section id="staff"')));
-    assert.match(staffSection, /<StaffClearancePermissionChecks userId=\{u\.id\} state=\{clearancePerms\} \/>/, "员工那一行没有尾货勾选");
-    const comp = code("apps/web/src/components/admin/StaffClearancePermissions.tsx");
-    assert.match(comp, /clearance_publish: "尾货发布", clearance_review: "尾货审核"/);
-    assert.match(comp, /\[permission\]: previous/, "失败没回到原来的样子");
-    assert.match(comp, /if \(savingRef\.current\.has\(key\)\) return;/, "同一格存的时候没挡连点");
+    assert.ok(staffSection.length > 100, "找不到员工管理那一段");
+    assert.ok(!/尾货发布|尾货审核|clearance_publish|clearance_review|StaffClearancePermission|clearancePerms|data-clearance-perms/.test(page), "员工管理里还有尾货勾选");
+    assert.ok(!fs.existsSync(path.join(ROOT, "apps/web/src/components/admin/StaffClearancePermissions.tsx")), "勾选组件整块不用了，应该删掉");
+    const routes = read(`${API}/routes.ts`);
+    assert.ok(routes.includes('"/admin/clearance-permissions/list"') && routes.includes('"/admin/clearance-permissions/set"'), "后端勾选接口要保留");
+    assert.match(code(`${API}/permissions.ts`), /return new Set\(auth\.role === "admin" \|\| auth\.role === "staff" \? CLEARANCE_PERMISSIONS : \[\]\);/, "员工一律两项都有");
   });
 
   await check("P8 提示和报错存词条键、显示时才翻：切语言后已显示的提示也跟着换（后台原因同理）", async () => {
@@ -322,7 +333,7 @@ async function main() {
     assert.ok(CJK.test(zh) && !THAI.test(zh), `中文下的失败提示混了泰文：${zh}`);
     assert.equal(notes.renderNote([notes.note("imgFull"), notes.note("imgFull")], tOf("zh"), errOf("zh")), `${msgs.ZH.imgFull}\n${msgs.ZH.imgFull}`);
     assert.equal(notes.renderNote(null, tOf("th"), errOf("th")), "");
-    for (const view of ["ProductsView", "ProductEditor", "ReviewView", "CategoriesView"]) {
+    for (const view of ["ProductsView", "ProductEditor", "ReviewView", "CategoriesView", "RevisionsPanel", "SettlementsView", "ReportsView"]) {
       const src = code(`${WEB}/${view}.tsx`);
       assert.ok(!/const \[(error|toast|commentError), set\w+\] = useState\(""\)/.test(src), `${view} 的提示还存成文字`);
       for (const m of src.matchAll(/set(?:Toast|Error|CommentError)\(([^;\n]*?)\);/g)) {
@@ -330,6 +341,99 @@ async function main() {
       }
       assert.ok(!/<(ErrorLine|ToastLine) text=\{(error|toast)\}/.test(src), `${view} 显示提示没按当前语言翻`);
     }
+  });
+
+  await check("P9a 对外价：格式、上限、不低于卖家价；差价和百分比（整数算，不出浮点尾巴）", () => {
+    assert.deepEqual(rules.checkListPrice("", 10000), { ok: false, error: "vListPrice" });
+    assert.deepEqual(rules.checkListPrice("0", 10000), { ok: false, error: "vListPrice" });
+    assert.deepEqual(rules.checkListPrice("1.234", 10000), { ok: false, error: "vListPrice" });
+    assert.deepEqual(rules.checkListPrice("10000000.01", null), { ok: false, error: "vListPriceMax" });
+    assert.deepEqual(rules.checkListPrice("99.99", 10000), { ok: false, error: "vListPriceBelow", vars: { price: "100.00" } });
+    assert.deepEqual(rules.checkListPrice("100", 10000), { ok: true, satang: 10000 }, "等于卖家价可以");
+    assert.deepEqual(rules.checkListPrice("120", 10000), { ok: true, satang: 12000 });
+    assert.deepEqual(rules.priceMarkup(12000, 10000), { diffSatang: 2000, pct: "20.0" });
+    assert.deepEqual(rules.priceMarkup(10000, 10000), { diffSatang: 0, pct: "0.0" });
+    assert.deepEqual(rules.priceMarkup(10050, 30000), { diffSatang: -19950, pct: "-66.5" });
+    assert.deepEqual(rules.priceMarkup(1001, 3000), { diffSatang: -1999, pct: "-66.6" });
+    assert.deepEqual(rules.priceMarkup(3001, 3000), { diffSatang: 1, pct: "0.0" });
+    assert.deepEqual(rules.priceMarkup(13000, 10500), { diffSatang: 2500, pct: "23.8" });
+    assert.equal(rules.priceMarkup(null, 10000), null);
+    assert.equal(rules.priceMarkup(12000, null), null);
+    assert.equal(msgs.clearanceText("zh", "priceDiff", { diff: "20.00", pct: "20.0" }), "差价 ฿20.00（+20.0%）");
+    assert.equal(msgs.clearanceText("zh", "listPriceAtReview"), "待审核时填");
+  });
+
+  await check("P9b 改动对照：逐栏比的键跟后端 REVISION_CONTENT_KEYS 一致；改动审核对外价默认值；图片比地址和顺序", async () => {
+    const view = await import("../apps/api/src/modules/clearance/revision-view");
+    assert.deepEqual([...rules.REVISION_FIELD_KEYS], [...view.REVISION_CONTENT_KEYS]);
+    const base = { name: "a", specText: null, categoryId: "c1", unit: "piece", minOrderQty: 2, sellerPriceSatang: 10000, locationProvince: "chiang_mai", pickupAddress: "x", pickupContactName: "n", pickupContactPhone: "1" };
+    assert.deepEqual(rules.revisionDiffKeys(base, { ...base }), []);
+    assert.deepEqual(rules.revisionDiffKeys(base, { ...base, name: "b", sellerPriceSatang: 10500, specText: "" }), ["name", "sellerPriceSatang"], "空串和 null 当成一样");
+    assert.deepEqual(rules.revisionListPriceInit(12000, 10000, 10500), { required: true, initial: "" }, "卖家价变了：必须填、默认空");
+    assert.deepEqual(rules.revisionListPriceInit(12000, 10000, 10000), { required: false, initial: "120.00" }, "没变：默认填现在的对外价");
+    assert.ok(rules.sameImageList(["/a", "/b"], ["/a", "/b"]));
+    assert.ok(!rules.sameImageList(["/a", "/b"], ["/b", "/a"]), "顺序变了也算改了");
+    assert.ok(!rules.sameImageList(["/a"], ["/a", "/b"]));
+  });
+
+  await check("P9c 结算勾选合计、举报备注必填、状态键跟后端一致、府名（泰语泰文、中文带英文名）", () => {
+    const items = [{ id: "a", status: "pending", amountSatang: 20000 }, { id: "b", status: "transferred", amountSatang: 5000 }, { id: "c", status: "pending", amountSatang: 1050 }];
+    assert.deepEqual(rules.settlementSelection(items, new Set(["a", "b", "c", "zz"])), { ids: ["a", "c"], totalSatang: 21050 }, "只算待结算的");
+    assert.deepEqual(rules.settlementSelection(items, new Set()), { ids: [], totalSatang: 0 });
+    assert.deepEqual([...rules.SETTLEMENT_STATUSES], [...backend.SETTLEMENT_STATUSES]);
+    assert.deepEqual([...rules.REPORT_STATUSES], [...backend.REPORT_STATUSES]);
+    assert.deepEqual([...rules.REPORT_REASONS], [...backend.REPORT_REASONS]);
+    assert.equal(rules.REPORT_HANDLE_NOTE_MAX, backend.REPORT_NOTE_MAX);
+    assert.deepEqual(rules.checkHandleNote("  "), { ok: false, error: "vHandleNote" });
+    assert.deepEqual(rules.checkHandleNote("ก".repeat(501)), { ok: false, error: "vHandleNoteLong" });
+    assert.deepEqual(rules.checkHandleNote(" ok "), { ok: true, note: "ok" });
+    for (const s of rules.SETTLEMENT_STATUSES) assert.ok(msgs.TH[`stl_${s}` as msgs.ClearanceMsgKey] && msgs.ZH[`stl_${s}` as msgs.ClearanceMsgKey]);
+    for (const s of rules.REPORT_STATUSES) assert.ok(msgs.TH[`rpt_${s}` as msgs.ClearanceMsgKey]);
+    for (const r of rules.REPORT_REASONS) assert.ok(msgs.TH[`rr_${r}` as msgs.ClearanceMsgKey] && msgs.ZH[`rr_${r}` as msgs.ClearanceMsgKey]);
+    assert.equal(rules.provinceLabel("th", "chiang_mai"), "เชียงใหม่");
+    assert.equal(rules.provinceLabel("zh", "chiang_mai"), "เชียงใหม่（Chiang Mai）");
+    assert.equal(rules.provinceLabel("zh", null), "");
+    assert.equal(rules.provinceLabel("th", "nowhere"), "nowhere");
+    assert.ok(errs.isKnownServerError("请填写处理备注"));
+  });
+
+  await check("P9d 页面源码：来源标签和筛选、客户上传审核填对外价、商品改动分页、结算按钮只给 admin、举报处理写备注", () => {
+    const pv = code(`${WEB}/ProductsView.tsx`);
+    assert.match(pv, /fetchClearanceProducts\(\{ status, q, page, pageSize: PAGE_SIZE, source \}\)/, "商品列表没按来源筛");
+    assert.match(pv, /<option value="seller">\{t\("source_seller"\)\}<\/option>/);
+    assert.match(pv, /<SourceTag source=\{p\.source\} t=\{t\} \/>/, "商品列表没有来源标签");
+    assert.match(pv, /const canEdit = \(p: \{ isMine: boolean; source: string \}\) => p\.source !== "seller" && \(p\.isMine \|\| isAdmin\);/, "admin 能编辑别的员工发的、客户上传的谁都不能编辑");
+    const pd = code(`${WEB}/ProductDetails.tsx`);
+    for (const k of ["fSeller", "fSellerPrice", "fListPrice", "listPriceAtReview", "fProvince", "fPickupAddress", "fPickupContact"]) assert.ok(pd.includes(`t("${k}")`), `详情里没有 ${k}`);
+    assert.match(pd, /provinceLabel\(ctx\.lang, item\.locationProvince\)/);
+    const rv = code(`${WEB}/ReviewView.tsx`);
+    assert.match(rv, /if \(item\.source === "seller"\) \{\s*const c = checkListPrice\(listPrice, item\.sellerPriceSatang\);\s*if \(!c\.ok\) \{ setListPriceShown\(true\); return; \}/, "客户上传的审核通过前没核对外价");
+    assert.match(rv, /await approveClearanceProduct\(item\.id, price\);/);
+    assert.match(rv, /\{sellerDetail && !selfBlocked && !rejecting \? \(\s*<ListPriceBox/, "客户上传的审核没有对外价输入框");
+    assert.match(rv, /setListPrice\(""\);/, "对外价默认空");
+    assert.match(rv, /<RevisionsPanel /, "审核页没有商品改动分页");
+    const lp = code(`${WEB}/ListPriceBox.tsx`);
+    assert.match(lp, /priceMarkup\(parsed, sellerPriceSatang\)/, "没实时算差价");
+    assert.match(lp, /t\("listPriceRef"/, "没显示卖家价作参考");
+    const rp = code(`${WEB}/RevisionsPanel.tsx`);
+    assert.match(rp, /revisionDiffKeys\(oldFields, newFields\)/, "改动对照没逐栏比");
+    assert.match(rp, /data-changed=\{hit \? "1" : "0"\}/, "改了的栏目没高亮");
+    assert.match(rp, /imageRow\("revImagesOld", oldUrls, "old"\)/);
+    assert.match(rp, /imageRow\("revImagesNew", newUrls, "new"\)/);
+    assert.match(rp, /if \(init\.required \|\| listPrice\.trim\(\) !== init\.initial\)/, "卖家价变了必须填 / 没变可以不改");
+    assert.match(rp, /disabled=\{isBusy \|\| !commentOk\}/, "退回没写意见也能点");
+    const sv = code(`${WEB}/SettlementsView.tsx`);
+    assert.match(sv, /<ClearanceFrame need="any" title="settlementsTitle">/);
+    assert.match(sv, /\{isAdmin \? \(\s*<div[^>]*>\s*<button type="button" data-action="mark-transferred"/, "标记已转只给 admin");
+    assert.match(sv, /\{isAdmin \? \(\s*<td style=\{tdStyle\}>\s*\{r\.status === "transferred" \? \(\s*<button type="button" data-unmark/, "撤销只给 admin");
+    assert.match(sv, /t\("stlMarkText", \{ n: confirm\.ids\.length, amount: formatSatang\(confirm\.total\) \}\)/, "确认框没列合计金额");
+    assert.match(sv, /data\?\.totals\.pending/, "顶部没显示待结算合计");
+    const rpv = code(`${WEB}/ReportsView.tsx`);
+    assert.match(rpv, /<ClearanceFrame need="any" title="reportsTitle">/);
+    assert.match(rpv, /const c = checkHandleNote\(noteText\);\s*if \(!c\.ok\) \{ setNoteError\(note\(c\.error\)\); return; \}/, "处理举报没核备注");
+    assert.match(rpv, /disabled=\{busy \|\| !noteOk\}/, "没写备注也能点");
+    assert.match(rpv, /billCreatorLabel\(\{ createdByMe: r\.handledByMe/, "处理人没照 operator-visibility（admin 名字、员工我 / 同事）");
+    assert.match(rpv, /notifyClearanceMenu\(\);/, "处理完菜单数字没重问");
   });
 
   await check("P6 CI 登记了这个测试（build 任务）", () => {
@@ -341,7 +445,8 @@ async function main() {
   });
 
   await check("P7 新文件里没有看不见的字符", () => {
-    const files = [...fs.readdirSync(path.join(ROOT, WEB)).map((f) => `${WEB}/${f}`), "apps/web/src/components/admin/StaffClearancePermissions.tsx", "apps/web/src/services/clearance-admin-api.ts", "scripts/test-clearance-admin-pages.ts"];
+    const files = [...fs.readdirSync(path.join(ROOT, WEB)).map((f) => `${WEB}/${f}`), "apps/web/src/services/clearance-admin-api.ts", "scripts/test-clearance-admin-pages.ts",
+      "apps/web/src/app/staff/clearance/settlements/page.tsx", "apps/web/src/app/staff/clearance/reports/page.tsx"];
     for (const f of files) {
       const src = read(f);
       assert.ok(!/[\u200B-\u200D\u2060\uFEFF\u00AD]/.test(src), `${f} 里有零宽字符`);

@@ -15,7 +15,7 @@
  *   GET  /client/clearance-my-products/settlements   ?status=all|pending|transferred|voided&page=&pageSize= 自己的结算记录
  * 客户举报（只给 client）：
  *   POST /client/clearance-reports/create            { productId, reason, note? }
- * 员工（只放 admin、staff，再现读尾货权限；没有就 403）：
+ * 员工（只放 admin、staff，再现读尾货权限；没有就 403。第 100 轮起所有员工都有审核权限，客户、代理照旧 403）：
  *   GET  /staff/clearance-revisions/pending          ?page=&pageSize= 待审改动          —— 审核权限
  *   POST /staff/clearance-revisions/approve          { revisionId, listPriceSatang? }  —— 审核权限
  *   POST /staff/clearance-revisions/reject           { revisionId, comment }           —— 审核权限
@@ -23,7 +23,7 @@
  *   POST /staff/clearance-settlements/mark-transferred   { ids }                     —— 只给 admin
  *   POST /staff/clearance-settlements/unmark-transferred { id }                      —— 只给 admin
  *   GET  /staff/clearance-reports/list               ?status=open|dismissed|actioned|all&page=&pageSize= —— 审核权限
- *   POST /staff/clearance-reports/resolve            { id, action: "dismiss" | "offline", note? } —— 审核权限
+ *   POST /staff/clearance-reports/resolve            { id, action: "dismiss" | "offline", note } —— 审核权限（第 100 轮起备注必填）
  * 网址故意是 /xxx/clearance-<名词>/<动作>，不放进 /staff/clearance/、/client/clearance/（页面在那下面）。
  * 改数据的入口在 realtime/topics.ts 里已经按 /clearance- 归到「clearance」。
  */

@@ -8,14 +8,14 @@
  *
  * 盯（编号对应任务文件 70_后台尾货商品接口.md 的验证条目）：
  *   M   迁移：两遍不报错、跟 schema.prisma 零差异、上线体检不报、只多出四张表、每家公司 5 个默认分类且顺序和名字对
- *   P   权限：没勾的员工发布、审核都拒；勾了发布的能发布不能审核；勾了审核的能审核；admin 不勾也都能；
- *       员工 / 客户 / 代理 / 没登录调开关入口被拒；admin 塞别家公司的员工编号无效；关掉以后同一张令牌下一次就被拒
+ *   P   权限（第 100 轮起所有员工都能发布和审核，照工厂货源第 93 轮）：从没勾过的员工两项都有；勾选数据照旧能读写但不再决定权限；
+ *       员工 / 客户 / 代理 / 没登录调开关入口被拒；admin 塞别家公司的员工编号无效；客户、代理碰员工入口照旧 403
  *   C   新建：每个栏目的反面都 400 且表里不多一条；请求里带的公司、状态、建的人一概不认
  *   I   图片：JPG / PNG / WebP 成功；GIF、改了后缀的文本、类型对不上、超 2MB、第 10 张都拒，磁盘不多文件；删图、调顺序生效；
  *       还差 1 张时 5 个人同时传只进 1 张
- *   S   提交审核 / 审核：没图、库存 0 拒；通过后客户列表出现；退回不写意见拒，写了以后已下架、员工看得到意见；自己审自己拒（员工、admin 各一次）
+ *   S   提交审核 / 审核：没图、库存 0 拒；通过后客户列表出现；退回不写意见拒，写了以后已下架、员工看得到意见；员工自己审自己拒，admin 可以审自己发的（第 100 轮）
  *   L   上架中改品名拒、改单价库存成功；库存改成 0 自动下架、原因卖完；上架中删最后一张图拒；下架
- *   V   员工只看得到自己发的；有审核权限的看全部；别家公司的读不到改不了
+ *   V   所有员工都看得到本公司全部（第 100 轮）；谁发的只给 admin；别家公司的读不到改不了
  *   K   分类：admin 增改删调顺序生效；有商品在用的删不掉；员工调改动入口被拒
  *   U   客户：不登录列表五个字段不多不少；登录列表多起批量 / 可选数量 / 分类；详情没有内部备注等四项；
  *       下架 / 删除 / 别家公司的详情找不到；10 分钟内重复打开浏览次数只加 1；公司按规则定、请求里带的不认；不登录的列表限流
@@ -266,14 +266,14 @@ async function main(): Promise<void> {
 
     /* ==================== P 权限 ==================== */
     console.log("\n【员工权限】");
-    await test("P 没勾的员工：发布、审核、看列表、读分类都 403；自己查自己是空；admin 不勾两项全有", async () => {
-      assert.deepEqual((await must("GET", P.mine, STAFF_N)).permissions, []);
+    await test("P 从没勾过的员工（第 100 轮）：两项都有，能看列表、待审核、分类；admin 不勾两项全有；客户、代理 403", async () => {
+      assert.deepEqual((await must("GET", P.mine, STAFF_N)).permissions, ["clearance_publish", "clearance_review"]);
       assert.deepEqual((await must("GET", P.mine, ADMIN)).permissions, ["clearance_publish", "clearance_review"]);
-      await expectFail("POST", P.create, STAFF_N, goodBody(), 403, "没有尾货发布权限");
-      await expectFail("GET", P.pending, STAFF_N, undefined, 403, "没有尾货审核权限");
-      await expectFail("POST", P.approve, STAFF_N, { id: "whatever" }, 403);
-      await expectFail("GET", P.list, STAFF_N, undefined, 403);
-      await expectFail("GET", P.catList, STAFF_N, undefined, 403);
+      await must("GET", P.pending, STAFF_N);
+      await must("GET", P.list, STAFF_N);
+      await must("GET", P.catList, STAFF_N);
+      await expectFail("POST", P.approve, STAFF_N, { id: "whatever" }, 404);
+      assert.equal(await db.staffPermission.count(), 0, "放开权限不靠往表里写勾");
       await expectFail("GET", P.mine, C1, undefined, 403);
       await expectFail("GET", P.mine, AGENT, undefined, 403);
       await expectFail("GET", P.mine, null, undefined, 401);
@@ -314,17 +314,19 @@ async function main(): Promise<void> {
       assert.deepEqual(by[STAFF_R], { clearance_publish: false, clearance_review: true });
       assert.deepEqual(by[STAFF_N], { clearance_publish: false, clearance_review: false });
       await must("POST", P.set, ADMIN_X, { userId: STAFF_X, permission: "clearance_publish", enabled: true });
-      assert.deepEqual((await must("GET", P.mine, STAFF_P)).permissions, ["clearance_publish"]);
-      assert.deepEqual((await must("GET", P.mine, STAFF_R)).permissions, ["clearance_review"]);
+      // 第 100 轮：勾选数据照旧存着，但不再决定权限 —— 只勾了一项的也两项都有
+      assert.deepEqual((await must("GET", P.mine, STAFF_P)).permissions, ["clearance_publish", "clearance_review"]);
+      assert.deepEqual((await must("GET", P.mine, STAFF_R)).permissions, ["clearance_publish", "clearance_review"]);
     });
 
-    await test("P 当场生效：给 STAFF_N 开发布 → 能建；关掉 → 同一张令牌下一次就 403；审计里 GRANT / REVOKE 各一条、内容对", async () => {
+    await test("P 勾选不再决定权限（第 100 轮）：给 STAFF_N 开、关发布，关掉以后照样能看能审；审计里 GRANT / REVOKE 各一条、内容对", async () => {
       await must("POST", P.set, ADMIN, { userId: STAFF_N, permission: "clearance_publish", enabled: true });
       const made = (await must("POST", P.create, STAFF_N, goodBody({ name: "test r70 ทดสอบ เปิดปิดสิทธิ์" }))).item;
       assert.equal((await db.clearanceProduct.findUnique({ where: { id: made.id } })).createdBy, STAFF_N);
       await must("POST", P.set, ADMIN, { userId: STAFF_N, permission: "clearance_publish", enabled: false });
-      await expectFail("POST", P.create, STAFF_N, goodBody(), 403, "没有尾货发布权限");
-      await expectFail("GET", P.detail + `?id=${made.id}`, STAFF_N, undefined, 403);
+      assert.equal((await must("GET", P.detail + `?id=${made.id}`, STAFF_N)).item.id, made.id);
+      await must("GET", P.pending, STAFF_N);
+      assert.deepEqual((await must("GET", P.mine, STAFF_N)).permissions, ["clearance_publish", "clearance_review"]);
       const rows = await audits({ resourceType: "StaffPermission", resourceId: STAFF_N });
       assert.deepEqual(rows.map((r: Row) => r.action), ["GRANT", "REVOKE"]);
       assert.equal(rows[0].actorId, ADMIN);
@@ -334,11 +336,11 @@ async function main(): Promise<void> {
       assert.equal(await db.staffPermission.count({ where: { userId: STAFF_N } }), 0);
     });
 
-    await test("P 勾了发布的不能审核；勾了审核的能看待审核列表；admin 不勾也能发布和审核", async () => {
-      await expectFail("GET", P.pending, STAFF_P, undefined, 403, "没有尾货审核权限");
-      await expectFail("POST", P.reject, STAFF_P, { id: "x", comment: "x" }, 403);
+    await test("P 只勾了发布的也能看待审核；只勾了审核的也能看商品列表；admin 不勾也能发布和审核（第 100 轮）", async () => {
+      await must("GET", P.pending, STAFF_P);
+      await expectFail("POST", P.reject, STAFF_P, { id: "x", comment: "x" }, 404);
       await must("GET", P.pending, STAFF_R);
-      await expectFail("POST", P.create, STAFF_R, goodBody(), 403, "没有尾货发布权限");
+      await must("GET", P.list, STAFF_R);
       assert.equal((await must("POST", P.create, ADMIN, goodBody({ name: "test r70 ทดสอบ แอดมิน" }))).item.createdBy, ADMIN);
       await must("GET", P.pending, ADMIN);
     });
@@ -520,7 +522,7 @@ async function main(): Promise<void> {
       assert.equal(pend.items[0].internalNote, "โรงงาน 138-0000-0000（内部）");
     });
 
-    await test("S 自己发的自己审被拒：员工（两项都有的）、admin 各一次", async () => {
+    await test("S 员工自己发的自己审被拒；admin 可以审自己发的（第 100 轮）", async () => {
       pSelfPR = (await must("POST", P.create, STAFF_PR, goodBody({ name: "test r70 ทดสอบ ของ PR" }))).item.id;
       await must("POST", P.upload, STAFF_PR, imageBody(pSelfPR));
       await must("POST", P.submit, STAFF_PR, { id: pSelfPR });
@@ -529,13 +531,12 @@ async function main(): Promise<void> {
       pSelfAdmin = (await must("POST", P.create, ADMIN, goodBody({ name: "test r70 ทดสอบ ของแอดมิน" }))).item.id;
       await must("POST", P.upload, ADMIN, imageBody(pSelfAdmin));
       await must("POST", P.submit, ADMIN, { id: pSelfAdmin });
-      await expectFail("POST", P.approve, ADMIN, { id: pSelfAdmin }, 403, "不能审核自己发布的商品");
-      await expectFail("POST", P.reject, ADMIN, { id: pSelfAdmin, comment: "x" }, 403, "不能审核自己发布的商品");
       assert.equal((await db.clearanceProduct.findUnique({ where: { id: pSelfPR } })).status, "pending");
-      assert.equal((await db.clearanceProduct.findUnique({ where: { id: pSelfAdmin } })).status, "pending");
-      // 换人审
+      // admin 审自己发的：通过
+      assert.equal((await must("POST", P.approve, ADMIN, { id: pSelfAdmin })).item.status, "listed");
+      assert.equal((await db.clearanceProduct.findUnique({ where: { id: pSelfAdmin } })).reviewedBy, ADMIN);
+      // 员工的换人审
       await must("POST", P.approve, ADMIN, { id: pSelfPR });
-      await must("POST", P.approve, STAFF_PR, { id: pSelfAdmin });
     });
 
     await test("S 审核通过 → 上架中，记谁审的（只有 admin 看得到）、审核时间、上架时间；客户列表里出现；别家公司 admin 审不了", async () => {
@@ -616,10 +617,9 @@ async function main(): Promise<void> {
       assert.ok(!(await must("GET", P.pub, null)).items.some((i: Row) => i.id === pSelfPR));
     });
 
-    await test("L 下架：自己发的能下（原因手动）；有审核权限的能下别人的；只有发布权限的下不了别人的；草稿不能下；已下架的再下不报错", async () => {
-      // pSelfAdmin（admin 发的、STAFF_PR 审过）→ STAFF_P 看不到
-      await expectFail("POST", P.offline, STAFF_P, { id: pSelfAdmin }, 404);
-      const d = (await must("POST", P.offline, STAFF_R, { id: pSelfAdmin })).item;
+    await test("L 下架：自己发的能下（原因手动）；员工能下别人的（第 100 轮起都有审核权限）；草稿不能下；已下架的再下不报错", async () => {
+      // pSelfAdmin（admin 发的、admin 自己审过）→ 只勾过发布的 STAFF_P 现在也能下
+      const d = (await must("POST", P.offline, STAFF_P, { id: pSelfAdmin })).item;
       assert.equal(d.status, "offline");
       assert.equal(d.offlineReason, "manual");
       const n = await auditCount();
@@ -632,19 +632,30 @@ async function main(): Promise<void> {
       assert.equal(w.offlineReason, "manual");
     });
 
+    await test("L admin 能改别的员工发的、员工只能改自己发的（第 100 轮）", async () => {
+      await expectFail("POST", P.update, STAFF_R, { id: pNoImg, specText: "test r100 员工改别人的" }, 403, "只能改自己发布的商品");
+      const d = (await must("POST", P.update, ADMIN, { id: pNoImg, specText: "test r100 admin 改的" })).item;
+      assert.equal(d.specText, "test r100 admin 改的");
+      assert.equal((await db.clearanceProduct.findUnique({ where: { id: pNoImg } })).createdBy, STAFF_P, "admin 改了以后发布人不变");
+      const a = (await audits({ resourceId: pNoImg, action: "UPDATE" })).at(-1);
+      assert.equal(a.actorId, ADMIN);
+    });
+
     /* ==================== V 谁看得到 ==================== */
     console.log("\n【谁看得到】");
-    await test("V 只有发布权限的员工只看得到自己发的；有审核权限的和 admin 看全部；谁发的只有 admin 看得到；各状态件数对", async () => {
+    await test("V 所有员工都看得到本公司全部（第 100 轮）；isMine 只标自己发的；谁发的只有 admin 看得到；各状态件数对", async () => {
       const mine = await must("GET", `${P.list}?pageSize=100`, STAFF_P);
-      assert.ok(mine.items.length > 0 && mine.items.every((i: Row) => i.isMine === true && !("createdBy" in i) && !("createdByName" in i)));
       const all = await db.clearanceProduct.count({ where: { companyId: CO, deletedAt: null } });
+      assert.ok(all <= 100, "测试数据超过一页了");
+      assert.equal(mine.total, all);
+      assert.ok(mine.items.every((i: Row) => !("createdBy" in i) && !("createdByName" in i)));
+      assert.equal(mine.items.filter((i: Row) => i.isMine).length, await db.clearanceProduct.count({ where: { companyId: CO, createdBy: STAFF_P, deletedAt: null } }));
       assert.equal((await must("GET", `${P.list}?pageSize=100`, STAFF_R)).total, all);
       assert.equal((await must("GET", `${P.list}?pageSize=100`, ADMIN)).total, all);
-      assert.equal(mine.total, await db.clearanceProduct.count({ where: { companyId: CO, createdBy: STAFF_P } }));
       const c = mine.counts;
       assert.deepEqual(Object.keys(c).sort(), ["draft", "listed", "offline", "pending"]);
       assert.equal(c.draft + c.pending + c.listed + c.offline, mine.total);
-      await expectFail("GET", `${P.detail}?id=${pSelfAdmin}`, STAFF_P, undefined, 404);
+      assert.equal((await must("GET", `${P.detail}?id=${pSelfAdmin}`, STAFF_P)).item.isMine, false);
       // 有审核权限的员工读列表、详情：逐个断言没有 createdBy、createdByName（谁审的也没有）；只有 isMine
       const rList = (await must("GET", `${P.list}?pageSize=100`, STAFF_R)).items;
       assert.ok(rList.length > 0);
@@ -879,7 +890,7 @@ async function main(): Promise<void> {
       assert.equal(rej.actorId, STAFF_R);
       const offl = (await audits({ resourceId: pSelfAdmin, action: "OFFLINE" }));
       assert.equal(offl.length, 1);
-      assert.equal(offl[0].actorId, STAFF_R);
+      assert.equal(offl[0].actorId, STAFF_P, "第 100 轮起只勾过发布的员工也能下架别人的");
       // 别家公司的操作记在别家公司
       assert.ok((await audits({ resourceId: xId })).every((r: Row) => r.companyId === OTHER_CO));
     });
