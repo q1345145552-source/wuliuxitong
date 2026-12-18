@@ -19,6 +19,7 @@
  *   A   审计、挂钩、员工端的来源 / 卖家 / 待审改动字段；员工不能改客户上传的内容
  *   N   第 100 轮权限放开：从没勾过的员工能发布、能审别人发的、不能审自己发的、能审客户上传的；admin 能审自己发的、能改能下架别的员工发的；
  *       待审改动、结算列表、举报所有员工都能看；「已转卖家 / 撤销」仍只给 admin
+ *   G   第 102 轮给卖家的推送：五种事件都交给发送、收件人只有卖家、分类 chatReply、不带价格和退回意见；发送抛错不影响审核和确认账单
  *
  * 用法：npm run test:clearance-seller-db
  */
@@ -164,6 +165,9 @@ async function main(): Promise<void> {
     const { signAuthToken } = await import("../apps/api/src/modules/auth/token");
     const notify = await import("../apps/api/src/modules/clearance/seller-notify");
     const db = prisma as any;
+    // 第 102 轮：给卖家的推送换成替身 —— 记下每一次，然后故意抛错（看审核、确认账单照样成功）
+    const sellerPushes: Array<Record<string, any>> = [];
+    notify.setSellerPushSenderForTest(((input: Record<string, any>) => { sellerPushes.push(input); throw new Error("替身：推送炸了"); }) as never);
 
     const PORT = await freePort();
     const app = createApp();
@@ -762,6 +766,34 @@ async function main(): Promise<void> {
         await expectFail("POST", P.unmark, who, { id: any ? any.id : "x" }, 403);
       }
       for (const who of [A, AGENT]) await expectFail("GET", P.setList, who, undefined, 403);
+    });
+
+    await test("G 第 102 轮给卖家的推送：五种事件都交给发送（收件人 = 卖家本人、分类 chatReply、点开 /m、泰 / 英）；不带价格、退回意见；员工发的商品不推；发送抛错不影响审核和确认账单", async () => {
+      await notify.waitForSellerPushForTest();
+      assert.ok(sellerPushes.length >= 5, `推送次数太少：${sellerPushes.length}`);
+      const kinds = new Set<string>();
+      for (const m of sellerPushes) {
+        assert.deepEqual(m.clientIds, [A], "收件人只有卖家本人");
+        assert.equal(m.companyId, CO);
+        assert.equal(m.category, "chatReply");
+        assert.equal(m.path, "/m");
+        assert.ok(m.th.body && m.en.body && m.th.title && m.en.title);
+        const all = JSON.stringify(m);
+        // 不带价格（卖家价 / 对外价 / 账单单价 / 金额）、退回意见、买家
+        assert.doesNotMatch(all, /12000|13000|11500|10500|10000|20000|฿|รูปไม่ชัด|ห้ามขาย|ZZSELB|名字/, all);
+        const th = m.th.body as string;
+        kinds.add(th.startsWith("สินค้าของคุณผ่านการตรวจสอบแล้ว") ? "product_approved" : th.startsWith("สินค้าของคุณถูกส่งกลับ") ? "product_rejected"
+          : th.startsWith("การแก้ไขสินค้าของคุณผ่าน") ? "revision_approved" : th.startsWith("การแก้ไขสินค้าของคุณถูกส่งกลับ") ? "revision_rejected"
+          : th.startsWith("มีคำสั่งซื้อสินค้าโละสต็อกของคุณ") ? "settlements_created" : th);
+      }
+      assert.deepEqual([...kinds].sort(), ["product_approved", "product_rejected", "revision_approved", "revision_rejected", "settlements_created"]);
+      // 品名是推的那一刻现查的：改动通过后推的是新品名
+      assert.ok(sellerPushes.some((m) => m.th.body.startsWith("การแก้ไขสินค้าของคุณผ่าน") && m.th.body.includes("test r99 ชื่อใหม่")));
+      assert.ok(sellerPushes.some((m) => m.th.body === "มีคำสั่งซื้อสินค้าโละสต็อกของคุณ 1 รายการ (ดูได้ที่เว็บไซต์ › สินค้าโละสต็อกของฉัน)"));
+      assert.ok(sellerPushes.some((m) => m.en.body.startsWith("Your item has been approved: ")));
+      // 每次都抛了错：只记了警告，上面的审核、确认账单都照样成功（各自的用例已经核过结果）
+      assert.ok(logLines.some((l) => l.includes("尾货卖家提醒：推送没发出去")), "替身抛的错被接住、记了警告");
+      notify.setSellerPushSenderForTest(null);
     });
 
     await test("服务器没出过 500（日志里没有 unhandled error）", async () => {

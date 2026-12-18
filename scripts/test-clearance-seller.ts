@@ -236,7 +236,9 @@ async function main(): Promise<void> {
     assert.ok(voidB.indexOf("voidSettlementsLocked(tx") < voidB.indexOf('data: { status: "voided", voidedAt: now, voidReason: reason'));
     assert.match(voidB, /before\.sellerId === null \|\| \(before\.sellerPriceSatang !== null && before\.unitPriceSatang >= before\.sellerPriceSatang\)/);
     const n = code(`${MOD}/seller-notify.ts`);
-    assert.ok(!/pushToClients|fetch\(/.test(n), "本轮只记日志");
+    // 第 102 轮接上推送：只走 pushToClients（分类 chatReply），自己不 fetch；详细检查在 test:clearance-push 的 G 组
+    assert.match(n, /category: "chatReply"/);
+    assert.ok(/pushToClients/.test(n) && !/fetch\(/.test(n));
   });
 
   await check("S7 新文件里没有看不见的字符 / 没分配的码位 / 特殊空格（CLAUDE.md 第 48 条）", () => {

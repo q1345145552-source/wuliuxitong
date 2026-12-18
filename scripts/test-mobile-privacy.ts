@@ -13,12 +13,21 @@ const keys = (entries: Record<string, string>) => Object.keys(entries).filter(ke
 assert.deepEqual(keys(messages.th), keys(messages.en), "Both languages must have every corresponding heading and paragraph");
 for (const language of [messages.th, messages.en]) {
   const paragraphs = keys(language).filter(key => key !== "privacyTitle" && key !== "privacyEffective" && !key.endsWith("Title"));
-  assert.equal(paragraphs.length, 13);
+  assert.equal(paragraphs.length, 14);
   assert.match((language as Record<string, string>).privacyPush, /Apple.*Google/s);
   for (const key of keys(language)) assert.ok((language as Record<string, string>)[key].trim(), key);
 }
-assert.equal(messages.en.privacySourcingTitle, "6. Factory Direct");
-assert.equal(messages.th.privacySourcingTitle, "6. สินค้าตรงจากโรงงานจีน");
+assert.equal(messages.en.privacySourcingTitle, "7. Factory Direct");
+assert.equal(messages.th.privacySourcingTitle, "7. สินค้าตรงจากโรงงานจีน");
+// Round 102: customer-uploaded clearance listings (uploaded on the website, reviewed by staff before listing, seller name / phone /
+// pickup address only for Double H staff and never for buyers, other users can report, Double H reviews and may take it down,
+// sellers can take their own listings offline at any time), and the push paragraph names the seller notifications.
+assert.equal(messages.en.privacyListingsTitle, "6. Products you list for sale");
+assert.equal(messages.th.privacyListingsTitle, "6. สินค้าที่ท่านลงขาย");
+assert.match(messages.en.privacyListings, /upload clearance product information and photos on the Double H website.*reviewed by Double H staff before it appears.*name, phone number and pickup address are used only by Double H staff to arrange pickup and are never shown to buyers.*report inappropriate listings.*reviews each report and may take the listing down.*Sellers can take their own listings offline at any time/s);
+assert.match(messages.th.privacyListings, /อัปโหลดข้อมูลและรูปภาพสินค้าโละสต็อกได้ที่เว็บไซต์.*ตรวจสอบโดยพนักงานของ Double H ก่อนแสดงในแอป.*ชื่อ หมายเลขโทรศัพท์ และที่อยู่รับสินค้าของผู้ขาย.*ติดต่อรับสินค้าเท่านั้น.*ไม่แสดงต่อผู้ซื้อ.*รายงานสินค้าที่ไม่เหมาะสม.*อาจนำสินค้าออกจากการขาย.*ปิดการขายสินค้าของตนเองได้ทุกเมื่อ/s);
+assert.match(messages.en.privacyPush, /review results and orders for clearance items you list/);
+assert.match(messages.th.privacyPush, /ผลการตรวจสอบและคำสั่งซื้อของสินค้าโละสต็อกที่ท่านลงขาย/);
 assert.match(messages.en.privacySourcing, /inquiries you submit.*photos and descriptions.*Find it for me.*text and images.*quotes and order progress.*purchase goods on your behalf.*while your account is active.*required by law/);
 assert.match(messages.th.privacySourcing, /คำขอราคา.*รูปภาพและคำอธิบาย.*ช่วยหาสินค้า.*ข้อความและรูปภาพ.*ใบเสนอราคา.*ความคืบหน้า.*จัดซื้อสินค้าแทนท่าน.*บัญชีของท่านยังใช้งานอยู่.*กฎหมายกำหนด/);
 // Round 77: the clearance paragraph (inquiries, chat text and images, purchase bills, viewed products; purpose; retention)
@@ -34,8 +43,8 @@ for (const language of [messages.en, messages.th]) {
 }
 assert.match(messages.en.privacyPush, /New arrival notifications are off by default; you can turn them on on the Account page of the App\./);
 assert.match(messages.th.privacyPush, /การแจ้งเตือนสินค้าใหม่ปิดไว้เป็นค่าเริ่มต้น ท่านสามารถเปิดได้ในหน้าบัญชีของแอป/);
-const titleOrder = (language: Record<string, string>) => ["Who", "Collect", "No", "Use", "Clearance", "Sourcing", "Push", "Share", "Keep", "Rights", "Children", "Changes", "Contact"].map(s => language[`privacy${s}Title`].split(".")[0]);
-for (const language of [messages.th, messages.en]) assert.deepEqual(titleOrder(language), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"]);
+const titleOrder = (language: Record<string, string>) => ["Who", "Collect", "No", "Use", "Clearance", "Listings", "Sourcing", "Push", "Share", "Keep", "Rights", "Children", "Changes", "Contact"].map(s => language[`privacy${s}Title`].split(".")[0]);
+for (const language of [messages.th, messages.en]) assert.deepEqual(titleOrder(language), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"]);
 assert.deepEqual(legalInfo, {
   companyEn: "Double H Cargo (Thailand) Co., Ltd.",
   companyTh: "บริษัท ดับเบิ้ล เอช คาร์โก (ประเทศไทย) จำกัด",
@@ -43,7 +52,7 @@ assert.deepEqual(legalInfo, {
   addressEn: "44/34 Moo 5, Nong Pa Khrang, Mueang Chiang Mai, Chiang Mai",
   email: "admin@doublehcargo.com",
   website: "https://doublehcargo.com",
-  effectiveDate: "2026-12-16",
+  effectiveDate: "2026-12-18",
 });
 for (const [key, value] of Object.entries(legalInfo)) {
   assert.ok(value.trim(), key);
@@ -69,6 +78,8 @@ for (const language of ["th", "en"] as const) {
   });
   const html: string = renderToStaticMarkup(pageExports.default());
   assert.ok(html.includes(messages[language].privacySourcingTitle) && html.includes(messages[language].privacySourcing));
+  assert.ok(html.includes(messages[language].privacyListingsTitle) && html.includes(messages[language].privacyListings), "round 102 paragraph is rendered");
+  assert.ok(html.includes(`dateTime="2026-12-18"`) || html.includes(`datetime="2026-12-18"`), "effective date updated");
   const who = html.match(/<section>(.*?)<\/section>/)?.[1] ?? assert.fail("Missing who section");
   assert.ok(who.includes(language === "th" ? legalInfo.companyTh : legalInfo.companyEn));
   assert.ok(who.includes(language === "th" ? legalInfo.addressTh : legalInfo.addressEn));
@@ -82,4 +93,4 @@ for (const path of ["login/page.tsx", "account/page.tsx"]) assert.match(readFile
 const access = readFileSync(root + "use-customer-access.ts", "utf8");
 assert.match(access, /if \(window.location.pathname === "\/m\/privacy"\) return;/);
 assert.match(readFileSync(root + "mobile-shell.tsx", "utf8"), /useChatUnread\(pathname, access.state === "allowed" && !isPrivacy && !guest\)/);
-console.log("✓ Public privacy page, thirteen bilingual paragraphs (including clearance sales and push notifications with new arrivals off by default), exact non-placeholder company details, rendered Thai/English addresses and names, website/mailto links and public request guards");
+console.log("✓ Public privacy page, fourteen bilingual paragraphs (round 102: products you list for sale) (including clearance sales and push notifications with new arrivals off by default), exact non-placeholder company details, rendered Thai/English addresses and names, website/mailto links and public request guards");

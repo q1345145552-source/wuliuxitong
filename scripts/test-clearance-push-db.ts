@@ -14,6 +14,7 @@
  *   V5  询单和账单提醒：客服发消息（60 秒窗口）、出账单、冻结剩 2 小时（只一次）、账单剩 2 小时、超时、取消、作废各推一条，跳转地址对；
  *       客服回复开关关掉后都收不到；客户自己发消息不推；推送里没有消息原文、作废 / 取消原因
  *   V6  推送里的页面地址都过 safePushPath（/m/clearance 下面的四种页面）
+ *   V7  第 102 轮给卖家的推送（真 pushToClients）：只到卖家本人、按手机语言、点开 /m、关了客服回复开关收不到
  *
  * 用法：npm run test:clearance-push-db
  */
@@ -150,7 +151,8 @@ async function main(): Promise<void> {
       const got = calls.splice(0, calls.length);
       for (const c of got) {
         assert.equal(safePushPath(c.path), c.path, `页面地址不合格：${c.path}`);
-        assert.ok(/^\/m\/clearance(\/(products|inquiries|bills)\/[A-Za-z0-9_-]+)?$/.test(c.path ?? ""), `不是尾货的四种页面：${c.path}`);
+        // 第 102 轮给卖家的推送点开进 App 首页 /m（App 里没有卖家页面）
+        assert.ok(/^\/m\/clearance(\/(products|inquiries|bills)\/[A-Za-z0-9_-]+)?$/.test(c.path ?? "") || (c.path === "/m" && c.category === "chatReply"), `不是尾货的四种页面：${c.path}`);
         assert.notEqual(c.token, tokenOf(CX, "android"), "别家公司的客户收到了");
         assert.doesNotMatch(c.raw, SECRETS);
       }
@@ -514,6 +516,53 @@ async function main(): Promise<void> {
       await scan(thai("2031-03-14", "11:00"));
       assert.ok((await take()).some((c) => who(c) === C1 && c.category === "newArrivals"), "上新是另一个开关");
       await prefs(C1, { chatReply: true });
+    });
+
+    /* ==================== V7 第 102 轮：给卖家的推送走真的 pushToClients ==================== */
+    await test("V7 给卖家的推送（第 102 轮）：只到卖家本人的手机、按手机语言发泰 / 英、点开 /m、分类客服回复；卖家关了客服回复收不到；品名不是这位卖家的不推", async () => {
+      const notify = await import("../apps/api/src/modules/clearance/seller-notify");
+      const sp = await db.clearanceProduct.create({
+        data: {
+          companyId: CO, name: "test r102 ของผู้ขาย", categoryId: cat.id, unitPriceSatang: 15000, unit: "piece", minOrderQty: 1, stock: 10,
+          warehouse: "th", status: "listed", createdBy: C1, sellerId: C1, sellerPriceSatang: 12000, locationProvince: "chonburi",
+          pickupAddress: "ที่อยู่ test", pickupContactName: "ผู้ติดต่อ", pickupContactPhone: "0811111111",
+        },
+      });
+      await take();
+      notify.notifySeller({ kind: "product_approved", companyId: CO, sellerId: C1, productId: sp.id });
+      await notify.waitForSellerPushForTest();
+      let got = await take();
+      assert.equal(got.length, 1);
+      assert.equal(who(got[0]), C1, "只发给卖家本人");
+      assert.equal(got[0].category, "chatReply");
+      assert.equal(got[0].path, "/m");
+      assert.equal(got[0].title, "Double H · สินค้าโละสต็อก");
+      assert.equal(got[0].body, "สินค้าของคุณผ่านการตรวจสอบแล้ว: test r102 ของผู้ขาย (ดูได้ที่เว็บไซต์ › สินค้าโละสต็อกของฉัน)");
+      assert.doesNotMatch(got[0].raw, /15000|12000|150|120|฿/);
+      // 英文手机（C2 是苹果、英文）：成交 2 条
+      notify.notifySeller({ kind: "settlements_created", companyId: CO, sellerId: C2, settlementIds: ["s1", "s2"] });
+      await notify.waitForSellerPushForTest();
+      got = await take();
+      assert.equal(got.length, 1);
+      assert.equal(who(got[0]), C2);
+      assert.equal(got[0].body, "You have 2 new clearance orders (see My clearance on the website)");
+      // 商品不是这位卖家的：不推
+      notify.notifySeller({ kind: "product_rejected", companyId: CO, sellerId: C2, productId: sp.id });
+      await notify.waitForSellerPushForTest();
+      assert.equal((await take()).length, 0);
+      // 卖家关了「客服回复」：收不到；打开后又收到
+      await prefs(C1, { chatReply: false });
+      notify.notifySeller({ kind: "product_rejected", companyId: CO, sellerId: C1, productId: sp.id });
+      notify.notifySeller({ kind: "settlements_created", companyId: CO, sellerId: C1, settlementIds: ["s3"] });
+      await notify.waitForSellerPushForTest();
+      assert.equal((await take()).length, 0, "关了客服回复开关不发");
+      await prefs(C1, { chatReply: true });
+      notify.notifySeller({ kind: "revision_rejected", companyId: CO, sellerId: C1, productId: sp.id, revisionId: "r1" });
+      await notify.waitForSellerPushForTest();
+      got = await take();
+      assert.equal(got.length, 1);
+      assert.equal(got[0].body, "การแก้ไขสินค้าของคุณถูกส่งกลับ กรุณาแก้ไขที่เว็บไซต์ › สินค้าโละสต็อกของฉัน: test r102 ของผู้ขาย");
+      await db.clearanceProduct.delete({ where: { id: sp.id } });
     });
 
     /* ==================== V6 和全程 ==================== */
