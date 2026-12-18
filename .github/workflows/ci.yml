@@ -555,6 +555,11 @@ jobs:
       # 账户页第三个开关「上新通知」默认关；尾货列表引导条（能推送且上新关才出现、先问系统再开开关、已拒绝说明去设置、关闭后这台手机不再出现）
       - name: Test Double H clearance push
         run: npm run test:clearance-push
+      # 第 99 轮（2026-12-18）尾货客户上传不连库那一半：77 个府跟迁移 CHECK 一致；卖家新建 / 改 / 改库存、对外价、改动审核、举报、结算标记的读请求；
+      # 20 个入口（卖家只给 client、员工要审核权限、标已转只给 admin）、改数据的归 clearance；卖家输出不读对外价 / 账单 / 买家，买家这边不读卖家的列；
+      # 迁移 / 设计图 / 体检清单逐列一致、只加不删；五处给第 102 轮留的挂钩都在提交以后
+      - name: Test Double H clearance seller upload (source)
+        run: npm run test:clearance-seller
       # 第 67 轮（2026-12-14）App 消息页：只有消息页去掉品牌栏和语言切换、换成细顶栏；输入框一行起、最多 5 行、框里提示字；
       # 关联运单 / 拍照 / 相册三个图标一点就开；有内容才出纸飞机发送、点了不收键盘；只有消息页让键盘压缩页面，iPhone 退回按可见区域摆
       - name: Test Double H chat input bar and keyboard layout
@@ -898,6 +903,11 @@ jobs:
       # 询单和账单提醒（客服消息 60 秒窗口、出账单、剩 2 小时只一次、超时、取消、作废）走客服回复开关、跳转地址对、不带原文和原因
       - name: Test Double H clearance push (real DB)
         run: bash .github/scripts/run-db-test.sh test:clearance-push-db
+      # 第 99 轮（2026-12-18）尾货客户上传：迁移跑在第 70/72/73 轮之后连两遍零差异、体检不报、老商品一字不动、库这一层也挡乱填；
+      # 隐私（卖家看不到对外价 / 买家 / 账单，买家看不到卖家 / 卖家价 / 取货信息 / 待审改动，审核前买家根本看不到）；
+      # 上传 → 审核填对外价 → 询单 → 出账单 → 确认生成结算 → 标已转 → 作废被拒 → 撤销后作废；改动重审；改库存 / 下架和冻结；卖家停用；举报
+      - name: Test Double H clearance seller upload (real DB)
+        run: bash .github/scripts/run-db-test.sh test:clearance-seller-db
       # 存原样那份迁移：上线前的库上连跑两遍、跟 schema 零差异、体检清单对上、不回填老数据、删到货通知跟着删 / 删运单不动
       - name: Test arrival notice snapshots migration file (real DB)
         run: bash .github/scripts/run-db-test.sh test:migration-arrival-notice-snapshots-db

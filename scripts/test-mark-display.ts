@@ -198,12 +198,19 @@ const API_NOT_CLIENT: NotClient[] = [
   // 2026-12-14 Double H App 尾货清仓（第 70 轮）：品名、分类名（商品 / 分类那一行、读请求的 body），
   // 以及员工权限列表 / 发布人的员工名字（u = 员工账号，只给后台）。客户的名字这个模块一处都不读
   { file: /\/modules\/clearance\//, recv: /^(?:r|row|p|s|b|u|out|before|after|category)$/, why: "尾货品名 / 分类名、员工名（发布人、权限列表，只给后台）" },
+  // 2026-12-18 尾货客户上传（第 99 轮）：卖家填的商品内容（f = 读好的栏目、base = 借员工那套校验的结果、o = 待审改动里存的 JSON），都是品名，不是客户名字
+  { file: /\/modules\/clearance\/(?:seller|revisions|revision-view)\.ts$/, recv: /^(?:f|base|o)$/, why: "卖家填的品名（商品内容，不是客户名字）" },
 ];
 /**
  * 接口里允许出现客户名字的只有这些：都是**员工 / 超管**的列表接口，给上面那些「按名字也能搜」和老板保留的两处用。
  * ⚠️ 往外发的（派送签收单、客户自己的接口、财务 / 柜子收款的显示值）一处都不许有。
  */
 const API_ALLOW: Allow[] = [
+  // 2026-12-18 尾货客户上传（第 99 轮任务书第 2 条）：员工 / 超管的尾货商品、结算、举报列表要给「卖家名字和电话」，好联系卖家取货、转账。
+  // 只在要尾货审核权限（或超管）的后台接口里出；买家接口、卖家自己的接口一律不带（test-clearance-seller-db 盯着）
+  { file: "apps/api/src/modules/clearance/products.ts", re: exactLine("seller: row.sellerId ? { id: row.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,"), why: "尾货商品员工端：卖家名字电话（第 99 轮）" },
+  { file: "apps/api/src/modules/clearance/settlements.ts", re: exactLine("seller: { id: r.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null },"), why: "卖家结算列表：卖家名字电话（第 99 轮）" },
+  { file: "apps/api/src/modules/clearance/reports.ts", re: exactLine("seller: p?.sellerId ? { id: p.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,"), why: "举报列表：卖家名字电话（第 99 轮）" },
   { file: "apps/api/src/modules/shipments/routes.ts", re: /^clientName: r\.order\?\.client\?\.name \?\? undefined,$/, why: "员工运单列表（运单所属用户 / 归属用户 / 搜索）" },
   { file: "apps/api/src/modules/admin/routes.ts", re: /^clientName: r\.order\?\.client\?\.name \?\? undefined,$/, why: "超管运单列表（搜索）" },
   { file: "apps/api/src/modules/admin/routes.ts", re: /^name: r\.name,$/, why: "客户管理 / 员工管理列表（/admin/users）" },
@@ -228,6 +235,9 @@ const API_MAX_PER_FILE: Record<string, number> = {
   "apps/api/src/modules/shipping-config/routes.ts": 1,
   "apps/api/src/modules/finance-link/views.ts": 2,
   "apps/api/src/modules/finance2/views.ts": 2,
+  "apps/api/src/modules/clearance/products.ts": 1,
+  "apps/api/src/modules/clearance/settlements.ts": 1,
+  "apps/api/src/modules/clearance/reports.ts": 1,
 };
 
 console.log("唛头显示（唛头=账号，客户名字只给内部看）");

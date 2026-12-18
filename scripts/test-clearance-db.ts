@@ -48,6 +48,8 @@ const DRIFT = path.join(ROOT, "scripts/check-schema-drift.sql");
 const MIGRATION_R72 = path.join(ROOT, "apps/api/prisma/migrations/20261215_clearance_inquiries/migration.sql");
 // 第 73 轮的三张账单表（外键指着询单表、商品表）也一起拆掉、接着跑第 73 轮那份（那份迁移自己的测试在 test-clearance-bills-db.ts）
 const MIGRATION_R73 = path.join(ROOT, "apps/api/prisma/migrations/20261216_clearance_bills/migration.sql");
+// 第 99 轮给商品表加的 6 列（拆掉重建的商品表上没有，代码要用）也接着跑（那份迁移自己的测试在 test-clearance-seller-db.ts）
+const MIGRATION_R99 = path.join(ROOT, "apps/api/prisma/migrations/20261223_clearance_seller_upload/migration.sql");
 const NEW_TABLES = [
   "clearance_bill_items", "clearance_bills", "clearance_categories", "clearance_inquiries", "clearance_inquiry_messages", "clearance_payment_accounts",
   "clearance_product_images", "clearance_products", "staff_permissions",
@@ -161,6 +163,7 @@ async function main(): Promise<void> {
     for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION], tmpUrl));
     migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION_R72], tmpUrl));
     migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION_R73], tmpUrl));
+    migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION_R99], tmpUrl));
 
     process.env.DATABASE_URL = tmpUrl;
     process.env.NODE_ENV = "test";
@@ -804,7 +807,9 @@ async function main(): Promise<void> {
 
     await test("U 登录客户的详情：全部图片、品名、单价、单位、起批量、可选数量、规格、仓库、分类；内部备注、建的人、审的人、浏览次数逐个断言不存在", async () => {
       const d = (await must("GET", `${P.cDetail}?id=${pA}`, C1)).item;
-      assert.deepEqual(Object.keys(d).sort(), ["availableQty", "categoryId", "categoryName", "id", "images", "minOrderQty", "name", "specText", "unit", "unitPriceSatang", "warehouse"]);
+      // 第 99 轮多了 locationProvince（货在泰国哪个府；员工发的是 null）
+      assert.deepEqual(Object.keys(d).sort(), ["availableQty", "categoryId", "categoryName", "id", "images", "locationProvince", "minOrderQty", "name", "specText", "unit", "unitPriceSatang", "warehouse"]);
+      assert.equal(d.locationProvince, null);
       for (const k of ["internalNote", "createdBy", "reviewedBy", "viewCount"]) assert.ok(!(k in d), `详情里有 ${k}`);
       for (const k of ["createdByName", "reviewedByName", "stock", "frozenQty", "rejectComment", "companyId"]) assert.ok(!(k in d), `详情里有 ${k}`);
       const json = JSON.stringify(d);
