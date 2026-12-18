@@ -193,6 +193,8 @@ const API_NOT_CLIENT: NotClient[] = [
   { file: /\/modules\/admin\/routes\.ts$/, recv: /^(?:agent|body|updateData|created|updated|reviewer)$/, why: "客户管理 / 员工管理的增改、代理名、审核人" },
   { file: /\/modules\/shipments\/routes\.ts$/, recv: /^u$/, why: "轨迹操作人名字表" },
   { file: /\/modules\/shipments\/unload-item\.ts$/, recv: /^operator$/, why: "卸柜操作人（员工）" },
+  // 国内仓整票转出（2026-12-18）：actor 是办转出的员工 / 管理员（客户调这些接口会 403），写轨迹「操作人」用
+  { file: /\/modules\/origin-transfer\/routes\.ts$/, recv: /^actor$/, why: "办转出的员工 / 管理员（轨迹操作人）" },
   // 2026-10-06 从 /staff/orders 抽出来的建单拼装：operator 是调用方传进来的当前登录员工（auth），写轨迹「操作人」用
   { file: /\/modules\/orders\/new-order-rows\.ts$/, recv: /^operator$/, why: "建单 / 到货通知转运单的员工（轨迹操作人）" },
   // 2026-12-14 Double H App 尾货清仓（第 70 轮）：品名、分类名（商品 / 分类那一行、读请求的 body），

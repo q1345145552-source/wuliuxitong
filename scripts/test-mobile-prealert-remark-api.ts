@@ -8,6 +8,7 @@ import { buildShipmentOrderEditDraft } from "../apps/web/src/modules/staff/utils
 import type { ShipmentItem } from "../apps/web/src/services/business-api";
 import { guardLoadedModeEdit } from "../apps/api/src/modules/containers/loading-mode";
 import { BusinessError } from "../apps/api/src/modules/core/business-error";
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../packages/shared-types/shipment-status";
 type Row = Record<string, any>;
 const orders = new Map<string, Row>(), shipments = new Map<string, Row>();
 const logs: Row[] = [];
@@ -52,6 +53,8 @@ const end = source.indexOf('  /**\n   * 客户端删除预报单', start);
 const handlers: Row = {};
 const deps: Row = {
   app: { post(path: string, fn: any) { handlers[path] = fn; } }, prisma, requireRole, ok, fail, validateProductRows, BusinessError, guardLoadedModeEdit,
+  // 国内仓整票转出（2026-12-18）：收货那段真代码会拦转出中的票，用共享里的真判断
+  isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE,
   RECEIVE_WAREHOUSE_IDS: ["wh_yiwu_01", "wh_guangzhou_01", "wh_dongguan_01", "wh_shenzhen_01"],
   normalizeDomesticTrackingNos: () => null, orderTotalsIssue: () => null,
   readCargoTypes: (_: any, products: Row[] = []) => ({ order: "normal", products: products.map(() => "normal") }), strictestCargoType: () => "normal",

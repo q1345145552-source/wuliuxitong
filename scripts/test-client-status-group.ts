@@ -27,7 +27,7 @@ process.env.NODE_ENV = "test";
 
 import assert from "node:assert/strict";
 import { STATUS_FLOW, STATUS_FLOW_LAND, EXCEPTION_STATUSES } from "../apps/api/src/modules/shipments/status-flow";
-import { IN_TRANSIT_STATUSES, AT_WAREHOUSE_STATUSES, ATTENTION_STATUSES, isInTransitStatus } from "../packages/shared-types/shipment-status";
+import { IN_TRANSIT_STATUSES, AT_WAREHOUSE_STATUSES, ATTENTION_STATUSES, CLIENT_STATUS_GROUP_ZH, isInTransitStatus } from "../packages/shared-types/shipment-status";
 import { AI_STATUS_SCOPES } from "../apps/api/src/modules/ai/ai-types";
 import { readFileSync } from "node:fs";
 
@@ -145,6 +145,15 @@ async function main(): Promise<void> {
       }
     });
     assert.equal(wrong.length, 0, `分错了 ${wrong.length} 个：\n${wrong.join("\n")}`);
+  });
+
+  await check("1b) 转出不走普通流程：待转出仍在仓，已转出归关闭，主页图表与导出共用分类名", async () => {
+    orderRows = [fakeOrder("pending-transfer", "originTransferPending"), fakeOrder("done-transfer", "originTransferred")];
+    const r = await call();
+    assert.deepEqual(r.items.map(o => o.statusGroup), ["pending", "closed"]);
+    assert.match(CLIENT_STATUS_GROUP_ZH.closed, /转出/);
+    const page = readFileSync("apps/web/src/app/client/page.tsx", "utf8");
+    assert.match(page, /name:\s*CLIENT_STATUS_GROUP_ZH\.closed,\s*value:\s*bucket\.closed/);
   });
 
   await check("2) ⭐「正在卸柜」必须算在途 —— 老板 09-03 拍板，别挪回已到仓", async () => {

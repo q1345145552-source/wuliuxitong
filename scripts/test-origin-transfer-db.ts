@@ -22,7 +22,9 @@ async function main() {
     || ![host, "localhost", "[::1]"].includes(new URL(url).hostname)) {
     console.log("⚠️ 跳过：须显式允许本机测试库"); return;
   }
-  let state = "waiting", statusChangedAt = "", held = false, hasSurcharges = true, fault = "";
+  let state = "waiting", statusChangedAt = warehouseAt.toISOString(), held = false, hasSurcharges = true, fault = "";
+  let canWithdraw = true;
+  let onReceipt: (() => Promise<void>) | null = null;
   let intercept: (() => Promise<void>) | null = null;
   let requests = 0;
   const finance = createServer(async (req, res) => {
@@ -36,8 +38,15 @@ async function main() {
     if (fault === "down") return res.writeHead(503).end();
     res.setHeader("Content-Type", "application/json");
     if (u.pathname === "/integrations/logistics/v1/origin-transfer/check") {
+      const beforeReply = onReceipt; onReceipt = null;
+      if (beforeReply) await beforeReply();
       if (fault === "missing") return res.writeHead(404).end();
-      return res.end(JSON.stringify({ customerMark: fault === "mark" ? "other" : clientId, waybillNo, state, statusChangedAt, hasSurcharges }));
+      return res.end(JSON.stringify({
+        customerMark: fault === "mark" ? "other" : clientId, waybillNo: fault === "receiptNo" ? "wrong" : waybillNo,
+        state, statusChangedAt: fault === "noStatusTime" ? null : statusChangedAt, hasSurcharges,
+        hasUnsentFreightBill: fault === "noPreflight" ? undefined : fault === "unsent",
+        canWithdraw: fault === "oldApi" ? undefined : fault === "text" ? "true" : fault === "inconsistent" || (state === "ready" && canWithdraw),
+      }));
     }
     assert.equal(u.pathname, "/integrations/logistics/v1/holds/check");
     const check = intercept; intercept = null;
@@ -129,6 +138,14 @@ async function main() {
     assert.equal(requests, 0);
     console.log("PASS 真实登录、角色及公司隔离、禁漏填和部分转出");
 
+    for (fault of ["down", "missing", "mark", "receiptNo", "oldApi", "noPreflight", "unsent", "noStatusTime"]) {
+      await call(staff, prefix + "request", { ...initial, ...methods, hasUnsentFreightBill: false }, 409);
+    }
+    fault = "";
+    assert.equal((await waybill()).status, "inWarehouseCN");
+    assert.equal(await db.originTransfer.count({ where: scope }), 0);
+    console.log("PASS 申请先查未发原账，未知、旧版、串单、未同步或未发账单不写申请，不误报已冻结");
+
     const concurrent = await Promise.all([admin, staff].map(token => call(token, prefix + "request", { ...initial, ...methods }, [200, 409])));
     assert.deepEqual(concurrent.map(r => r.http).sort(), [200, 409]);
     const ticket = await detail();
@@ -150,22 +167,64 @@ async function main() {
     await call(staff, "/staff/shipments/track/delete-log", { logId: s.shipmentId + "_receipt" }, 409);
     console.log("PASS 同时申请只留一笔，保留原入库日与库位，拒绝装柜、改删单、删轨迹");
 
-    await call(admin, prefix + "withdraw", pending);
+    const withdraw = (expected = 409) => call(admin, prefix + "withdraw", { ...pending, canWithdraw: true }, expected);
+    await withdraw(); // 财务未同步；前端伪造许可无效
+    statusChangedAt = first.statusChangedAt;
+    state = "ready";
+    const shown = await detail();
+    assert.equal(shown.finance.canWithdraw, true);
+    canWithdraw = false; // 开着旧页面，财务已不允许撤回；仅 ready 不能推断
+    await withdraw();
+    assert.equal((await detail()).finance.canWithdraw, false);
+    canWithdraw = true;
+    for (fault of ["down", "missing", "mark", "receiptNo", "oldApi", "text"]) await withdraw();
+    fault = "inconsistent";
+    for (state of ["waiting", "review", "completed", "unknown"]) await withdraw();
+    assert.equal((await waybill()).status, "originTransferPending");
+    await call(staff, loading, { trackingNo: s.trackingNo }, 400);
+    fault = "holdDown"; state = "ready";
+    const noRelease = await detail();
+    assert.equal(noRelease.finance.state, "unavailable");
+    assert.equal(noRelease.finance.canWithdraw, true); // 只有扣货服务中断，撤回许可仍是本次的
+    fault = ""; held = true;
+    const heldTicket = await detail();
+    assert.equal(heldTicket.finance.state, "held");
+    assert.equal(heldTicket.finance.canWithdraw, true); // 撤回仍在仓，不是放货
+    const beforeWithdraw = requests;
+    await withdraw(200);
+    assert.equal(requests - beforeWithdraw, 1);
+    const changes = await db.auditLog.findMany({
+      where: { ...scope, resourceType: "OriginTransfer", resourceId: transferId }, select: { afterJson: true },
+    });
+    const audit = changes.map(row => JSON.parse(row.afterJson!)).find(row => row.status === "inWarehouseCN");
+    assert.equal(audit.requestedAt, first.statusChangedAt);
+    assert.ok(Number.isFinite(Date.parse(audit.withdrawalVerifiedAt)));
+    assert.equal((await db.warehouseLocation.findUniqueOrThrow({ where: { id: loc.id } })).shipmentId, s.shipmentId);
+    held = false;
+    console.log("PASS 撤回以本次财务实时许可为准；旧接口、伪造、非布尔、串票、未同步及异常均拦截，撤回不等于放货");
     assert.equal((await waybill()).status, "inWarehouseCN");
     await call(staff, "/staff/shipments/track/delete-log", { logId: s.shipmentId + "_receipt" }, 409);
     await call(staff, prefix + "request", { ...initial, ...methods }, 409);
+    await call(staff, prefix + "request", { ...await detail(), ...methods }, 409); // 撤回还未同步
+    state = "waiting";
+    statusChangedAt = warehouseAt.toISOString(); // 财务仍停在上次入仓。相同的 waiting 不能当作这次许可。
+    await call(staff, prefix + "request", { ...await detail(), ...methods }, 409);
+    assert.equal((await waybill()).status, "inWarehouseCN");
+    statusChangedAt = (await waybill()).statusChangedAt;
     const second = await apply(s.shipmentId);
     assert.notEqual(second.id, transferId);
     state = "ready"; statusChangedAt = first.statusChangedAt;
     const current = await detail();
     assert.equal(current.finance.state, "waiting");
+    assert.equal(current.finance.canWithdraw, false);
+    await call(staff, prefix + "withdraw", { ...current, transferId: second.id }, 409);
     const complete = { ...s, version: current.version, transferId: second.id, expensesChecked: true, actualCount: 4,
       proof: photo, carrier: "内部承运商", externalNo: "内部新单号", hasSurcharges: true };
     const finish = (extra: Row = {}, expected: number | number[] = 409) => call(staff, prefix + "complete", { ...complete, ...extra }, expected);
     await finish();
     await call(staff, prefix + "withdraw", pending, 409);
     statusChangedAt = second.changedAt;
-    for (const error of ["down", "missing", "mark", "holdDown", "wrongNo", "stale"]) {
+    for (const error of ["down", "missing", "mark", "receiptNo", "oldApi", "text", "unsent", "noPreflight", "holdDown", "wrongNo", "stale"]) {
       fault = error; await finish();
     }
     fault = ""; state = "review"; await finish();
@@ -177,6 +236,11 @@ async function main() {
     assert.equal((await detail()).finance.state, "ready");
     console.log("PASS 撤回再申请后旧回执失效；财务异常、扣货、账单待处理、费用变化、件数和凭证不全均拦截");
 
+    canWithdraw = false; // 已核准减项的票可以完成交接，但不能再恢复运输
+    const approved = await detail();
+    assert.equal(approved.finance.state, "ready");
+    assert.equal(approved.finance.canWithdraw, false);
+    await call(staff, prefix + "withdraw", complete, 409);
     const both = await Promise.all([finish({}, [200, 409]), finish({}, [200, 409])]);
     assert.deepEqual(both.map(r => r.http).sort(), [200, 409]);
     const done = await waybill();
@@ -212,17 +276,21 @@ async function main() {
     console.log("PASS 重复交接仅一次；库位释放、凭证权限、财务原日期和客户轨迹无内部信息，不冒充签收");
 
     const b = await seed("B");
+    state = "waiting"; statusChangedAt = warehouseAt.toISOString();
     await db.order.update({ where: { id: b.orderId }, data: { approvalStatus: "received" } });
     const bStart = await apply(b.shipmentId, "pickup");
-    state = "ready"; statusChangedAt = bStart.changedAt; hasSurcharges = false;
+    state = "ready"; statusChangedAt = bStart.changedAt; hasSurcharges = false; canWithdraw = true;
     const body = { ...b, version: (await detail(b.shipmentId)).version, transferId: bStart.id, proof: photo, expensesChecked: true, actualCount: 4, hasSurcharges: false };
     intercept = async () => { await call(admin, prefix + "withdraw", body); };
     await call(staff, prefix + "complete", body, 409);
     assert.equal((await waybill(b.trackingNo)).status, "inWarehouseCN");
-    const bNew = await apply(b.shipmentId, "pickup"); statusChangedAt = bNew.changedAt;
-    await call(staff, prefix + "complete", { ...body, version: (await detail(b.shipmentId)).version, transferId: bNew.id });
+    state = "waiting"; statusChangedAt = (await waybill(b.trackingNo)).statusChangedAt;
+    const bNew = await apply(b.shipmentId, "pickup"); statusChangedAt = bNew.changedAt; state = "ready";
+    const bFinal = { ...body, version: (await detail(b.shipmentId)).version, transferId: bNew.id };
+    onReceipt = async () => { await call(staff, prefix + "complete", bFinal); };
+    await call(admin, prefix + "withdraw", bFinal, 409);
     assert.equal((await waybill(b.trackingNo)).status, "originTransferred");
-    console.log("PASS 查扣货期间撤回不放货；无附加费自提凭证交接");
+    console.log("PASS 查扣货期间撤回不放货；查撤回许可期间已交接不恢复装柜；无附加费自提凭证交接");
 
     const c = await seed("C");
     await db.shipment.create({ data: { ...scope, id: co + "_sub", warehouseId, orderId: c.orderId, trackingNo: c.trackingNo + "-1",
@@ -233,6 +301,7 @@ async function main() {
     await db.shipmentContainerItem.create({ data: { shipmentId: d.shipmentId, containerId: container.id, loadedVolumeM3: 1, loadedPieceCount: 4 } });
     await call(staff, detailPath(d.shipmentId), undefined, 409);
     const race = await seed("R");
+    state = "waiting"; statusChangedAt = warehouseAt.toISOString();
     const raceDetails = await detail(race.shipmentId);
     const [loadResult, requestResult] = await Promise.all([
       call(staff, loading, { trackingNo: race.trackingNo }, [200, 400]),
@@ -258,6 +327,10 @@ async function main() {
     state = "ready"; statusChangedAt = next.changedAt;
     const before = await detail(g.shipmentId);
     const logout = async () => { await call(staff, "/auth/logout", {}); };
+    onReceipt = async () => { await call(admin, "/auth/logout", {}); };
+    await call(admin, prefix + "withdraw", { ...g, transferId: next.id, version: before.version }, 401);
+    assert.equal((await waybill(g.trackingNo)).status, "originTransferPending");
+    console.log("PASS 撤回等待许可期间退出登录，不恢复装柜");
     intercept = logout;
     await call(staff, prefix + "complete", { ...body, ...g, transferId: next.id, version: before.version, carrier: "测试", externalNo: "X" }, 401);
     assert.equal((await waybill(g.trackingNo)).status, "originTransferPending");

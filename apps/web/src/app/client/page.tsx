@@ -940,7 +940,7 @@ export default function ClientHomePage() {
    *      永远是 0（旁边「在途运单数」2026-08-07 就为同一个坑修过，这张图漏了）；
    *   ② 还用审批状态分流，已发货、已签收的单全被画成「处理中」。
    * 现在后端 /client/orders 已在每张单上带算好的 statusGroup 分类
-   * （pending=未发出 / transit=在途 / arrived=已到仓 / delivered=已签收 / closed=退回/取消/异常），
+   * （待转出仍算未发出，已转出归 closed，不算签收），
    * 直接按它画，口径和「我的运单查询」的分组按钮一致，别再自己发明算法。
    */
   const clientStatusData = useMemo(() => {
@@ -955,11 +955,11 @@ export default function ClientHomePage() {
       else bucket.pending += 1; // pending 或字段缺失的老数据，都归「未发出」
     });
     return [
-      { name: "未发出", value: bucket.pending, color: "#B45309" },
-      { name: "在途", value: bucket.transit, color: "#1e3a8a" },
-      { name: "已到仓", value: bucket.arrived, color: "#0F6E6B" },
-      { name: "已签收", value: bucket.delivered, color: "#15803D" },
-      { name: "退回/取消/异常", value: bucket.closed, color: "#B91C1C" },
+      { name: CLIENT_STATUS_GROUP_ZH.pending, value: bucket.pending, color: "#B45309" },
+      { name: CLIENT_STATUS_GROUP_ZH.transit, value: bucket.transit, color: "#1e3a8a" },
+      { name: CLIENT_STATUS_GROUP_ZH.arrived, value: bucket.arrived, color: "#0F6E6B" },
+      { name: CLIENT_STATUS_GROUP_ZH.delivered, value: bucket.delivered, color: "#15803D" },
+      { name: CLIENT_STATUS_GROUP_ZH.closed, value: bucket.closed, color: "#B91C1C" },
     ];
   }, [dashboardOrders]);
 
@@ -984,7 +984,7 @@ export default function ClientHomePage() {
    * ⚠️ 后端那份清单改了，这里要跟着改。
    *
    * 2026-08-31 补注：上面「接口不返回 statusGroup」说的是当年的旧接口，
-   * 现在 /client/orders 已经在每张单上带 statusGroup 四分类了（见 clientStatusData）。
+   * 现在 /client/orders 已经在每张单上带 statusGroup 五分类了（见 clientStatusData）。
    *
    * 2026-08-31 Codex 复核改：上一段补注原本说「这个数字保留按状态清单算、别改成数 transit」，
    * 结果同一页两个「在途」打架 —— 状态分布图按四分类只把 transit 算在途，
@@ -1014,17 +1014,19 @@ export default function ClientHomePage() {
             <div className="dashboard-panel-title">订单状态分布</div>
             <div style={{ width: "100%", height: 220 }}>
               <ResponsiveContainer>
-                <BarChart data={clientStatusData}>
+                {/* 手机竖排五个分类名；横排时长标签会挤掉中间几项。 */}
+                <BarChart data={clientStatusData} layout={isPhone ? "vertical" : "horizontal"}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E4E6EC" />
-                  <XAxis dataKey="name" stroke="#8B94A3" />
-                  <YAxis stroke="#8B94A3" />
+                  <XAxis type={isPhone ? "number" : "category"} dataKey={isPhone ? undefined : "name"} allowDecimals={false} stroke="#8B94A3" />
+                  <YAxis type={isPhone ? "category" : "number"} dataKey={isPhone ? "name" : undefined} width={isPhone ? 138 : 60}
+                    tick={isPhone ? { fontSize: 13 } : undefined} allowDecimals={false} stroke="#8B94A3" />
                   <Tooltip />
                   {/* ⚠️ isAnimationActive={false} 不是可有可无的样式选项 —— recharts 3.8.1 的进场动画
                   在这里跑不起来，柱子会永远停在动画起始状态（height=0），整张图看着是空的。
                   2026-09-03 实测：数据完全正确（fiber 里读到 未发出=11/在途=10/…），
                   但 recharts-inactive-bar 那层里一个图形都没有；关掉动画柱子立刻全出来。
                   开发模式和生产构建都复现，等于线上一直是张空图。别删这个属性。 */}
-                  <Bar dataKey="value" name="单数" radius={[6, 6, 0, 0]} isAnimationActive={false}>
+                  <Bar dataKey="value" name="单数" radius={isPhone ? [0, 6, 6, 0] : [6, 6, 0, 0]} isAnimationActive={false}>
                     {clientStatusData.map((item) => (
                       <Cell key={item.name} fill={item.color} />
                     ))}

@@ -7,6 +7,8 @@ export type TransferMethod = keyof typeof TRANSFER_METHODS;
 
 export interface TransferCheck {
   state: "waiting" | "review" | "ready" | "completed" | "held" | "unavailable";
+  /** 只表示能否撤回本次申请、恢复运输。与交接放货是两个独立判断。 */
+  canWithdraw: boolean;
   hasSurcharges: boolean | null;
   checkedAt: string | null;
 }

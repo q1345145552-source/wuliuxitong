@@ -10,9 +10,9 @@ import styles from "./OriginTransferPanel.module.css";
 const financeLabel = {
   waiting: "财务还未同步本次变更。请通知财务更新这票，再刷新核对。",
   unavailable: "财务核对不可用，请联系财务核实并稍后刷新。",
-  review: "已出账或有异常，需财务人工处理，不自动改原账。",
+  review: "请财务核对原账单、运费减项及改号记录。未核准前不能直接恢复装柜。",
   held: "财务正在扣货，不得交接。请联系财务。",
-  ready: "财务已暂停本票出账，当前未扣货。提交交接时会再次核对。",
+  ready: "财务已核准本次交接，当前未扣货。提交时会再次核对，不代表费用已收清。",
   completed: "财务已同步转出结果。",
 };
 const path = () => apiBaseUrl() + "/staff/origin-transfer/";
@@ -41,9 +41,10 @@ export default function OriginTransferPanel({ shipmentId, status, trackingNo, on
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const t = ticket?.transfer;
-  const finance = ticket?.finance;
+  const finance = typeof ticket?.finance?.canWithdraw === "boolean" ? ticket.finance : null;
   const pending = t?.state === "pending";
   const ready = pending && finance?.state === "ready";
+  const canWithdraw = pending && finance?.canWithdraw === true;
   const changed = ticket && (ticket.trackingNo !== trackingNo || status !== (pending ? "originTransferPending" : t ? "originTransferred" : "inWarehouseCN"));
   if (status !== "inWarehouseCN" && !isOriginTransferStatus(status)) return null;
 
@@ -77,10 +78,10 @@ export default function OriginTransferPanel({ shipmentId, status, trackingNo, on
   }
 
   async function submit(action: Action) {
-    if (!ticket) return;
+    if (!ticket || (action === "withdraw" && !canWithdraw) || (action === "complete" && !ready)) return;
     const prompt = {
-      request: "暂停装柜并申请整票转出？货物仍在仓，财务同步核对前不得交货。",
-      withdraw: "仅实物仍在仓时才可撤回。确认恢复正常待装柜并通知财务恢复计费？",
+      request: "申请整票转出？先查财务原账，申请成功才会暂停装柜。请先通知仓库留货，财务同步核对前不得交货。",
+      withdraw: "请确认整票仍在仓，客户决定继续由我司承运。系统将向财务重新核实撤回许可，成功后才恢复待装柜。撤回不会解除扣货。",
       complete: "确认现场核对交接凭证、件数和费用无误，办理整票出仓？成功后不能撤回。未收到成功提示前请勿放走货物。",
     }[action];
     if (!window.confirm(`${ticket.trackingNo} · ${ticket.clientId} · ${ticket.packageCount} 件\n${prompt}`)) return;
@@ -104,7 +105,8 @@ export default function OriginTransferPanel({ shipmentId, status, trackingNo, on
       setTicket(null);
       setProof("");
       setExpensesChecked(false);
-      throw new Error(`${e instanceof Error ? e.message : "未确认操作结果"}。请先刷新核对，勿重复交货。`);
+      const reason = e instanceof Error ? e.message.replace(/[。！]+$/, "") : "未确认操作结果";
+      throw new Error(`${reason}。${action === "complete" ? "请先刷新核对，勿重复交货。" : "请刷新核对后再操作。"}`);
     } finally { clearTimeout(timer); }
     setProof(""); setReason(""); setDestination(""); setInstruction("");
     const notice = {
@@ -137,7 +139,7 @@ export default function OriginTransferPanel({ shipmentId, status, trackingNo, on
         {ticket && !changed && <fieldset disabled={busy}>
           <b>{ticket.trackingNo}　唛头 {ticket.clientId}　共 {ticket.packageCount} 件</b>
           {!t ? <>
-            <p>仅限未发走的整票散货。申请后仍在仓，暂停装柜。未承运的中泰运费不收；已发生的木架、代寄等费用请按约定在财务登记。</p>
+            <p>仅限未发走的整票散货。申请后仍在仓，暂停装柜。已出账、减免或改号的票不能直接撤回。未承运的中泰运费不收；已发生的木架、代寄等费用请按约定在财务登记。</p>
             <div className={styles.grid}>
               <label>交接方式<select value={method} onChange={e => setMethod(e.target.value as TransferMethod)}>
                 {Object.entries(TRANSFER_METHODS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -155,8 +157,13 @@ export default function OriginTransferPanel({ shipmentId, status, trackingNo, on
             </p>
             <p role="status" className={ready || finance?.state === "completed" ? styles.good : styles.danger}>
               {financeLabel[finance?.state ?? "unavailable"]} {pending && !ready && "暂勿交货。"}
-              {finance?.hasSurcharges != null && <><br />{finance.hasSurcharges ? "财务有附加费记录，按约定收取。此处不代表已收款。" : "财务暂无附加费记录。如有木架、代寄等费用，先登记再刷新核对。"}</>}
+              {finance?.state !== "review" && finance?.hasSurcharges != null && <><br />{finance.hasSurcharges ? "财务有附加费记录，按约定收取。" : "本票暂无附加费记录。如有木架、代寄等费用，先登记再刷新核对。"}</>}
             </p>
+            {pending && !canWithdraw && <p className={styles.danger}>
+              {finance?.state === "ready" || finance?.state === "held"
+                ? "本票不能直接撤回。如需继续由我司承运，请先联系财务核对原账。"
+                : "尚未取得本次撤回许可，仍暂停装柜。请先联系财务，再刷新核对。"}
+            </p>}
             {ready && <>
               <div className={styles.grid}>
                 {t.method !== "pickup" && <>
@@ -178,7 +185,7 @@ export default function OriginTransferPanel({ shipmentId, status, trackingNo, on
             })}>查看交接凭证</button>}
             {proof && <img className={styles.photo} alt="交接凭证" src={"data:image/jpeg;base64," + proof} />}
             {pending && <div className={styles.row}>
-              <button type="button" onClick={() => void run(() => submit("withdraw"))}>撤回申请</button>
+              <button type="button" disabled={!canWithdraw} onClick={() => void run(() => submit("withdraw"))}>撤回申请</button>
               {ready && <button type="button" className={styles.primary} disabled={!proof || !expensesChecked || Number(actualCount) !== ticket.packageCount
                 || (t.method !== "pickup" && (!carrier.trim() || !externalNo.trim()))}
                 onClick={() => void run(() => submit("complete"))}>核对并确认交接出仓</button>}

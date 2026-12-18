@@ -11,7 +11,7 @@ import { hideOperatorIdentity } from "../core/operator-visibility";
 import { readFinance2Config } from "../finance2/config";
 import { WAYBILL_NO_MAX_LEN } from "../finance2/paths";
 import { readFinance2Remote } from "../finance2-holds/config";
-import { checkTransferFinance } from "./finance";
+import { canWithdrawTransfer, checkTransferFinance, preflightTransfer } from "./finance";
 
 type Actor = NonNullable<HttpRequest["auth"]>;
 type Tx = Prisma.TransactionClient;
@@ -130,23 +130,32 @@ async function change(req: HttpRequest, actor: Actor, action: Action) {
     const cfg = readFinance2Config();
     if (!cfg.ok || cfg.cfg.companyId !== companyId || !readFinance2Remote().remote) conflict("本公司尚未接通财务转出核对，请联系管理员");
   }
-  let verifiedAt = 0;
-  if (action === "complete") {
-    const ticket = await readTicket(prisma, companyId, shipmentId);
-    assertVersion(ticket, body, action);
+  const ticket = await readTicket(prisma, companyId, shipmentId);
+  assertVersion(ticket, body, action);
+  if (action === "request") {
+    const check = await preflightTransfer(ticket);
+    if (check === "unsent") conflict("未申请成功，尚未暂停装柜。原运费账单还未发出，请先通知仓库留货，由财务核对原账和减项后再申请。");
+    if (check !== "ok") conflict("未申请成功，尚未暂停装柜。请先通知仓库留货，待财务同步本票、核对原账后再申请。");
+  } else {
     if (!ticket.transfer || companyId !== process.env.FINANCE2_COMPANY_ID) conflict();
-    if (body.actualCount !== ticket.packageCount || body.expensesChecked !== true) conflict("请核对整票实交件数及已发生费用");
-    const pickup = ticket.transfer.method === "pickup";
-    const carrier = pickup ? null : field(body.carrier, "新承运商");
-    const externalNo = pickup ? null : field(body.externalNo, "新运单号");
-    const proof = jpeg(body.proof);
-    const finance = await checkTransferFinance(ticket.transfer);
-    if (finance.state !== "ready" || finance.hasSurcharges === null || !finance.checkedAt
-      || finance.hasSurcharges !== body.hasSurcharges) conflict("财务核对未通过或费用已变化，请刷新核对，暂勿交货");
-    verifiedAt = Date.now();
-    await recheckActor(req, actor);
-    handover = { carrier, externalNo, proof, holdCheckedAt: new Date(finance.checkedAt), hasSurcharges: finance.hasSurcharges };
+    if (action === "withdraw") {
+      if (!await canWithdrawTransfer(ticket.transfer)) {
+        conflict("财务未确认本次申请可以撤回，仍暂停装柜。如已出账、减免或改号，请先联系财务。");
+      }
+    } else {
+      if (body.actualCount !== ticket.packageCount || body.expensesChecked !== true) conflict("请核对整票实交件数及已发生费用");
+      const pickup = ticket.transfer.method === "pickup";
+      const carrier = pickup ? null : field(body.carrier, "新承运商");
+      const externalNo = pickup ? null : field(body.externalNo, "新运单号");
+      const proof = jpeg(body.proof);
+      const finance = await checkTransferFinance(ticket.transfer);
+      if (finance.state !== "ready" || finance.hasSurcharges === null || !finance.checkedAt
+        || finance.hasSurcharges !== body.hasSurcharges) conflict("财务核对未通过或费用已变化，请刷新核对，暂勿交货");
+      handover = { carrier, externalNo, proof, holdCheckedAt: new Date(finance.checkedAt), hasSurcharges: finance.hasSurcharges };
+    }
   }
+  const verifiedAt = Date.now();
+  await recheckActor(req, actor);
   return prisma.$transaction(async (tx) => {
     const key = await tx.shipment.findFirst({
       where: { id: shipmentId, companyId, containerItems: { none: { container: { isFcl: true } } } },
@@ -158,6 +167,7 @@ async function change(req: HttpRequest, actor: Actor, action: Action) {
     const ticket = await readTicket(tx, companyId, shipmentId);
     if (ticket.orderId !== key.orderId) conflict();
     assertVersion(ticket, body, action);
+    if (Date.now() - verifiedAt > 5000) conflict("财务核对超时，请刷新核对后再操作");
     const { transfer, location, trackingNo, clientId, orderId, warehouseId, packageCount } = ticket;
     const now = new Date(Math.max(Date.now(), ticket.lastAt.getTime() + 1));
     const id = transfer?.id ?? randomUUID();
@@ -172,7 +182,6 @@ async function change(req: HttpRequest, actor: Actor, action: Action) {
       }, select: { id: true } });
     } else {
       if (!transfer) conflict();
-      if (handover && Date.now() - verifiedAt > 5000) conflict("核对超时，请重新核对后再交货");
       if (handover && location) {
         const released = await tx.warehouseLocation.updateMany({
           where: { id: location.id, shipmentId, warehouse: "CN", status: "OCCUPIED" },
@@ -196,7 +205,8 @@ async function change(req: HttpRequest, actor: Actor, action: Action) {
     await tx.auditLog.create({ data: {
       companyId, actorId: userId, actorRole: actor.role, resourceType: "OriginTransfer", resourceId: id,
       action: "STATUS_CHANGE", remark, beforeJson: JSON.stringify({ shipmentId, status: ticket.currentStatus }),
-      afterJson: JSON.stringify({ shipmentId, status: next, packageCount, location: location?.id ?? null }),
+      afterJson: JSON.stringify({ shipmentId, status: next, packageCount, location: location?.id ?? null,
+        ...(action === "withdraw" ? { withdrawalVerifiedAt: new Date(verifiedAt), requestedAt: transfer?.requestedAt } : {}) }),
     } });
     return { id, currentStatus: next, changedAt: now };
   });
