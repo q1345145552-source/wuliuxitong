@@ -208,7 +208,10 @@ async function main(): Promise<void> {
     assert.match(plain, /CREATE UNIQUE INDEX IF NOT EXISTS "clearance_product_revisions_pending_key" ON "clearance_product_revisions"\("product_id"\) WHERE "status" = 'pending';/);
     assert.match(plain, /CREATE UNIQUE INDEX IF NOT EXISTS "clearance_reports_open_key" ON "clearance_reports"\("product_id", "reporter_id"\) WHERE "status" = 'open';/);
     const dirs = fs.readdirSync(path.join(ROOT, "apps/api/prisma/migrations")).filter((d) => /^\d/.test(d)).sort();
-    assert.equal(dirs[dirs.length - 1], "20261223_clearance_seller_upload");
+    // 排在 20261222 那批后面。原来写死「它是最后一个」，后来再有新迁移（2026-12-19 合进来的 20261223_origin_transfers）就红；只核它前面都是更早的。
+    const at = dirs.indexOf("20261223_clearance_seller_upload");
+    const before = dirs.slice(0, at);
+    assert.ok(at >= 0 && before.some((d) => d.startsWith("20261222")) && before.every((d) => d.slice(0, 8) <= "20261222"), "尾货客户上传的迁移要紧跟在 20261222 那批后面");
     const refs = read("apps/api/src/modules/admin/user-references.ts");
     for (const [t, c] of [["clearance_product_revisions", "submitted_by"], ["clearance_product_revisions", "reviewed_by"], ["clearance_seller_settlements", "transferred_by"], ["clearance_reports", "handled_by"]]) {
       assert.ok(refs.includes(`["${t}", "${c}"]`), `${t}.${c} 没登记`);
