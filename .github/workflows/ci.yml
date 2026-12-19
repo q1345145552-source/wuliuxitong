@@ -770,6 +770,12 @@ jobs:
       - name: Test customs sheet permissions and versioning (real DB)
         run: bash .github/scripts/run-db-test.sh test:customs-sheet-db
 
+      # 预装柜清单（2026-12-20 老板：先做清单、再装柜；A 预装中的清单加起来不超过还剩的箱数，B 直接装柜不拦只提醒）。
+      # 盯：A 在锁里核（并发抢同一票不超）、取消 / 移出放回去；放不进去的逐票写原因；确认装柜一个事务、锁里出问题整个撤掉；
+      # 两张清单同几票货反着排同时确认不互相等死；报关资料带到柜子、清单那份只读；公司隔离；操作人只给超管。
+      - name: Test container preloads (real DB)
+        run: bash .github/scripts/run-db-test.sh test:container-preloads-db
+
       # 客服对话 + 整柜询价报价 / 转整柜（2026-09-28 老板拍板）。
       - name: Test customer-service chat and inquiry quote (real DB)
         run: bash .github/scripts/run-db-test.sh test:cs-chat-db

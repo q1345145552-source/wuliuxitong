@@ -10,7 +10,8 @@
  *   锁序、拆子单、扣父单、补轨迹全是原来那套）、把报关资料带到柜子（carryCustomsToContainer）、清单标「已装柜」。
  *   任何一票装不上整个事务撤掉：不会出现装了一半的柜子。
  *
- * 锁序：清单 → 订单（KEY SHARE）→ 运单（FOR UPDATE），跟装柜的「柜 → 订单 → 运单」同一个方向；确认装柜是「清单 → 柜 → 订单 → 运单」。
+ * 锁序：清单 → 订单（KEY SHARE）→ 运单（FOR UPDATE），跟装柜的「柜 → 订单 → 运单」同一个方向；
+ * 确认装柜是「清单 → 建柜（新行，别人看不到）→ 这一批的订单（按号排好）→ 这一批的运单（lockShipmentsChildrenFirst）→ 一票一票装」。
  * 只给员工、管理员；一律按公司隔离，别家的清单当不存在（404）。
  */
 import { Prisma } from "@prisma/client";
@@ -27,6 +28,7 @@ import { LOADING_TERMINAL_ZH } from "../loading-manifests/loading-rules";
 import {
   createLoadingContainer, isDbConflict, isPrismaError, isUniqueClash, loadShipmentIntoContainer, manifestDateKey,
 } from "../loading-manifests/routes";
+import { lockShipmentsChildrenFirst, ShipmentsNotFoundError } from "../shipments/lock-shipments";
 import { metricByPieceShare } from "../shipments/split-metrics";
 import {
   availablePieces, itemProblem, nextPreloadNo, piecesProblem, reservedTotal, shipmentProblem,
@@ -415,6 +417,23 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
         const box = await createLoadingContainer(tx, auth, {
           warehouse: p.warehouseId, transportMode: p.transportMode as "sea" | "land", containerNo, carrierInfo,
         });
+        /* 装之前把这一批先全部锁上：订单按号排好拿 KEY SHARE，运单走 lockShipmentsChildrenFirst（排好序）。
+           不先锁的话，一票一票装时是按清单里的先后拿锁 —— 两张清单里有同几票货、排的先后反着，两人同时确认就互相等死
+           （数据库会撤掉一个，那人看到「请稍后重试」）。锁序仍是「订单 → 运单」，跟装柜、删单同向；下面装柜那一段再拿同一把锁不用等。
+           整柜的单要在拿订单锁之前挡掉（同装柜：整柜那边是「柜 → 运单 → 订单」），确认前核过一遍，这里不靠它也再挡一次 */
+        const shipmentIds = items.map((i) => i.shipmentId);
+        const fcl = await tx.shipmentContainerItem.findFirst({ where: { shipmentId: { in: shipmentIds }, container: { isFcl: true } }, select: { id: true } });
+        if (fcl) throw new BusinessError(`${FCL_BLOCKED_MESSAGE}（本次没有装柜）`, 409, "VALIDATION_ERROR");
+        const owners = await tx.shipment.findMany({ where: { id: { in: shipmentIds }, companyId: auth.companyId }, select: { orderId: true } });
+        for (const orderId of [...new Set(owners.map((o) => o.orderId))].sort()) {
+          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR KEY SHARE`;
+        }
+        try {
+          await lockShipmentsChildrenFirst(tx, shipmentIds, auth.companyId);
+        } catch (e) {
+          if (e instanceof ShipmentsNotFoundError) throw new BusinessError("清单里有运单刚刚被删除了，请刷新后再确认；本次没有装柜", 409, "VALIDATION_ERROR");
+          throw e;
+        }
         const itemMap = new Map<string, string>();
         let partial = 0;
         for (const item of items) {
