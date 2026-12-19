@@ -80,6 +80,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   const [showCreate, setShowCreate] = useState(false);
   const [createForm, setCreateForm] = useState({ warehouseId: "wh_yiwu_01", transportMode: "sea", note: "" });
   const [creating, setCreating] = useState(false);
+  /** 连点两下时第二下在按钮变灰之前就到了：用 ref 当场挡（state 要等下一次渲染才变） */
+  const creatingRef = useRef(false);
 
   // ---------- 详情（认主人：清单 id + 第几次点开，教训 45） ----------
   const [selectedId, setSelectedId] = useState("");
@@ -120,6 +122,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   const [pieceDrafts, setPieceDrafts] = useState<Record<string, string>>({});
   const [noteDraft, setNoteDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
+  const busyRef = useRef(false);
   const [actionError, setActionError] = useState("");
   const [confirmForm, setConfirmForm] = useState({ containerNo: "", voyage: "", vesselName: "" });
   const [confirmArmed, setConfirmArmed] = useState(false);
@@ -144,6 +147,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   useLiveRefresh({ topics: ["shipping"], refresh: async () => { await loadList(true); refreshDetail(); } });
 
   const handleCreate = async () => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
     setCreating(true);
     setListError("");
     try {
@@ -158,6 +163,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     } catch (e) {
       setListError(e instanceof Error ? e.message : "新建失败");
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   };
@@ -166,7 +172,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   const act = async (label: string, work: (id: string) => Promise<void>) => {
     const id = viewRef.current.id;
     const seq = viewRef.current.seq;
-    if (!id || busy) return;
+    if (!id || busyRef.current) return;
+    busyRef.current = true;
     setBusy(label);
     setActionError("");
     try {
@@ -175,6 +182,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
       if (viewRef.current.id === id && viewRef.current.seq === seq) setActionError(e instanceof Error ? e.message : `${label}失败`);
       else setToast(`${label}失败：${e instanceof Error ? e.message : "请稍后重试"}`);
     } finally {
+      busyRef.current = false;
       setBusy("");
       void loadList(true);
       if (viewRef.current.id === id && viewRef.current.seq === seq) {

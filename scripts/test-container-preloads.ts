@@ -166,5 +166,14 @@ check("W7 报关资料页认 ?preload=；清单装柜 / 取消后只读（不显
   assert.match(read("apps/web/src/modules/customs-sheets/workbook.ts"), /\$\{preload \? "预装清单" : "清单柜号"\}：/);
 });
 
+check("W8 连点两下：第二下在按钮变灰之前就到了也挡得住（用 ref 当场挡，不靠下一次渲染才变的 state）", () => {
+  const act = page.slice(page.indexOf("const act = async"), page.indexOf("const putAll = async"));
+  assert.match(act, /if \(!id \|\| busyRef\.current\) return;\n\s+busyRef\.current = true;/);
+  assert.match(act, /finally \{\n\s+busyRef\.current = false;/);
+  const create = page.slice(page.indexOf("const handleCreate = async"), page.indexOf("const act = async"));
+  assert.match(create, /if \(creatingRef\.current\) return;\n\s+creatingRef\.current = true;/);
+  assert.match(create, /finally \{\n\s+creatingRef\.current = false;/);
+});
+
 console.log(`\n通过 ${passed} 项，失败 ${failures} 项`);
 if (failures) process.exit(1);

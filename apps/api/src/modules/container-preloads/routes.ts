@@ -464,7 +464,13 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
       ok(res, { message: `已确认装柜：柜号 ${result.containerNo}，装了 ${result.bills} 票`, ...result });
     } catch (e) {
       if (e instanceof BusinessError) throw e;
-      if (isUniqueClash(e)) throw new BusinessError(`柜号 ${containerNo} 已存在（刚刚被别人建了），本次没有装柜`, 409, "VALIDATION_ERROR");
+      if (isUniqueClash(e)) {
+        // 撞的是柜号才说柜号；别的唯一约束（同一毫秒撞了编号这类）说一句能照做的，不说成柜号的事
+        const target = String((e as Prisma.PrismaClientKnownRequestError).meta?.target ?? "");
+        throw new BusinessError(/container_no|containerNo/.test(target)
+          ? `柜号 ${containerNo} 已存在（刚刚被别人建了），本次没有装柜`
+          : "刚好撞上别人同时在操作，请稍后重试；本次没有装柜", 409, "VALIDATION_ERROR");
+      }
       if (isDbConflict(e)) throw new BusinessError("刚好有人在改这几票货，请稍后重试；本次没有装柜", 409, "VALIDATION_ERROR");
       throw e;
     }

@@ -426,6 +426,19 @@ async function main(): Promise<void> {
       assert.equal(await pkg(s.id), 1);
     });
 
+    await test("C5 两张清单用同一个柜号同时确认（确认前都核不出来）：一张成、另一张在事务里撞柜号整个撤掉，提示说的是柜号", async () => {
+      const x = await seed({ pieces: 2 }); const y = await seed({ pieces: 2 });
+      const a = await newPreload(); const b = await newPreload();
+      await put(a.id, [{ trackingNo: x.trackingNo }]); await put(b.id, [{ trackingNo: y.trackingNo }]);
+      const no = uniq("SAME");
+      const rs = await Promise.all([a, b].map((l) => call("POST /staff/container-preloads/confirm", STAFF, { containerNo: no }, { id: l.id })));
+      assert.deepEqual(rs.map((r) => r.status).sort(), [200, 409], JSON.stringify(rs.map((r) => r.message)));
+      assert.match(rs.find((r) => r.status === 409)!.message, new RegExp(`柜号 ${no} 已存在`));
+      assert.equal(await pm.container.count({ where: { containerNo: no } }), 1);
+      const lost = rs[0].status === 409 ? x : y;
+      assert.equal(await pkg(lost.id), 2, "没装成的那张一箱没动");
+    });
+
     console.log("【公司隔离、操作人】");
     await test("D1 别家公司：看不到、改不了、确认不了本公司的清单（404）；放不进本公司的运单；候选里没有别家的货；报关资料也拿不到", async () => {
       const s = await seed({ pieces: 2 });

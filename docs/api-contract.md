@@ -1267,5 +1267,29 @@
 - 仅导出已保存版本，始终按整柜，不受列表筛选影响。直接填入员工指定 Excel 原表的脱敏空副本，不新建工作簿。按件数计算总数量、总重和体积（cm³ 转 m³）。单箱数量、单件重量、尺寸、材质、图片或日期待补时，在页面和文件名标明草稿；版本号只入文件名，不新增 O7。缺重量、尺寸不补零，货值允许留空。差异依据只留在系统，不写入清单。申报值和物流值有差异时须填依据，资料齐全不代表已向海关申报。
 - 模板 `apps/web/public/templates/customs/declaration-v1.xlsx` 仅含通用表头、原有版式、明细公式和透明占位图。浏览器校验模板 SHA-256，缺失、不匹配或无法校验时停止导出，绝不回退重画。不要直接把含业务数据的源文件放入公开目录。原表保留打印区域 A1:M34、筛选范围 A1:Q34，均不会随实际行数自动扩展；要打印全部数据须自行选择范围。分组相同则沿用原合并区域和图框；行数变化时按实际分组使用原表的边框和图框，超出 44 行复制普通明细行，展开明细公式。O2:O4 保留原标签、按实际明细联动，O5 沿用月.日。
 - 迁移 `20261224_customs_sheets`（原名 20261222，合主线时改名排到最后） 只新增版本表和配图表。测试：`test:customs-sheet`、`test:customs-sheet-db`。发布前另行确认存储和保留期限；未在生产执行迁移。
+- **2026-12-20 接手后补**（Claude，老板「A，你接手」）：
+  - 两张表的归属从 `container_id` 改成 `sheet_kind`（`container` / `preload`）+ `sheet_id`，同一套接口也能挂在预装柜清单上：上面三个接口都可以把 `?id=柜ID` 换成 `?preload=清单ID`（两个都给 400）。回包多一段 `sheet`：`{kind, no, editable, status?, containerId?, containerNo?}`。
+  - 清单「预装中」才能存；确认装柜 / 取消后存版本 409（锁住清单再判断），页面直接打开最后一版只读，并指向柜子那份。确认装柜时把清单最后一版带到新柜子存成第 1 版（见 §39）。
+  - 版本列表里「谁存的」（`history[].authorName`）只给超级管理员（老板 2026-09-15：操作人只给超管看），员工的回包里整个没有这个字段；库里照记。
+  - 导出文件名：柜子那份照旧「清单柜号：柜号_V版本」；清单那份还没柜号，用「预装清单：清单号_V版本」，表里柜号一格留空。
 
 **ADR 草稿**：采用独立、追加式的申报快照而非覆盖物流字段。按公司、柜 ID、版本唯一；同柜的同一图片 ID 只归档一次，避免原图移除后无法重导。代价是额外的数据库及备份占用；删柜后不再提供历史入口，存档不会随之自动清理。术语建议：报关资料版本 = 一次保存的物流原值、申报值、配图引用、操作人、时间及说明，不是物流状态或报关回执。
+
+## 39. 预装柜清单（2026-12-20，本地分支，未发布）
+
+老板：「但还没柜号，没发创建柜子啊」→ 先做清单、再装柜。规则 **A**：同一票货，所有「预装中」的清单加起来不超过父单还剩的箱数，取消 / 移出就放回去。**B**：装柜管理里直接装柜不拦（被清单占着的箱数照样能装），只提醒；所以确认装柜时清单里的箱数可能不够 —— 报错、让员工调整。
+
+- 排进清单**不改运单状态、不写轨迹**，客户看不到任何变化。只收父单；子单、整柜、待入库、转出中、已完结、海陆运对不上、已经没有剩余箱数的不收（跟装柜同一套闸）。只给员工、超管；一律按公司隔离，别家的清单当不存在（404）。
+- 页面：`/staff/container-loading/preloads`（装柜管理顶上有入口）。报关资料：`/staff/container-loading/declaration?preload=清单ID`。
+- **GET /staff/container-preloads?status=open|loaded|cancelled|all&q=**：最新的 500 张 + `total`；`q` 搜清单号、备注、里面的运单号。
+- **POST /staff/container-preloads** `{warehouseId, transportMode: sea|land, note?}`：清单号 `YZ-YYYYMMDD-NNN`（北京日期，当天最大号 + 1，撞号重取）。
+- **GET /staff/container-preloads/detail?id=**：抬头 + 每票 `{pieces, remaining, reservedOther, others[], maxPieces, weightKg, volumeM3, problem, warning}` + `totals` + `customsVersion` + `problems[]`。`problem` = 现在装不上（确认装柜会被挡）；`warning` = 跟别的清单加起来超了（先确认的先装）。重量方数按「这张放几箱 / 父单还剩几箱」分摊，跟装柜拆子单同一个算法；清单装柜 / 取消后给 null。
+- **GET /staff/container-preloads/candidates?id=&q=**：后台筛好的能放的父单（最多 3000 票，超了 `truncated`），每票带还剩、别的清单占、这张已放、最多能放。
+- **POST /staff/container-preloads/items?id=** `{items: [{trackingNo, pieces?}]}`（一次最多 200 票）：不填箱数 = 这张最多能放的全部；已在清单里的再放 = 改箱数。每票一个事务，锁序 清单 → 订单（KEY SHARE）→ 运单（FOR UPDATE），锁后按 A 核箱数；逐票回 `{ok, pieces, updated, message}`，不悄悄跳过。
+- **POST …/items/remove?id=** `{itemId}`、**POST …/note?id=** `{note}`、**POST …/cancel?id=**：只有「预装中」能改（锁住清单再判断，否则 409）。
+- **POST /staff/container-preloads/confirm?id=** `{containerNo, carrierInfo?}`：先在事务外把装不上的票全部核一遍、一次列全（409，一票不装）；再一个事务（最长 120 秒）：锁清单 → 建柜（`createLoadingContainer`，跟装柜管理新建同一段）→ 这一批订单按号 KEY SHARE、运单走 `lockShipmentsChildrenFirst` → 一票一票走装柜那一段（`loadShipmentIntoContainer`：拆子单、扣父单、补轨迹、推进账本、扣货名单都是原来那套）→ 把清单上最后一版报关资料带到柜子 → 清单标「已装柜」。任何一票装不上整个撤掉，柜子也不留。回 `{containerId, containerNo, bills, partial, customs: {carried, version, fromVersion, reset[]}}`。
+- 报关资料带过去：只带「同一票、同样的货」（唛头、件数、产品行、可选的图都一样）的申报值；单号没改过的换成柜里这一票的单号；不一样的照柜里原值重起，在版本说明里点名请核对；配图留档原样抄过去。
+- **B 的提醒**：`POST /staff/loading-manifests/add-shipment` 回包的 `warning`（原来恒为 null）现在带预装清单提醒：「X：这票货在预装清单 … 里一共排了 N 箱，现在只剩 M 箱，那张清单确认装柜时会不够，记得去调整」或「…也排在预装清单 … 里（现在还剩 M 箱，够）」。装柜成功后只读查，出错不影响装柜。装柜管理页把它留在页面上。
+- 谁建的 / 谁确认、取消的（`createdByName` / `closedByName`）只给超管，员工的回包里整个没有。
+- 迁移 `20261225_container_preloads`：两张新表 `container_preloads`（15 列）、`container_preload_items`（7 列）；柜子删了清单的 `container_id` 置空，运单删了清单行跟着删。
+- 测试：`test:container-preloads`（不连库 14 项）、`test:container-preloads-db`（真库 16 项，含并发抢同一票、两张清单同几票货反着排同时确认不等死、同一柜号同时确认、锁里才发现的问题整个撤掉）。
