@@ -46,9 +46,9 @@ async function main(): Promise<void> {
         // 关联到 User 的：fields: [xxx] 那一列
         const rel = line.match(/^\s+\w+\s+User\??\s+@relation\([^)]*fields:\s*\[(\w+)\]/);
         if (rel) derived.add(`${table}.${colOf(rel[1])}`);
-        // 名字像记账号的字符串列（没建关联的也算：operatorId、createdBy 这些大多没建）
+        // 名字像记账号的字符串列（没建关联的也算：operatorId、createdBy 这些大多没建；2026-12-20 报关资料「谁存的这一版」authorId 也认）
         const str = line.match(/^\s+(\w+)\s+String\??(\s|$)/);
-        if (str && /(operator|actor|user|staff|client|customer|reviewer|sender|uploader|creator|login|signer|owner|assignee|approver|handler|requester|evaluator|account|member|employee|driver|courier|admin)|By$|ById$/i.test(str[1])
+        if (str && /(operator|actor|author|user|staff|client|customer|reviewer|sender|uploader|creator|login|signer|owner|assignee|approver|handler|requester|evaluator|account|member|employee|driver|courier|admin)|By$|ById$/i.test(str[1])
           && !/(Name|Phone|Note|Text|Type|Status|Role|Label|Url|Mark)$/i.test(str[1])) derived.add(`${table}.${colOf(str[1])}`);
         // 大段文字 / JSON 列：里面可能塞着账号（审计记录就塞着被删的轨迹），每一列都得归类（dsh / Codex 第 1 轮）
         const big = line.match(/^\s+(\w+)\s+(Json|String)(\[\])?\??(?:\s+(.*))?$/);
@@ -72,7 +72,7 @@ async function main(): Promise<void> {
       "clearance_bills.pay_account_no", "clearance_inquiry_messages.content", "clearance_payment_accounts.account_no", "client_documents.content_base64", "consolidation_prealert_products.product_image_base64", "consolidation_prealerts.received_proof_base64",
       "consolidation_tasks.destination_th", "consolidation_tasks.payment_proof_base64", "consolidation_tasks.payment_reject_reason",
       "credit_histories.evaluator", "credit_histories.metrics", "credit_histories.reason",
-      "cs_messages.content", "cs_push_subscriptions.user_id", "fcl_inquiries.address",
+      "cs_messages.content", "cs_push_subscriptions.user_id", "customs_sheet_revisions.snapshot", "fcl_inquiries.address",
       "fcl_inquiries.cert_file_base64", "fcl_inquiries.product_images", "fcl_inquiries.product_name",
       "fcl_inquiries.quote_note", "finance_link_authorizations.warehouse_ref", "finance_link_requests.warehouse_ref",
       "order_product_images.content_base64", "orders.payment_proof_base64", "orders.payment_proofs",

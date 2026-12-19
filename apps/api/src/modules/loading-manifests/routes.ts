@@ -12,6 +12,7 @@ import { holdsWholeOrder, loadedWeightKg } from "../shipments/split-metrics";
 import type { HttpRequest, MinimalHttpApp } from "../../server";
 import { fail, ok, requireRole } from "../core/http-utils";
 import { sanitizeReceiptRemark } from "../core/client-privacy";
+import { LOADING_TERMINAL_ZH } from "./loading-rules";
 import { companyContainerNosForMasking } from "../core/container-nos";
 import { BusinessError } from "../core/business-error";
 import { requirePositiveInt } from "../core/int-guard";
@@ -61,7 +62,7 @@ async function issueManifestNo(now: Date): Promise<string> {
 }
 
 /** Prisma / 数据库抛的错（不是本文件自己 throw new Error 的业务提示） */
-function isPrismaError(e: unknown): boolean {
+export function isPrismaError(e: unknown): boolean {
   return e instanceof Prisma.PrismaClientKnownRequestError ||
     e instanceof Prisma.PrismaClientUnknownRequestError ||
     e instanceof Prisma.PrismaClientRustPanicError ||
@@ -70,7 +71,7 @@ function isPrismaError(e: unknown): boolean {
 }
 
 /** 死锁 / 串行化冲突：P2034（Prisma 普通写法），P2010 + 40P01/40001（$queryRaw），或者 ConnectorError 原文里带 40P01 */
-function isDbConflict(e: unknown): boolean {
+export function isDbConflict(e: unknown): boolean {
   if (e instanceof Prisma.PrismaClientKnownRequestError) {
     if (e.code === "P2034") return true;
     const pg = String((e.meta as { code?: unknown } | undefined)?.code ?? "");
@@ -80,7 +81,7 @@ function isDbConflict(e: unknown): boolean {
 }
 
 /** 撞唯一约束（P2002） */
-function isUniqueClash(e: unknown): boolean {
+export function isUniqueClash(e: unknown): boolean {
   return e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 }
 
@@ -315,6 +316,54 @@ function buildContainerExportPayload(
  * 注册装柜管理接口。
  */
 /**
+ * 建一个普通装柜（2026-12-20 从 POST /staff/loading-manifests 原样抽出来）：新建装柜和「预装柜清单确认装柜」共用。
+ * 柜号查重、自动取号留在调用方；这里只管在调用方的事务里建柜、记下运输方式。
+ */
+export async function createLoadingContainer(
+  tx: Prisma.TransactionClient,
+  auth: NonNullable<HttpRequest["auth"]>,
+  input: { warehouse: string; transportMode: "sea" | "land"; containerNo: string; carrierInfo?: string },
+) {
+  const box = await tx.container.create({
+    data: {
+      id: `ctr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      companyId: auth.companyId,
+      containerNo: input.containerNo,
+      containerType: input.warehouse === "wh_dongguan_01" ? "40HQ" : "20GP",
+      warehouseId: input.warehouse,
+      transportMode: input.transportMode,
+      currentStatus: "LOADING",
+      carrierName: input.carrierInfo?.trim() || null,
+    },
+  });
+  await recordContainerMode(tx, auth, box);
+  return box;
+}
+
+/**
+ * 直接装柜时的预装清单提醒（2026-12-20 老板选 B：被预装清单占着的箱数照样能装，只提醒一句）。
+ * 装完以后（事务外、只读）看这票父单还在哪些「预装中」的清单里、一共占了几箱、现在还剩几箱：
+ * 剩的不够清单占的 → 说清楚那张清单确认装柜时会不够；够 → 只说一声它也排在清单里。没有就返回 null。
+ */
+export async function preloadReminder(companyId: string, parentShipmentId: string): Promise<string | null> {
+  const [parent, rows] = await Promise.all([
+    prisma.shipment.findFirst({ where: { id: parentShipmentId, companyId }, select: { trackingNo: true, packageCount: true } }),
+    prisma.containerPreloadItem.findMany({
+      where: { companyId, shipmentId: parentShipmentId, preload: { companyId, status: "open" } },
+      select: { pieces: true, preload: { select: { preloadNo: true } } },
+      orderBy: { createdAt: "asc" },
+    }),
+  ]);
+  if (!parent || rows.length === 0) return null;
+  const reserved = rows.reduce((n, r) => n + r.pieces, 0);
+  const left = parent.packageCount ?? 0;
+  const lists = rows.map((r) => `${r.preload.preloadNo}（${r.pieces} 箱）`).join("、");
+  return reserved > left
+    ? `${parent.trackingNo}：这票货在预装清单 ${lists} 里一共排了 ${reserved} 箱，现在只剩 ${left} 箱，那张清单确认装柜时会不够，记得去调整`
+    : `${parent.trackingNo}：这票货也排在预装清单 ${lists} 里（现在还剩 ${left} 箱，够）`;
+}
+
+/**
  * 往一个普通柜里装一票货（2026-12-20 从 /staff/loading-manifests/add-shipment 原样抽出来，逻辑一行没改）。
  * 原来那个接口和「预装柜清单确认装柜」都走这里 —— 锁序、拆子单、扣父单剩余、补轨迹、推进账本、扣货名单、同步父单全在这一处，
  * 别在别处另写一份装柜。必须在调用方的事务里跑（tx）；出错照原样抛（业务提示是 Error / BusinessError，数据库错原样往外抛）。
@@ -404,10 +453,9 @@ export async function loadShipmentIntoContainer(
    * 管理员端老装柜接口（containers/routes.ts ~857）早就有这道拦截，
    * 名单和它保持一致；用锁内重读的 currentStatus 判断（CLAUDE.md 第 28 条）。
    */
-  const TERMINAL_ZH: Record<string, string> = { delivered: "已签收", returned: "已退回", cancelled: "已取消", exception: "异常" };
   if (isOriginTransferStatus(locked.currentStatus)) throw new Error(TRANSFER_LOCKED_MESSAGE);
-  if (TERMINAL_ZH[locked.currentStatus]) {
-    throw new Error(`这张单已经「${TERMINAL_ZH[locked.currentStatus]}」，已完结的运单不能再装柜`);
+  if (LOADING_TERMINAL_ZH[locked.currentStatus]) {
+    throw new Error(`这张单已经「${LOADING_TERMINAL_ZH[locked.currentStatus]}」，已完结的运单不能再装柜`);
   }
   /* 2026-10-06「待入库」不许装柜：到货通知转过来、资料还没补全的货（老板定的流程是补全后转正式运单才算入库）。
      它不在流程表里，柜子推进本来就推不动它；这里是装柜这一步的闸，同样用锁内重读的状态判断。 */
@@ -802,22 +850,9 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
         return;
       }
       try {
-        const container = await prisma.$transaction(async (tx) => {
-          const box = await tx.container.create({
-            data: {
-              id: `ctr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              companyId: auth.companyId,
-              containerNo,
-              containerType: body.warehouse === "wh_dongguan_01" ? "40HQ" : "20GP",
-              warehouseId: body.warehouse,
-              transportMode,
-              currentStatus: "LOADING",
-              carrierName: body.carrierInfo?.trim() || null,
-            },
-          });
-          await recordContainerMode(tx, auth, box);
-          return box;
-        });
+        const container = await prisma.$transaction((tx) => createLoadingContainer(tx, auth, {
+          warehouse: body.warehouse!, transportMode, containerNo, carrierInfo: body.carrierInfo,
+        }));
         ok(res, { message: "装柜任务已创建", manifest: { id: container.id, manifestNo: container.containerNo } });
         return;
       } catch (e) {
@@ -1245,13 +1280,16 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     try {
       const result = await prisma.$transaction((tx) => loadShipmentIntoContainer(tx, auth, containerId, body.trackingNo!, body.pieceCount));
       holdNotice = result.holdNotice;
+      /* 预装清单提醒（2026-12-20 老板选 B）：装已经成功了，这一步只读、出错也不影响装柜结果 */
+      const preloadWarning = await preloadReminder(auth.companyId, result.parentShipmentId).catch(() => null);
 
     ok(res, {
       message: "运单已添加到装柜",
       trackingNo: result.loadTrackingNo,
       isPartial: result.isPartial,
       parentTrackingNo: result.parentTrackingNo,
-      warning: null, // 保留旧客户端的回包字段；方式不一致不再成功。
+      // 原来恒为 null（方式不一致不再成功）；2026-12-20 起用来带预装清单提醒（老板选 B：不拦，只提醒）
+      warning: preloadWarning,
       holdNotice,
     });
     } catch (e: any) {

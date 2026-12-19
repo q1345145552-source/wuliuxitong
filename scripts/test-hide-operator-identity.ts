@@ -410,7 +410,8 @@ async function main(): Promise<void> {
     for (const m of schema.matchAll(/^\s+(\w+)\s+String\??\s/gm)) {
       const f = m[1];
       // 2026-10-19 审查：*ById / *ByName（到货通知原样的 convertedById / convertedByName）也认
-      if (/By(Id|Name)?$/.test(f) || /^(operator|actor)[A-Z]/.test(f) || f === "creatorName" || f === "createdByRole" || f === "reviewerName") found.add(f);
+      // 2026-12-20：报关资料「谁存的这一版」叫 authorId / authorName，也认
+      if (/By(Id|Name)?$/.test(f) || /^(operator|actor|author)[A-Z]/.test(f) || f === "creatorName" || f === "createdByRole" || f === "reviewerName") found.add(f);
     }
     assert.ok(found.size >= 10, `从 schema 里只认出 ${found.size} 个字段，正则可能写窄了`);
     const missing = [...found].filter((f) => !(OPERATOR_IDENTITY_FIELDS as readonly string[]).includes(f));

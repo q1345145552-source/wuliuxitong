@@ -96,7 +96,9 @@ async function run() {
     body.note = "复核记录 T01";
     const one: SheetView = await call(staff, "/save", body);
     assert.equal(one.version, 1);
-    assert.equal(one.history[0].authorName, staff.name);
+    // 谁存的只给超管（老板 2026-09-15）：员工的返回里整个没有这个字段，库里照记
+    assert.ok(!("authorName" in one.history[0]), "员工拿到了谁存的");
+    assert.equal((await db.customsSheetRevision.findFirst({ where: { ...scope, version: 1 }, select: { authorName: true } }))?.authorName, staff.name);
     assert.equal(one.source.bills[0].products[0].kg, 2);
     assert.equal(one.form.bills[0].lines[0].kg, "1.9");
     await call(staff, "/save", body, {}, 409);
@@ -106,7 +108,9 @@ async function run() {
     assert.deepEqual(statuses.sort(), [200, 409]);
     const two: SheetView = await call(staff);
     assert.equal(two.version, 2); assert.equal(two.history.length, 2);
-    assert.equal(two.history[0].authorName, admin.name);
+    assert.ok(two.history.every((r) => !("authorName" in r)), "员工拿到了谁存的");
+    const twoAdmin: SheetView = await call(admin);
+    assert.deepEqual(twoAdmin.history.map((r) => r.authorName), [admin.name, staff.name]);
     assert.match(two.changes.join(" "), /材质.*玻璃/);
     const firstHistory: SheetView = await call(admin, "", undefined, { version: "1" });
     assert.equal(firstHistory.form.bills[0].lines[0].material, "");

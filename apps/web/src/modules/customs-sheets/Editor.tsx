@@ -156,14 +156,14 @@ export default function Editor({ id }: { id: string }) {
         onChange={e => { setForm({ ...form, date: e.target.value }); setMessage(""); }} /></label>
       <label>修改历史 <select aria-label="修改历史" disabled={!!busy} value={selected} onChange={e => navigate(Number(e.target.value))}>
         <option value={0}>当前资料{view.latest ? " · V" + view.latest : ""}</option>
-        {history.map(h => <option key={h.version} value={h.version}>V{h.version} · {when(h.createdAt)} · {h.authorName}</option>)}
+        {history.map(h => <option key={h.version} value={h.version}>V{h.version} · {when(h.createdAt)}{h.authorName ? " · " + h.authorName : ""}</option>)}
       </select></label>
       {!readOnly && <label className={s.reason}>{evidence ? "差异依据 *" : "修改说明"}
         <input type="text" maxLength={300} value={note} disabled={!!busy} placeholder={evidence ? "请写明复核依据，如装箱单编号" : "随版本留档，不写入清单"}
           onChange={e => { setNote(e.target.value); setMessage(""); }} /></label>}
     </div>
     {record && <details key={selected + ":" + version} className={s.log}>
-      <summary>V{version} · {record.authorName} · {when(record.createdAt)}　{record.note || "查看本次修改"}（{view.changes.length}）</summary>
+      <summary>V{version}{record.authorName ? " · " + record.authorName : ""} · {when(record.createdAt)}　{record.note || "查看本次修改"}（{view.changes.length}）</summary>
       <ul>{view.changes.map((text, i) => <li key={i}>{text}</li>)}</ul>
     </details>}
     {stale && <div className={s.attention} role="alert">

@@ -7,6 +7,7 @@ import type { HttpRequest, MinimalHttpApp } from "../../server";
 import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { ok, requireRole } from "../core/http-utils";
+import { canSeeOperatorIdentity, hideOperatorIdentity } from "../core/operator-visibility";
 import { archiveSelection, loadPhoto } from "./photos";
 import { conflict, digest, lockSheet, missing, readSource, sheetMeta, type Scope, type Tx } from "./source";
 
@@ -116,6 +117,11 @@ async function save(tx: Tx, scope: Scope, author: Author, raw: unknown) {
   return view(tx, scope, version);
 }
 
+/** 版本列表里「谁存的」只给超级管理员（老板 2026-09-15：员工、客户都不能看到是哪个账号操作的；前端不显示不算，接口里就摘掉） */
+function forViewer(v: SheetView, role: string): SheetView {
+  return canSeeOperatorIdentity(role) ? v : { ...v, history: v.history.map((r) => hideOperatorIdentity(r, role)) };
+}
+
 const consistent = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead };
 export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
   app.get("/staff/customs-sheets", async (req, res) => {
@@ -123,10 +129,10 @@ export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
     if (!auth) return;
     const scope = scopeOf(req, auth);
     const version = requestedVersion(req);
-    ok(res, await prisma.$transaction(async tx => {
+    ok(res, forViewer(await prisma.$transaction(async tx => {
       if (version) return view(tx, scope, version);
       return view(tx, scope, 0, await readSource(tx, scope));
-    }, consistent));
+    }, consistent), auth.role));
   });
 
   app.get("/staff/customs-sheets/photo", async (req, res) => {
@@ -151,7 +157,7 @@ export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
     if (!auth) return;
     const scope = scopeOf(req, auth);
     try {
-      ok(res, await prisma.$transaction(tx => save(tx, scope, auth, req.body), { ...consistent, timeout: 30_000 }));
+      ok(res, forViewer(await prisma.$transaction(tx => save(tx, scope, auth, req.body), { ...consistent, timeout: 30_000 }), auth.role));
     } catch (e) {
       // 并发首存可共享同一 MVCC 快照，最终由复合主键保证没有人覆盖先提交的版本。
       if (e instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(e.code)) conflict();

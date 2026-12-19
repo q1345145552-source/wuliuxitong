@@ -133,6 +133,10 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   ["clearance_product_revisions", "reviewed_by"],
   ["clearance_seller_settlements", "transferred_by"],
   ["clearance_reports", "handled_by"],
+  // 2026-12-20 预装柜清单：谁建的、谁确认装柜 / 取消的；报关资料每一版谁存的（2026-12-16 Codex 做的报关资料，接手时补登记）
+  ["container_preloads", "created_by_id"],
+  ["container_preloads", "closed_by_id"],
+  ["customs_sheet_revisions", "author_id"],
 ];
 
 /** 大段文字 / JSON 里出现过 "号"（带双引号，跟 JSON.stringify 一样）就算用过 */
@@ -190,6 +194,7 @@ export const USER_REFERENCE_EXCLUDED: ReadonlyArray<readonly [table: string, col
   ["whr_consolidation_prealert_items", "product_image_base64", "产品图"],
   ["agent_rebate_lines", "product_names", "品名"],
   ["arrival_notice_snapshots", "data", "转正式那一刻的到货通知原样（里面的唛头是客户；原样跟着到货通知一起删，到货通知本身的 client_id / created_by 已在清单里）"],
+  ["customs_sheet_revisions", "snapshot", "报关资料每一版的原样（货物、唛头是客户、申报值，不记员工账号；谁存的在同表 author_id，已在清单里）"],
   ["chaipai_callback_events", "payload", "拆派仓回传原文（运单 / 柜子 / 照片，不记湘泰账号）"],
   ["chaipai_shipment_states", "released_routes", "拆派仓放行的路线"],
 ];

@@ -81,6 +81,10 @@ export const OPERATOR_IDENTITY_FIELDS = [
   // SourcingQuote 货源报价单的确认、收款和各步跟单操作人
   "confirmedBy", "depositPaidBy", "orderedBy", "producingBy",
   "leftFactoryBy", "inWarehouseBy", "shippedBy", "balancePaidBy",
+  // 报关资料（2026-12-16 Codex 做、2026-12-20 接手）：每一版是谁存的。版本列表只给超管带名字（员工只看到版本号、时间、说明），这里登记兜底
+  "authorId", "authorName",
+  // 预装柜清单（2026-12-20）：谁建的、谁确认装柜 / 取消的（建的人名字走上面的 createdByName）。列表、详情只给超管带，这里登记兜底
+  "createdById", "closedById", "closedByName",
 ] as const;
 
 export type OperatorIdentityField = (typeof OPERATOR_IDENTITY_FIELDS)[number];

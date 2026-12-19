@@ -222,6 +222,7 @@ const API_NOT_CLIENT: NotClient[] = [
 const API_ALLOW: Allow[] = [
   // 报关资料版本的「谁存的」（2026-12-16 Codex 建）：员工 / 管理员自己的名字，只在内部历史里显示；客户、代理调不到这个接口
   { file: "apps/api/src/modules/customs-sheets/routes.ts", re: exactLine("...scope, version, sourceHash, authorId: author.userId, authorName: author.name || author.userId,"), why: "报关资料版本作者（内部员工）" },
+  { file: "apps/api/src/modules/customs-sheets/carry-over.ts", re: exactLine("authorName: args.author.name || args.author.userId, note, snapshot: snapshot as unknown as Prisma.InputJsonValue,"), why: "预装清单确认装柜时带到柜子的报关资料第 1 版：作者是确认装柜的员工（内部员工名字，只给超管看）" },
   // 2026-12-18 尾货客户上传（第 99 轮任务书第 2 条）：员工 / 超管的尾货商品、结算、举报列表要给「卖家名字和电话」，好联系卖家取货、转账。
   // 只在要尾货审核权限（或超管）的后台接口里出；买家接口、卖家自己的接口一律不带（test-clearance-seller-db 盯着）
   { file: "apps/api/src/modules/clearance/products.ts", re: exactLine("seller: row.sellerId ? { id: row.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,"), why: "尾货商品员工端：卖家名字电话（第 99 轮）" },
@@ -244,6 +245,7 @@ const API_ALLOW: Allow[] = [
 /** 每个文件最多几处（防止在同一个文件里「照着允许的那行再抄一份」给客户接口） */
 const API_MAX_PER_FILE: Record<string, number> = {
   "apps/api/src/modules/customs-sheets/routes.ts": 1, // 报关资料版本作者（员工自己的名字），见 API_ALLOW
+  "apps/api/src/modules/customs-sheets/carry-over.ts": 1, // 同上：确认装柜带过去的第 1 版的作者
   "apps/api/src/modules/shipments/routes.ts": 1,
   "apps/api/src/modules/admin/routes.ts": 2,
   "apps/api/src/modules/orders/routes.ts": 1,

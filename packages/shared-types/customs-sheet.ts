@@ -18,7 +18,8 @@ export type CustomsLine = { id: string } & Record<Field, string>;
 export type BillForm = { id: string; reference: string; lines: CustomsLine[] };
 export type CustomsForm = { date: string; bills: BillForm[] };
 export type Snapshot = { source: CustomsSource; form: CustomsForm };
-export type Revision = { version: number; authorName: string; createdAt: string; note: string };
+/** 一版的抬头。authorName（谁存的）只有超级管理员拿得到（老板 2026-09-15：操作人只给超管看），员工那边接口里就没有这个字段 */
+export type Revision = { version: number; authorName?: string; createdAt: string; note: string };
 /**
  * 这份报关资料挂在哪（2026-12-20）：柜子，或预装柜清单。只给页面显示用（标题、文件名、能不能改），不进来源摘要。
  * 预装清单确认装柜 / 取消以后只读；确认装柜的带上建出来的柜子，页面好指过去。

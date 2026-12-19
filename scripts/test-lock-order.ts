@@ -203,6 +203,12 @@ const LOCK_HELPERS: Record<string, string[]> = {
   lockClearanceBill: ["advisory_clearance_bill"],
   lockClearanceBillNo: ["advisory_clearance_bill_no"],
   lockClearancePaymentAccount: ["advisory_clearance_payment_account"],
+  /**
+   * 2026-12-20 预装柜清单（container-preloads/routes.ts 的 lockOpenPreload）：改清单的事务第一句先
+   * `SELECT ... FROM container_preloads ... FOR UPDATE` 锁住这张清单、锁后重读判断状态；放运单接着是 订单（KEY SHARE）→ 运单（FOR UPDATE），
+   * 确认装柜是 清单 → 建柜 → 柜（FOR UPDATE）→ 订单 → 运单，跟装柜的「柜 → 订单 → 运单」同向。别的模块不碰 container_preloads。
+   */
+  lockOpenPreload: ["container_preloads"],
 };
 
 /**
@@ -330,6 +336,14 @@ function deadBlockEnd(lines: string[], i: number): number {
 // 2026-10-17：补上 NO KEY UPDATE（上面 LOCK_SQL_RE 早认了，这里漏了 —— 封禁接口先 FOR NO KEY UPDATE 锁客户行再写，原来被当成「没锁就写」）
 const RAW_LOCK_RE = /FROM\s+(\w+)\s+WHERE[\s\S]*FOR (NO KEY UPDATE|UPDATE|SHARE)|FOR (NO KEY UPDATE|UPDATE|SHARE)/;
 
+/**
+ * 2026-12-20：装柜加货那段事务体（398 行）原样搬成了 loading-manifests/routes.ts 的 loadShipmentIntoContainer，
+ * 建柜那段搬成 createLoadingContainer —— 装柜管理和预装清单确认装柜都在自己的事务里调它们。
+ * 函数体里没有 $transaction，只认 $transaction 的扫描就看不到这两段了；这里登记的函数体当成一个事务块来扫，规矩一样。
+ * 块的名字记成「函数 名字」（第 1 项的建柜豁免按这个名字认）。
+ */
+const TX_BODY_FUNCTIONS = ["loadShipmentIntoContainer", "createLoadingContainer"];
+
 interface TxBlock {
   file: string;
   route: string;
@@ -347,15 +361,18 @@ function scanFile(file: string): TxBlock[] {
   while (i < lines.length) {
     const routeMatch = /app\.(post|get|delete)\("([^"]+)"/.exec(lines[i]);
     if (routeMatch) route = routeMatch[2];
-    if (lines[i].includes("$transaction")) {
+    const txFn = TX_BODY_FUNCTIONS.find((name) => new RegExp(`\\basync\\s+function\\s+${name}\\s*\\(`).test(lines[i]));
+    if (lines[i].includes("$transaction") || txFn) {
       const start = i;
+      // 登记的函数：扫到函数体的右大括号为止（函数体里没有 $transaction，不能靠它断块）
+      const end = txFn ? i + (functionBody(lines.slice(i), txFn)?.length ?? 1) : lines.length;
       const locks: string[] = [];
       let firstLockLine: number | null = null;
       let firstWriteLine: number | null = null;
       let j = i + 1;
-      while (j < lines.length) {
+      while (j < end) {
         const l = lines[j];
-        if (l.includes("$transaction") || /app\.(post|get|delete)\("/.test(l)) break;
+        if (!txFn && (l.includes("$transaction") || /app\.(post|get|delete)\("/.test(l))) break;
         /**
          * ⚠️ **注释行要跳过**（2026-08-29 修）。
          * 第一版没跳，结果我在源码里写的那句
@@ -398,7 +415,7 @@ function scanFile(file: string): TxBlock[] {
         }
         j += 1;
       }
-      blocks.push({ file, route, line: start + 1, locks, firstLockLine, firstWriteLine });
+      blocks.push({ file, route: txFn ? `函数 ${txFn}` : route, line: start + 1, locks, firstLockLine, firstWriteLine });
       i = j;
       continue;
     }
@@ -464,8 +481,9 @@ const NO_LOCK_NEEDED: Array<[string, string]> = [
  */
 const WRITE_WITHOUT_LOCK_OK: string[] = [
   // 普通柜创建和审计同事务；柜尚不存在，柜号由唯一约束保护。仅放行这两处 create，不放行改、删。
+  // 2026-12-20 装柜管理建柜那段原样搬进了 createLoadingContainer（预装清单确认装柜也调它），豁免跟着改成认这个函数
   "containers/routes.ts:%d /admin/containers（create了 containers",
-  "loading-manifests/routes.ts:%d /staff/loading-manifests（create了 containers",
+  "loading-manifests/routes.ts:%d 函数 createLoadingContainer（create了 containers",
   /**
    * 建派送单：`adminLastmileOrder.create` 插的是**全新的一行**，那行还不存在、锁不到。
    * 这个事务已经先用 lockShipmentsChildrenFirst 锁完了全部运单，并发那面是护住的。
@@ -542,7 +560,8 @@ check("1) 每个会写数据的事务，第一条写语句都排在第一把锁�
     // 只对新建普通柜 + 审计这两个纯插入事务例外，按完整路由匹配，不能连 /status 等子路径一起放过。
     .filter((b) => !(
       ((rel(b.file) === "containers/routes.ts" && b.route === "/admin/containers") ||
-       (rel(b.file) === "loading-manifests/routes.ts" && b.route === "/staff/loading-manifests")) &&
+       // 2026-12-20 装柜管理建柜那段原样搬进了 createLoadingContainer（预装清单确认装柜也调它），同一个纯插入
+       (rel(b.file) === "loading-manifests/routes.ts" && b.route === "函数 createLoadingContainer")) &&
       /\btx\.container\.create\(/.test(fs.readFileSync(b.file, "utf8").split("\n")[b.firstWriteLine! - 1])
     ))
     .filter((b) => !NO_LOCK_NEEDED.some(([key]) => `${rel(b.file)}:${b.line} ${b.route}`.includes(key)))
