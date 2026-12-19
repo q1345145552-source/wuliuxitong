@@ -496,6 +496,7 @@ async function main(): Promise<void> {
         gotLock(); // 真拿到锁了才让确认装柜出发（不赌 200 毫秒，机器忙时也不会假红）
         await gate;
       }, { timeout: 60_000 });
+      hold.catch(() => gotLock()); // 万一锁没拿成就报错了，别让测试一直等在这里（后面的断言会照样红）
       await locked;
       const t0 = Date.now();
       const r = await call("POST /staff/container-preloads/confirm", STAFF, { containerNo: no }, { id: pre.id });

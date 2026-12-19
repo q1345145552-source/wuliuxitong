@@ -143,7 +143,7 @@ check("W5 确认装柜的时限：等连接 3 秒 + 事务 40 秒 + 数据库自
   assert.doesNotMatch(fn, /apiRequest\(/);
   assert.match(fn, /setTimeout\(\(\) => controller\.abort\(\), 75_000\)/);
   assert.match(fn, /别直接再点一次/);
-  assert.match(api, /const CONFIRM_TX = \{ maxWait: 3_000, timeout: 40_000 \} as const;/);
+  assert.match(api, /const CONFIRM_TX = \{ maxWait: 3_000, timeout: 35_000 \} as const;/);
   assert.match(api, /\}, CONFIRM_TX\);/);
   assert.match(api, /SET LOCAL lock_timeout = '5s'/);
   assert.match(api, /SET LOCAL statement_timeout = '10s'/);
@@ -152,10 +152,10 @@ check("W5 确认装柜的时限：等连接 3 秒 + 事务 40 秒 + 数据库自
   assert.match(api, /e\.code === "P2028" \|\| e\.code === "P2024"/);
   assert.match(api, /if \(!started \|\| e\.code === "P2024" \|\| \/Unable to start a transaction\/i\.test\(e\.message\)\) \{/, "没开始的不回查，直接说没开始装");
   assert.match(api, /await new Promise\(\(r\) => setTimeout\(r, 500\)\);/, "回查前等半秒（提交可能还在路上）");
-  assert.match(api, /new Promise<null>\(\(r\) => setTimeout\(\(\) => r\(null\), 3_000\)\)/, "回查本身最多等 3 秒");
+  assert.match(api, /new Promise<null>\(\(r\) => setTimeout\(\(\) => r\(null\), 2_000\)\)/, "回查本身最多等 2 秒");
   assert.match(api, /if \(now\.status === "loaded"\) \{/, "回查到已装好就说已装好");
   assert.match(api, /if \(now\.status === "cancelled"\)/);
-  assert.match(api, /已经全部撤回、一票都没装/);
+  assert.match(api, /按说已经全部撤回、一票没装；请先刷新页面看清单状态/, "还看到预装中也不下死结论");
   assert.match(api, /if \(isLockWaitLimit\(e\)\)[\s\S]*刚好有人在改这几票货，等了太久/);
   assert.match(api, /if \(isStatementLimit\(e\)\)[\s\S]*10 秒内没跑完/, "单句超时不说成有人在改");
   const pre = api.slice(api.indexOf('app.post("/staff/container-preloads/confirm"'));
