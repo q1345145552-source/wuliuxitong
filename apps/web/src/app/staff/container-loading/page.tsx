@@ -263,6 +263,8 @@ export default function StaffContainerLoadingPage() {
   const [shipSearch, setShipSearch] = useState({ trackingNo: "", clientId: "", transportMode: "" });
   const [selectedShipments, setSelectedShipments] = useState<Record<string, number>>({});
   const [addFailure, setAddFailure] = useState("");
+  /** 直接装柜装了被预装清单占着的货（2026-12-20 老板选 B：不拦，只提醒）：后端每票回一句，留在页面上，员工点了才关 */
+  const [preloadNotice, setPreloadNotice] = useState("");
   const [bulkPieceDialog, setBulkPieceDialog] = useState<string | null>(null);
   const [bulkPieceCount, setBulkPieceCount] = useState("");
   const [unloadDialog, setUnloadDialog] = useState<
@@ -758,6 +760,7 @@ export default function StaffContainerLoadingPage() {
     // 对不上就会把运单装进另一个柜
     if (!guardDetailOwner(selectedId)) return;
     setAddFailure("");
+    setPreloadNotice("");
     setAdding(true);
     /* 整段包进 try / finally（2026-10-18 全系统审查 F-13）：原来 setAdding(false) 排在两次刷新后面，
        刷新一失败就跳过，按钮永远停在「添加中…」，只能重开页面 */
@@ -766,11 +769,14 @@ export default function StaffContainerLoadingPage() {
       const errors: string[] = [];
       /** 扣货名单的提示（没名单 / 名单太旧 / 配置有问题），装进预约派送的柜子时后端会带回来 */
       let holdNotice = "";
+      /** 预装清单提醒：这票货也排在预装中的清单里（够 / 不够都说一声） */
+      const preloadWarnings: string[] = [];
       for (const [trackingNo, pieceCount] of entries) {
         if (!trackingNo) { errors.push("空运单号"); continue; }
         try {
           const r = await addShipmentToManifest(selectedId, trackingNo, pieceCount > 0 ? pieceCount : undefined);
           if (r.holdNotice) holdNotice = r.holdNotice;
+          if (r.warning) preloadWarnings.push(r.warning);
           success++;
         } catch (e) {
           const reason = e instanceof Error ? e.message : "失败";
@@ -778,16 +784,19 @@ export default function StaffContainerLoadingPage() {
         }
       }
       const summary = "成功添加 " + success + " 个运单到装柜" + (holdNotice ? "。⚠️ " + holdNotice : "");
+      const reminder = preloadWarnings.length ? "预装清单提醒（照样装了，只是提醒）：" + preloadWarnings.join("；") : "";
       if (selectedIdRef.current !== selectedId) {
         // 已切柜：不清空新柜选择、不覆盖新柜详情，结果标明原柜。
         const result = "柜 " + detail?.manifestNo + "：" + summary;
-        if (errors.length) setError(result + "；失败：" + errors.join("；"));
+        if (errors.length) setError(result + "；失败：" + errors.join("；") + (reminder ? "。" + reminder : ""));
+        else if (reminder) setError(result + "。" + reminder);
         else setToast(result);
         await loadShipmentList().catch(() => setError(cur => cur + " 装柜后运单列表刷新失败，请刷新页面"));
         return;
       }
       if (errors.length) setAddFailure(summary + "；失败 " + errors.length + " 个：" + errors.join("；"));
       else setToast(summary);
+      setPreloadNotice(reminder);
       setSelectedShipments({});
       // 已经装进去了：接着刷新失败只另外说一句，不改上面那句结论（实时推送 / 下次操作会再刷）
       try {
@@ -877,6 +886,11 @@ export default function StaffContainerLoadingPage() {
         <button onClick={() => setShowCreate(!showCreate)} style={{ border: "1px solid var(--l-strong)", borderRadius: 6, padding: "8px 16px", background: "var(--white)", fontSize: 13, cursor: "pointer", color: "var(--t-strong)" }}>
           {showCreate ? "收起" : "+ 新建装柜"}
         </button>
+        {/* 还没柜号时先排货（2026-12-20 老板：「但还没柜号，没发创建柜子啊」） */}
+        <a href="/staff/container-loading/preloads" title="还没柜号时先把要装的货排进清单，有了柜号再确认装柜"
+          style={{ border: "1px solid var(--c-navy)", borderRadius: 6, padding: "8px 16px", background: "var(--white)", fontSize: 13, color: "var(--c-navy)", fontWeight: 600, textDecoration: "none", whiteSpace: "nowrap" }}>
+          预装柜清单
+        </a>
       </div>
 
       {/* 新建表单 */}
@@ -1239,6 +1253,11 @@ export default function StaffContainerLoadingPage() {
               {addFailure && (
                 <div role="alert" style={{ color: "var(--c-red-deep)", fontSize: 13, marginBottom: 8, overflowWrap: "anywhere" }}>
                   {addFailure} <button type="button" onClick={() => setAddFailure("")}>关闭</button>
+                </div>
+              )}
+              {preloadNotice && (
+                <div role="status" style={{ color: "var(--c-amber-deep)", background: "var(--c-amber-bg)", borderRadius: 6, padding: "6px 10px", fontSize: 13, marginBottom: 8, overflowWrap: "anywhere" }}>
+                  {preloadNotice} <a href="/staff/container-loading/preloads" style={{ color: "inherit", fontWeight: 600, whiteSpace: "nowrap" }}>去预装柜清单</a> <button type="button" onClick={() => setPreloadNotice("")}>关闭</button>
                 </div>
               )}
               <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>

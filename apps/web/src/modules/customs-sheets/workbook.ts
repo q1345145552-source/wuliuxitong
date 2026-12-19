@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { lineTotals, summary, type CustomsLine, type Snapshot } from "../../../../../packages/shared-types/customs-sheet";
+import { lineTotals, summary, type CustomsLine, type SheetMeta, type Snapshot } from "../../../../../packages/shared-types/customs-sheet";
 import { fillPictures, type PhotoLoader, type Placement } from "./pictures";
 export { toSheetPhoto } from "./pictures";
 
@@ -154,17 +154,19 @@ function fillSheet(xml: string, snapshot: Snapshot, { details, merges, stats }: 
 }
 
 /** 仅填充已保存版本，原表主题、样式、行列尺寸、冻结、筛选与打印设置均不重写。 */
-export async function buildCustomsWorkbook(snapshot: Snapshot, version: number, load: PhotoLoader, template: ArrayBuffer) {
+/** sheet：挂在预装清单上的（还没柜号）文件名用清单号（2026-12-20） */
+export async function buildCustomsWorkbook(snapshot: Snapshot & { sheet?: SheetMeta }, version: number, load: PhotoLoader, template: ArrayBuffer) {
   const data = layout(snapshot);
   if (!version || !data.details.length) throw Error("请先保存非空的报关资料");
   const zip = await openTemplate(template);
   const xml = await zip.file(sheetPath)!.async("string");
   zip.file(sheetPath, fillSheet(xml, snapshot, data));
   await fillPictures(zip, data.pictures, load, Number(xml.match(/defaultRowHeight="([\d.]+)"/)![1]));
-  const safe = snapshot.source.containerNo.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_");
+  const preload = !snapshot.source.containerNo && snapshot.sheet?.kind === "preload";
+  const safe = (preload ? snapshot.sheet!.no : snapshot.source.containerNo).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_");
   const { draft } = data.stats;
   return {
-    name: `清单柜号：${safe}_V${version}${draft ? "_草稿" : ""}.xlsx`,
+    name: `${preload ? "预装清单" : "清单柜号"}：${safe}_V${version}${draft ? "_草稿" : ""}.xlsx`,
     bytes: new Uint8Array(await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" })),
   };
 }

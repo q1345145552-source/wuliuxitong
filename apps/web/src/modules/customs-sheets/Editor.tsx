@@ -6,7 +6,7 @@ import {
   type BillForm, type CustomsForm, type SheetView,
 } from "../../../../../packages/shared-types/customs-sheet";
 import { getOptionalSession } from "../../auth/auth-session";
-import { fetchPhoto, fetchSheet, saveSheet } from "./api";
+import { fetchPhoto, fetchSheet, saveSheet, type SheetScope } from "./api";
 import BillRows from "./BillRows";
 import s from "./sheet.module.css";
 
@@ -16,7 +16,10 @@ function fmt(n: number | null, digits = 0) {
 const when = (v: string) => new Date(v).toLocaleString("zh-CN", { hour12: false });
 const empty: CustomsForm = { date: "", bills: [] };
 
-export default function Editor({ id }: { id: string }) {
+/** kind：这份报关资料挂在柜子上，还是挂在预装柜清单上（2026-12-20 先做清单、再装柜） */
+export default function Editor({ kind, id }: { kind: SheetScope["kind"]; id: string }) {
+  // 同一个对象一直用下去：行组件和产品图按它判断要不要重新取（每次渲染换一个新对象就会一直重取）
+  const scope = useMemo<SheetScope>(() => ({ kind, id }), [kind, id]);
   const [view, setView] = useState<SheetView>();
   const [form, setForm] = useState<CustomsForm>(empty);
   const [selected, setSelected] = useState(0);
@@ -64,11 +67,17 @@ export default function Editor({ id }: { id: string }) {
     setSearch(""); setIncomplete(false);
   }, []);
   const open = useCallback((version: number) => run("读取中", async (signal, guard) => {
-    if (!id) throw Error("请先从装柜管理选择柜子");
-    const data = await fetchSheet(id, version, signal);
+    if (!scope.id) throw Error(scope.kind === "preload" ? "请先从预装柜清单选择一张清单" : "请先从装柜管理选择柜子");
+    let data = await fetchSheet(scope, version, signal);
     guard();
+    // 预装清单确认装柜 / 取消以后只读：直接打开最后存的那一版（货已经装走了，再按清单现在的样子起一份没有意义）
+    if (!version && !data.sheet.editable && data.latest) {
+      version = data.latest;
+      data = await fetchSheet(scope, version, signal);
+      guard();
+    }
     show(data, version);
-  }), [id, run, show]);
+  }), [scope, run, show]);
   useEffect(() => {
     void open(0);
     return () => { active.current?.abort(); active.current = null; };
@@ -87,9 +96,11 @@ export default function Editor({ id }: { id: string }) {
     {busy || <div role="alert">{error} <button onClick={() => navigate(0)}>重新读取</button></div>}
   </div>;
 
-  const { source, history, version, stale } = view;
+  const { source, history, version, stale, sheet } = view;
   const record = history.find(v => v.version === version);
-  const readOnly = !!selected;
+  const preload = sheet.kind === "preload";
+  const goods = preload ? "清单里的货" : "柜内资料";
+  const readOnly = !!selected || !sheet.editable;
   const diffCount = source.bills.filter((b, i) => billDiffers(b, form.bills[i])).length;
   const evidence = stale || needsEvidence(source, form, diffCount > 0);
   const originalWeight = source.bills.some(b => b.kg == null) ? null : source.bills.reduce((n, b) => n + (b.kg ?? 0), 0);
@@ -99,16 +110,16 @@ export default function Editor({ id }: { id: string }) {
       form: parseForm(source, form), baseVersion: view.latest, sourceHash: view.sourceHash,
       note: parseNote(note, evidence), reviewed,
     };
-    const result = await saveSheet(id, body, signal);
+    const result = await saveSheet(scope, body, signal);
     guard();
     show(result, 0);
     setMessage("已保存版本 V" + result.version + "，可随时查看或重新导出");
   });
   const download = () => run("正在整理图片", async (signal, guard) => {
     // 重新从服务器读留档版本。当前编辑页还要核对是否有同事已另存或柜货变化。
-    const stored = await fetchSheet(id, selected, signal);
+    const stored = await fetchSheet(scope, selected, signal);
     guard();
-    if (stored.version !== version || !version || stored.stale) throw Error("柜内资料已更新，请重新读取或从历史版本导出");
+    if (stored.version !== version || !version || stored.stale) throw Error(goods + "已更新，请重新读取或从历史版本导出");
     const { buildCustomsWorkbook, toSheetPhoto, templatePath } = await import("./workbook");
     const response = await fetch(templatePath, { signal, cache: "no-store" });
     if (!response.ok) throw Error("报关模板加载失败，请稍后重试");
@@ -116,7 +127,7 @@ export default function Editor({ id }: { id: string }) {
     guard();
     const file = await buildCustomsWorkbook(stored, version, async (imageId, frame) => {
       guard();
-      return toSheetPhoto(await fetchPhoto(id, imageId, version, signal), frame);
+      return toSheetPhoto(await fetchPhoto(scope, imageId, version, signal), frame);
     }, template);
     guard();
     const url = URL.createObjectURL(new Blob([file.bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
@@ -133,11 +144,11 @@ export default function Editor({ id }: { id: string }) {
   return <section className={s.page} aria-busy={!!busy}>
     <div className={s.between}>
       <div>
-        <h2>{source.containerNo} <span className={s.pill}>{readOnly ? "历史版本 · 只读" : dirty ? "未保存" : version ? "V" + version : "待建档"}</span></h2>
-        <p>仅用于整理报关资料，不回写物流、运费和客户轨迹。请按原始凭证核对。</p>
+        <h2>{preload ? "预装清单 " + sheet.no : source.containerNo} <span className={s.pill}>{!sheet.editable ? (version ? "V" + version + " · 只读" : "只读") : readOnly ? "历史版本 · 只读" : dirty ? "未保存" : version ? "V" + version : "待建档"}</span></h2>
+        <p>仅用于整理报关资料，不回写物流、运费和客户轨迹。请按原始凭证核对。{preload && sheet.editable && "确认装柜时会把最后存的这一版带到柜子里。"}</p>
       </div>
       <div className={s.actions}>
-        <button disabled={!!busy} onClick={() => navigate(0)}>{readOnly ? "返回当前版本" : "重新读取"}</button>
+        <button disabled={!!busy} onClick={() => navigate(0)}>{readOnly && sheet.editable ? "返回当前版本" : "重新读取"}</button>
         {!readOnly && <button className={s.primary} disabled={!!busy || !form.bills.length || (!dirty && !!version) || (stale && !reviewed)}
           onClick={() => void save()}>保存版本</button>}
         <button className={s.download} disabled={!!busy || dirty || !version} onClick={() => void download()}
@@ -166,9 +177,15 @@ export default function Editor({ id }: { id: string }) {
       <summary>V{version}{record.authorName ? " · " + record.authorName : ""} · {when(record.createdAt)}　{record.note || "查看本次修改"}（{view.changes.length}）</summary>
       <ul>{view.changes.map((text, i) => <li key={i}>{text}</li>)}</ul>
     </details>}
+    {!sheet.editable && <div className={s.attention} role="status">
+      {sheet.status === "loaded"
+        ? <>这张预装清单已经确认装柜{sheet.containerNo ? "（柜号 " + sheet.containerNo + "）" : ""}，报关资料已带到柜子里，这里只能看。要改请到{sheet.containerId
+          ? <a href={"/staff/container-loading/declaration?id=" + encodeURIComponent(sheet.containerId)}>柜子的报关资料</a> : "柜子的报关资料"}里改。</>
+        : "这张预装清单已经取消，报关资料只能看、不能改。"}
+    </div>}
     {stale && <div className={s.attention} role="alert">
-      柜内资料已变化。原版本仍在历史中，变动票已按当前货物重新带入，请重新核对：{view.resetBills.join("、") || "柜号或装柜日期"}。
-      <label><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> 已核对最新柜货</label>
+      {goods}已变化。原版本仍在历史中，变动票已按当前货物重新带入，请重新核对：{view.resetBills.join("、") || (preload ? "清单里的运单" : "柜号或装柜日期")}。
+      <label><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> 已核对最新货物</label>
     </div>}
     <div className={s.between}>
       <div className={s.actions}>
@@ -178,12 +195,12 @@ export default function Editor({ id }: { id: string }) {
       <span className={s.sub}>{diffCount > 0 && <b className={s.warn}>{diffCount} 票有差异　</b>}显示 {bills.length} 票 · 导出和合计始终按整柜　{totals.draft ? `待补 ${totals.missing} 行${form.date ? "" : " / 装柜日期"}，仅导出草稿` : "资料齐全"}</span>
     </div>
     {(error || message || busy) && <div role={error ? "alert" : "status"} className={error ? s.attention : s.notice}>{busy || error || message}</div>}
-    {bills.length ? <div className={s.scroll}>
+    {!sheet.editable && !view.latest ? <p>这张预装清单没有存过报关资料。</p> : bills.length ? <div className={s.scroll}>
       <table aria-label="报关清单">
         <thead><tr>{["图片", "名称", "件数", "单箱 PCS", "总数量", "单件 kg", "总重 kg", "长 cm", "宽 cm", "高 cm", "体积 m³", "材质", "货值", "核对"].map(h => <th key={h}>{h}</th>)}</tr></thead>
-        {bills.map(({ bill, i, base }) => <BillRows key={base.id + ":" + selected} id={id} index={i} bill={bill} base={base}
+        {bills.map(({ bill, i, base }) => <BillRows key={base.id + ":" + selected} scope={scope} index={i} bill={bill} base={base}
           version={selected} busy={!!busy} onUpdate={updateBill} />)}
       </table>
-    </div> : <p>{form.bills.length ? "当前条件下没有符合的票。" : "这个柜还没有货物。如需旧清单，请在修改历史中选择版本。"}</p>}
+    </div> : <p>{form.bills.length ? "当前条件下没有符合的票。" : (preload ? "这张清单还没有运单。" : "这个柜还没有货物。") + "如需旧清单，请在修改历史中选择版本。"}</p>}
   </section>;
 }

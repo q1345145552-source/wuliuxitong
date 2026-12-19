@@ -132,8 +132,9 @@ async function detailOf(db: Tx | typeof prisma, companyId: string, id: string) {
       currentStatus: s.currentStatus, transportMode: facts.transportMode, pieces: r.pieces,
       remaining: s.packageCount ?? 0, reservedOther: reservedTotal(others), others,
       maxPieces: availablePieces(s.packageCount, others),
-      weightKg: metricByPieceShare(s.weightKg, r.pieces, s.packageCount, 2),
-      volumeM3: metricByPieceShare(s.volumeM3, r.pieces, s.packageCount, 3),
+      // 装柜 / 取消以后运单剩的已经不是当初排的那份了，再按它折算重量方数没意义（装了多少看柜子），给空
+      weightKg: open ? metricByPieceShare(s.weightKg, r.pieces, s.packageCount, 2) : null,
+      volumeM3: open ? metricByPieceShare(s.volumeM3, r.pieces, s.packageCount, 3) : null,
       problem, warning: overlap,
     };
   }));

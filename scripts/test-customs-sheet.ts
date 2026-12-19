@@ -54,6 +54,10 @@ async function run() {
   const result = await buildCustomsWorkbook(sample, 2, async () => png, template);
   await assert.rejects(buildCustomsWorkbook(sample, 2, async () => png, new ArrayBuffer(0)), /模板与指定原表不符/);
   assert.equal(result.name, "清单柜号：TEST_BOX_V2.xlsx");
+  // 2026-12-20 挂在预装清单上的还没柜号：文件名用清单号；有柜号的（柜子那份）照旧用柜号
+  const onPreload = { source: { ...source, containerNo: "" }, form: sample.form, sheet: { kind: "preload" as const, no: "YZ-20261220-001", editable: true } };
+  assert.equal((await buildCustomsWorkbook(onPreload, 1, async () => png, template)).name, "预装清单：YZ-20261220-001_V1.xlsx");
+  assert.equal((await buildCustomsWorkbook({ ...sample, sheet: { kind: "container", no: "TEST_BOX", editable: true } }, 2, async () => png, template)).name, "清单柜号：TEST_BOX_V2.xlsx");
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(result.bytes.buffer);
   const ws = wb.worksheets[0];

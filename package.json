@@ -75,6 +75,7 @@
     "test:container-customer-export-db": "tsx scripts/test-container-customer-export-db.ts",
     "test:customs-sheet": "tsx scripts/test-customs-sheet.ts",
     "test:customs-sheet-db": "tsx scripts/test-customs-sheet-db.ts",
+    "test:container-preloads": "tsx scripts/test-container-preloads.ts",
     "test:container-preloads-db": "tsx scripts/test-container-preloads-db.ts",
     "test:fcl-containers": "tsx scripts/test-fcl-containers.ts",
     "test:fcl-update-db": "tsx scripts/test-fcl-update-db.ts",

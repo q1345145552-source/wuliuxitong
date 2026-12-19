@@ -278,6 +278,11 @@ jobs:
       - name: Test customs sheet formulas and validation
         run: npm run test:customs-sheet
 
+      # 预装柜清单（2026-12-20）：规则函数、粘贴解析真跑；前后端接口一个不多一个不少、前端字段后端真给；
+      # 操作人只给超管显示；白底按钮写明白底；确认装柜不被 30 秒掐断；装柜管理的提醒留在页面上；报关资料页认清单。不连库。
+      - name: Test container preloads
+        run: npm run test:container-preloads
+
       # 整柜管理（2026-09-23）：客户自己包的整柜进系统、全程追踪。
       # 盯：清单算式、模板表头精确匹配、客户那边一个柜号都不许出现、员工端和超管端共用一个组件。不连库。
       - name: Test FCL containers

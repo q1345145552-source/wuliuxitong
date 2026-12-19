@@ -5,11 +5,11 @@ import {
   billDiffers, differs, labels, lineTotals, missingFields, needsAllocation,
   type BillForm, type CustomsBill, type CustomsLine, type Field,
 } from "../../../../../packages/shared-types/customs-sheet";
-import { fetchPhoto } from "./api";
+import { fetchPhoto, type SheetScope } from "./api";
 import s from "./sheet.module.css";
 
-type PhotoProps = { id: string; version: number; imageId: string };
-function Picture({ id, version, imageId }: PhotoProps) {
+type PhotoProps = { scope: SheetScope; version: number; imageId: string };
+function Picture({ scope, version, imageId }: PhotoProps) {
   const ref = useRef<HTMLSpanElement>(null);
   const [src, setSrc] = useState("");
   useEffect(() => {
@@ -17,19 +17,19 @@ function Picture({ id, version, imageId }: PhotoProps) {
     const io = new IntersectionObserver(entries => {
       if (!entries.some(e => e.isIntersecting)) return;
       io.disconnect();
-      fetchPhoto(id, imageId, version, controller.signal).then(url => {
+      fetchPhoto(scope, imageId, version, controller.signal).then(url => {
         if (!controller.signal.aborted) setSrc(url);
       }).catch(() => { if (!controller.signal.aborted) setSrc("failed"); });
     });
     io.observe(ref.current!);
     return () => { io.disconnect(); controller.abort(); };
-  }, [id, version, imageId]);
+  }, [scope, version, imageId]);
   return <span ref={ref} className={s.picture}>
     {!src ? "加载中" : src === "failed" ? "图不可用" : <img alt="产品图片" src={src} />}
   </span>;
 }
 
-function PhotoCell({ id, version, imageId, choices, disabled, select }: PhotoProps & {
+function PhotoCell({ scope, version, imageId, choices, disabled, select }: PhotoProps & {
   choices: string[]; disabled: boolean; select: (value: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -40,7 +40,7 @@ function PhotoCell({ id, version, imageId, choices, disabled, select }: PhotoPro
   return <>
     <button type="button" className={s.thumb} disabled={disabled}
       onClick={() => { setOpen(true); dialog.current?.showModal(); }} aria-label={imageId ? "查看配图" : "选择产品图"}>
-      {imageId ? <Picture key={imageId + ":" + version} {...{ id, version, imageId }} /> : "选图 (" + choices.length + ")"}
+      {imageId ? <Picture key={imageId + ":" + version} {...{ scope, version, imageId }} /> : "选图 (" + choices.length + ")"}
     </button>
     <dialog className={s.dialog} ref={dialog} onClose={() => setOpen(false)} aria-label="本票产品图">
       <div className={s.between}>
@@ -48,9 +48,9 @@ function PhotoCell({ id, version, imageId, choices, disabled, select }: PhotoPro
         <button type="button" onClick={() => dialog.current?.close()}>关闭</button>
       </div>
       <div className={s.photos}>
-        {open && (version ? <Picture {...{ id, version, imageId }} /> : choices.map((photo, i) =>
+        {open && (version ? <Picture {...{ scope, version, imageId }} /> : choices.map((photo, i) =>
           <button type="button" key={photo} onClick={() => choose(photo)} aria-pressed={imageId === photo}>
-            <Picture id={id} version={0} imageId={photo} />使用第 {i + 1} 张
+            <Picture scope={scope} version={0} imageId={photo} />使用第 {i + 1} 张
           </button>))}
       </div>
       {!version && <button type="button" onClick={() => choose("")}>暂不配图</button>}
@@ -59,14 +59,14 @@ function PhotoCell({ id, version, imageId, choices, disabled, select }: PhotoPro
 }
 
 type Props = {
-  id: string; version: number; busy: boolean; index: number;
+  scope: SheetScope; version: number; busy: boolean; index: number;
   base: CustomsBill; bill: BillForm; onUpdate: (i: number, bill: BillForm) => void;
 };
 function fmt(n: number | null, places: number) {
   return n == null || !Number.isFinite(n) ? "—" : Number(n.toFixed(places)).toLocaleString("zh-CN", { maximumFractionDigits: places });
 }
 
-export default memo(function BillRows({ id, version, busy, index, base, bill, onUpdate }: Props) {
+export default memo(function BillRows({ scope, version, busy, index, base, bill, onUpdate }: Props) {
   const split = needsAllocation(base);
   const allocated = bill.lines.reduce((n, l) => n + Number(l.boxes), 0);
   const disabled = !!version || busy;
@@ -76,8 +76,9 @@ export default memo(function BillRows({ id, version, busy, index, base, bill, on
         <strong>{base.mark}</strong>
         <label>运单号 <input aria-label={base.shipmentNo + " 申报运单号"} value={bill.reference}
           disabled={disabled} maxLength={100} onChange={e => onUpdate(index, { ...bill, reference: e.target.value })} /></label>
-        <span>物流子单 {base.shipmentNo}</span>
-        <span>实装 {base.loaded} 件 · {fmt(base.kg, 2)} kg · {fmt(base.volume, 3)} m³</span>
+        {/* 预装清单上还没装柜、没有子单：写的是父单号和打算装的件数（2026-12-20） */}
+        <span>{scope.kind === "preload" ? "物流单号" : "物流子单"} {base.shipmentNo}</span>
+        <span>{scope.kind === "preload" ? "预装" : "实装"} {base.loaded} 件 · {fmt(base.kg, 2)} kg · {fmt(base.volume, 3)} m³</span>
         {billDiffers(base, bill) && <b className={s.warn}>与物流记录有差异</b>}
         {split && <b className={allocated === base.loaded ? s.ok : s.warn}>分柜 · 已分 {allocated} / {base.loaded} 件</b>}
       </div>
@@ -104,7 +105,7 @@ export default memo(function BillRows({ id, version, busy, index, base, bill, on
         </td>;
       };
       return <tr key={line.id} className={Number(line.boxes) === 0 ? s.empty : ""}>
-        <td><PhotoCell id={id} version={version} imageId={line.photo} disabled={busy}
+        <td><PhotoCell scope={scope} version={version} imageId={line.photo} disabled={busy}
           choices={base.photos} select={photo => update({ photo })} /></td>
         {cell("name", p.name)}
         {split ? <td><input aria-label={`${base.shipmentNo} 第${j + 1}行分柜件数`} disabled={disabled}
