@@ -270,7 +270,6 @@ function saveBytes(bytes: Uint8Array, fileName: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-/** 页面点「导出核对表」：生成并下载，回报导了几张单、几行 */
 /**
  * 挑进核对表的运单：国内仓待转出 / 已转出的不放（2026-12-19 补审：核对表是发给客户核对尺寸的，表里没有状态列，
  * 这两种票不归我们运了，放进去客户会以为还照常运、照计费体积收）。一张都不剩就报错，不出空表。
@@ -281,6 +280,7 @@ export function prepareDimsCheck(items: ReadonlyArray<DimsCheckSourceItem>): { b
   return { blocks: buildDimsCheckBlocks(kept), skipped: items.length - kept.length };
 }
 
+/** 页面点「导出核对表」：生成并下载，回报导了几张单、几行、几张待转出 / 已转出的没放进去 */
 export async function downloadDimsCheckWorkbook(
   items: ReadonlyArray<DimsCheckSourceItem>,
   today: string,

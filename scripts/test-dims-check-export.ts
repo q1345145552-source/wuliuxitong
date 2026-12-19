@@ -254,6 +254,15 @@ check("C1 真跑下载：生成文件、按北京日期命名（一个唛头就�
     const { ws } = await readBack(new Uint8Array(await blobs[0].arrayBuffer()));
     assert.deepEqual([ws.getCell("A2").value, ws.getCell("A3").value, ws.getCell("A5").value], ["YW0002007", "YW0002008", "YW0002099"]);
     assert.deepEqual(revoked, ["blob:dims-check"], "下载链接用完要收回");
+    // 真下载也挡转出的票：混进待转出 / 已转出的两张，回报 skipped 2、表里没有这两个单号；全是这两种就报错、不下载（2026-12-19 补审）
+    const mixed = [...one, { ...one[0], trackingNo: "OT-TP", currentStatus: "originTransferPending" }, { ...one[0], trackingNo: "OT-TD", currentStatus: "originTransferred" }];
+    const withSkipped = await downloadDimsCheckWorkbook(mixed, beijingToday());
+    assert.deepEqual(withSkipped, { shipments: 3, lines: 5, fileName: `核对表_ZZ-7796_${beijingToday()}.xlsx`, skipped: 2 });
+    const back = await readBack(new Uint8Array(await blobs[1].arrayBuffer()));
+    const column = Array.from({ length: 30 }, (_, i) => String(back.ws.getCell(`A${i + 1}`).value ?? ""));
+    assert.ok(!column.includes("OT-TP") && !column.includes("OT-TD"), "转出的票不能进表");
+    await assert.rejects(downloadDimsCheckWorkbook(mixed.slice(-2), beijingToday()), /待转出 \/ 已转出/);
+    assert.equal(files.length, 2, "全是转出的票就不下载");
   } finally {
     if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument); else Reflect.deleteProperty(globalThis, "document");
     if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow); else Reflect.deleteProperty(globalThis, "window");
