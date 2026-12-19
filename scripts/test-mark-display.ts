@@ -128,6 +128,12 @@ const WEB_GENERIC: Array<{ re: RegExp; why: string }> = [
 ];
 
 const WEB_ALLOW: Allow[] = [
+  // 报关资料（2026-12-16 Codex 建、12-20 Claude 接手）：这几处的 name 是「产品名称」（CustomsProduct.name / 申报行 name），不是客户名字；
+  // 报关清单上客户那一格写的是唛头（mark = clientId）
+  { file: "apps/web/src/modules/customs-sheets/BillRows.tsx", re: exactLine('{cell("name", p.name)}'), why: "报关资料：产品名称" },
+  { file: "apps/web/src/modules/customs-sheets/Editor.tsx", re: exactLine("&& (!query || [bill.reference, base.mark, base.shipmentNo, ...bill.lines.map(l => l.name)].some(x => x.toLowerCase().includes(query))));"), why: "报关资料搜索：申报产品名称" },
+  { file: "apps/web/src/modules/customs-sheets/workbook.ts", re: exactLine("while (j < lines.length && product.name === lines[j].name && product.photo === lines[j].photo"), why: "报关清单导出：同名产品合并" },
+  { file: "apps/web/src/modules/customs-sheets/workbook.ts", re: /^Object\.assign\(values, \{ A: detail\.mark, B: detail\.reference, D: l\.name, E: t\.count, F: num\(l\.pcs\),$/, why: "报关清单导出：D 列产品名称（A 列是唛头）" },
   // ── 搜索：按名字也能搜，但不显示 ──
   { file: "apps/web/src/app/admin/prealerts/page.tsx", re: /^const searchText = `.*\$\{item\.clientName \?\? ""\}`\.toLowerCase\(\);$/, why: "预报单搜索" },
   { file: "apps/web/src/app/staff/page.tsx", re: /^const searchText = `.*\$\{item\.clientName \?\? ""\}`\.toLowerCase\(\);$/, why: "预报单搜索" },
@@ -214,6 +220,8 @@ const API_NOT_CLIENT: NotClient[] = [
  * ⚠️ 往外发的（派送签收单、客户自己的接口、财务 / 柜子收款的显示值）一处都不许有。
  */
 const API_ALLOW: Allow[] = [
+  // 报关资料版本的「谁存的」（2026-12-16 Codex 建）：员工 / 管理员自己的名字，只在内部历史里显示；客户、代理调不到这个接口
+  { file: "apps/api/src/modules/customs-sheets/routes.ts", re: exactLine("...scope, version, sourceHash, authorId: author.userId, authorName: author.name || author.userId,"), why: "报关资料版本作者（内部员工）" },
   // 2026-12-18 尾货客户上传（第 99 轮任务书第 2 条）：员工 / 超管的尾货商品、结算、举报列表要给「卖家名字和电话」，好联系卖家取货、转账。
   // 只在要尾货审核权限（或超管）的后台接口里出；买家接口、卖家自己的接口一律不带（test-clearance-seller-db 盯着）
   { file: "apps/api/src/modules/clearance/products.ts", re: exactLine("seller: row.sellerId ? { id: row.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,"), why: "尾货商品员工端：卖家名字电话（第 99 轮）" },
@@ -235,6 +243,7 @@ const API_ALLOW: Allow[] = [
 ];
 /** 每个文件最多几处（防止在同一个文件里「照着允许的那行再抄一份」给客户接口） */
 const API_MAX_PER_FILE: Record<string, number> = {
+  "apps/api/src/modules/customs-sheets/routes.ts": 1, // 报关资料版本作者（员工自己的名字），见 API_ALLOW
   "apps/api/src/modules/shipments/routes.ts": 1,
   "apps/api/src/modules/admin/routes.ts": 2,
   "apps/api/src/modules/orders/routes.ts": 1,

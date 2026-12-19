@@ -156,6 +156,8 @@ model Shipment {
   lastmileOrders    AdminLastmileOrder[]
   /// 拆派仓回传到这票的最后状态（2026-10-12 对接拆派仓；没收到过回传就没有这一行）
   chaipaiState      ChaipaiShipmentState?
+  /// 排进了哪些预装柜清单（2026-12-20；只挂父单）
+  preloadItems      ContainerPreloadItem[]
 
   @@index([companyId, currentStatus])
   @@index([companyId, updatedAt])
@@ -616,6 +618,8 @@ model Container {
   pushBatches  ContainerPushBatch[]
   /// 2026-09-28：由哪张整柜询价单转来的（只有整柜才可能有）
   fclInquiries FclInquiry[]
+  /// 2026-12-20：由哪张预装柜清单确认装柜来的
+  preloads     ContainerPreload[]
 
   @@index([companyId, currentStatus])
   @@index([companyId, isFcl])
@@ -623,30 +627,85 @@ model Container {
 }
 
 /// 普通装柜的内部申报底稿。只增不改，按柜 ID 而非可重用的柜号隔离。
+/// 2026-12-20：也挂预装柜清单 —— sheetKind = container（sheetId 是柜 ID）或 preload（sheetId 是预装清单 ID）。
 model CustomsSheetRevision {
-  companyId   String   @map("company_id")
-  containerId String   @map("container_id")
-  version     Int
-  authorId    String   @map("author_id")
-  authorName  String   @map("author_name")
-  createdAt   DateTime @default(now()) @map("created_at")
-  note        String
-  sourceHash  String   @map("source_hash")
-  snapshot    Json     @db.JsonB
+  companyId  String   @map("company_id")
+  sheetKind  String   @map("sheet_kind")
+  sheetId    String   @map("sheet_id")
+  version    Int
+  authorId   String   @map("author_id")
+  authorName String   @map("author_name")
+  createdAt  DateTime @default(now()) @map("created_at")
+  note       String
+  sourceHash String   @map("source_hash")
+  snapshot   Json     @db.JsonB
 
-  @@id([companyId, containerId, version])
+  @@id([companyId, sheetKind, sheetId, version])
   @@map("customs_sheet_revisions")
 }
 
-/// 每个柜只归档一次选中的原商品图，不放进版本列表或物流响应。
+/// 每个柜（或预装清单）只归档一次选中的原商品图，不放进版本列表或物流响应。
 model CustomsSheetPhoto {
-  companyId   String @map("company_id")
-  containerId String @map("container_id")
-  imageId     String @map("image_id")
-  content     Bytes
+  companyId String @map("company_id")
+  sheetKind String @map("sheet_kind")
+  sheetId   String @map("sheet_id")
+  imageId   String @map("image_id")
+  content   Bytes
 
-  @@id([companyId, containerId, imageId])
+  @@id([companyId, sheetKind, sheetId, imageId])
   @@map("customs_sheet_photos")
+}
+
+/// 预装柜清单（2026-12-20 老板：「但还没柜号，没创建柜子啊」→ 先做清单、再装柜；规则选 A + B）。
+/// 还没柜号时先排要装的货、做报关清单、导出表；拿到柜号后「确认装柜」才建柜、按装柜那一套真正装进去。
+/// 预装期间不改运单状态、不写物流轨迹。
+///   A：同一票货，所有「预装中」的清单加起来不超过父单还剩的箱数；取消清单就放回去。
+///   B：直接在装柜管理里装柜不拦、只提醒；确认装柜时哪一票装不了就整张不装、列出原因。
+model ContainerPreload {
+  id            String    @id
+  companyId     String    @map("company_id")
+  /// YZ-YYYYMMDD-NNN（北京日期）
+  preloadNo     String    @unique @map("preload_no")
+  warehouseId   String    @map("warehouse_id")
+  /// sea 海运 | land 陆运（跟柜子一样必须选；确认装柜时就按它建柜）
+  transportMode String    @map("transport_mode")
+  /// open 预装中 | loaded 已装柜 | cancelled 已取消
+  status        String    @default("open")
+  note          String    @default("")
+  /// 确认装柜后建出来的柜子（柜子被删了就空着）
+  containerId   String?   @map("container_id")
+  createdById   String    @map("created_by_id")
+  createdByName String    @map("created_by_name")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  /// 确认装柜或取消的时间、人
+  closedAt      DateTime? @map("closed_at")
+  closedById    String?   @map("closed_by_id")
+  closedByName  String?   @map("closed_by_name")
+
+  container Container?             @relation(fields: [containerId], references: [id], onDelete: SetNull)
+  items     ContainerPreloadItem[]
+
+  @@index([companyId, status])
+  @@map("container_preloads")
+}
+
+/// 预装清单里的一票货：只挂父单，pieces = 这张清单打算装几箱。
+model ContainerPreloadItem {
+  id         String   @id
+  companyId  String   @map("company_id")
+  preloadId  String   @map("preload_id")
+  shipmentId String   @map("shipment_id")
+  pieces     Int
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  preload  ContainerPreload @relation(fields: [preloadId], references: [id], onDelete: Cascade)
+  shipment Shipment         @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@unique([preloadId, shipmentId])
+  @@index([companyId, shipmentId])
+  @@map("container_preload_items")
 }
 
 model ShipmentContainerItem {

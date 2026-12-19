@@ -16,12 +16,15 @@ function asPhoto(content: Buffer) {
   return { mime, base64 };
 }
 
-// 只接受图片 ID，原图必须属于本公司、本柜内关联的订单；不接受客户端指定文件名或 URL。
-async function productPhoto(tx: Tx, { companyId, containerId }: Scope, id: string) {
+// 只接受图片 ID，原图必须属于本公司、本柜（或本预装清单）内关联的订单；不接受客户端指定文件名或 URL。
+async function productPhoto(tx: Tx, { companyId, sheetKind, sheetId }: Scope, id: string) {
+  const inSheet = sheetKind === "preload"
+    ? { preloadItems: { some: { preloadId: sheetId, companyId } } }
+    : { containerItems: { some: { containerId: sheetId } } };
   const photo = await tx.orderProductImage.findFirst({
     where: {
       id, companyId,
-      order: { companyId, client: { companyId }, shipments: { some: { companyId, containerItems: { some: { containerId } } } } },
+      order: { companyId, client: { companyId }, shipments: { some: { companyId, ...inSheet } } },
     },
     select: { filePath: true, contentBase64: true },
   });
@@ -34,7 +37,7 @@ async function productPhoto(tx: Tx, { companyId, containerId }: Scope, id: strin
 export async function loadPhoto(tx: Tx, scope: Scope, imageId: string, archived: boolean) {
   if (!archived) return asPhoto(await productPhoto(tx, scope, imageId));
   const result = await tx.customsSheetPhoto.findUnique({
-    where: { companyId_containerId_imageId: { ...scope, imageId } }, select: { content: true },
+    where: { companyId_sheetKind_sheetId_imageId: { ...scope, imageId } }, select: { content: true },
   });
   return result ? asPhoto(result.content) : unavailable();
 }
@@ -51,5 +54,23 @@ export async function archiveSelection(tx: Tx, scope: Scope, form: CustomsForm) 
     const content = await productPhoto(tx, scope, imageId);
     asPhoto(content);
     await tx.customsSheetPhoto.create({ data: { ...scope, imageId, content }, select: { imageId: true } });
+  }
+}
+
+/**
+ * 确认装柜时把预装清单上已经留档的配图原样抄给柜子（2026-12-20）：
+ * 不再回去读原图 —— 留档的就是员工当时选、当时核过的那张，原图之后被删了也照样能重导。
+ */
+export async function copyArchivedPhotos(tx: Tx, from: Scope, to: Scope, imageIds: Iterable<string>) {
+  const ids = Array.from(new Set(imageIds)).filter(Boolean);
+  if (!ids.length) return;
+  const have = await tx.customsSheetPhoto.findMany({ where: { ...to, imageId: { in: ids } }, select: { imageId: true } });
+  const skip = new Set(have.map(h => h.imageId));
+  for (const imageId of ids) {
+    if (skip.has(imageId)) continue;
+    const row = await tx.customsSheetPhoto.findUnique({
+      where: { companyId_sheetKind_sheetId_imageId: { ...from, imageId } }, select: { content: true },
+    });
+    if (row) await tx.customsSheetPhoto.create({ data: { ...to, imageId, content: row.content }, select: { imageId: true } });
   }
 }

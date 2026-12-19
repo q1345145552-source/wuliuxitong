@@ -19,9 +19,17 @@ export type BillForm = { id: string; reference: string; lines: CustomsLine[] };
 export type CustomsForm = { date: string; bills: BillForm[] };
 export type Snapshot = { source: CustomsSource; form: CustomsForm };
 export type Revision = { version: number; authorName: string; createdAt: string; note: string };
+/**
+ * 这份报关资料挂在哪（2026-12-20）：柜子，或预装柜清单。只给页面显示用（标题、文件名、能不能改），不进来源摘要。
+ * 预装清单确认装柜 / 取消以后只读；确认装柜的带上建出来的柜子，页面好指过去。
+ */
+export type SheetMeta = {
+  kind: "container" | "preload"; no: string; editable: boolean;
+  status?: string; containerId?: string; containerNo?: string;
+};
 export type SheetView = Snapshot & {
   version: number; latest: number; history: Revision[]; sourceHash: string;
-  stale: boolean; resetBills: string[]; changes: string[];
+  stale: boolean; resetBills: string[]; changes: string[]; sheet: SheetMeta;
 };
 export type SaveSheet = {
   form: CustomsForm; baseVersion: number; sourceHash: string; note: string; reviewed: boolean;

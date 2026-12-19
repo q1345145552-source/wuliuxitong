@@ -8,13 +8,20 @@ import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { ok, requireRole } from "../core/http-utils";
 import { archiveSelection, loadPhoto } from "./photos";
-import { checkContainer, conflict, digest, missing, readSource, type Scope, type Tx } from "./source";
+import { conflict, digest, lockSheet, missing, readSource, sheetMeta, type Scope, type Tx } from "./source";
 
 type Author = NonNullable<HttpRequest["auth"]>;
-function scopeOf(req: HttpRequest, auth: Author) {
+/** ?id=柜ID（原来那样）或 ?preload=预装清单ID（2026-12-20）；两个都给算请求不对 */
+function scopeOf(req: HttpRequest, auth: Author): Scope {
   const containerId = req.query.id;
+  const preloadId = req.query.preload;
+  if (containerId && preloadId) throw new BusinessError("请只选一个柜子或一张预装清单");
+  if (preloadId) {
+    if (preloadId.length > 150) throw new BusinessError("请选择预装清单");
+    return { companyId: auth.companyId, sheetKind: "preload", sheetId: preloadId };
+  }
   if (!containerId || containerId.length > 150) throw new BusinessError("请选择柜子");
-  return { companyId: auth.companyId, containerId };
+  return { companyId: auth.companyId, sheetKind: "container", sheetId: containerId };
 }
 
 function requestedVersion(req: HttpRequest) {
@@ -26,7 +33,7 @@ function requestedVersion(req: HttpRequest) {
 const meta = { version: true, authorName: true, createdAt: true, note: true } as const;
 async function snapshotAt(tx: Tx, scope: Scope, version: number) {
   const saved = await tx.customsSheetRevision.findUnique({
-    where: { companyId_containerId_version: { ...scope, version } },
+    where: { companyId_sheetKind_sheetId_version: { ...scope, version } },
     select: { snapshot: true, sourceHash: true },
   });
   if (!saved) missing();
@@ -52,6 +59,7 @@ function rebase(source: CustomsSource, old: Snapshot | null) {
 }
 
 async function view(tx: Tx, scope: Scope, version: number, current?: CustomsSource): Promise<SheetView> {
+  const sheet = await sheetMeta(tx, scope);
   const rows = await tx.customsSheetRevision.findMany({ where: scope, orderBy: { version: "desc" }, select: meta });
   const history = rows.map(r => ({ ...r, createdAt: r.createdAt.toISOString() }));
   const latest = history[0]?.version ?? 0;
@@ -62,13 +70,13 @@ async function view(tx: Tx, scope: Scope, version: number, current?: CustomsSour
     const prev = target > 1 ? (await snapshotAt(tx, scope, target - 1)).snapshot : null;
     return {
       ...saved.snapshot, sourceHash, history, latest, version: target, stale: false,
-      resetBills: [], changes: describeChanges(prev, saved.snapshot),
+      resetBills: [], changes: describeChanges(prev, saved.snapshot), sheet,
     };
   }
   if (!current) missing();
   return {
     source: current, ...rebase(current, saved?.snapshot ?? null), sourceHash,
-    version: 0, latest, history, stale: !!saved, changes: [],
+    version: 0, latest, history, stale: !!saved, changes: [], sheet,
   };
 }
 
@@ -77,8 +85,8 @@ async function save(tx: Tx, scope: Scope, author: Author, raw: unknown) {
   if (!body || !Number.isSafeInteger(body.baseVersion) || typeof body.sourceHash !== "string") {
     throw new BusinessError("缺少版本信息，请重新加载");
   }
-  const { companyId, containerId } = scope;
-  await tx.$queryRaw`SELECT id FROM containers WHERE id = ${containerId} AND company_id = ${companyId} FOR UPDATE`;
+  // 先锁这一份（柜子 / 预装清单）再读：预装清单确认装柜、取消以后不能再存（lockSheet 里锁后判断）
+  await lockSheet(tx, scope);
   const source = await readSource(tx, scope);
   const sourceHash = digest(source);
   const previous = await tx.customsSheetRevision.findFirst({
@@ -116,10 +124,7 @@ export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
     const scope = scopeOf(req, auth);
     const version = requestedVersion(req);
     ok(res, await prisma.$transaction(async tx => {
-      if (version) {
-        await checkContainer(tx, scope);
-        return view(tx, scope, version);
-      }
+      if (version) return view(tx, scope, version);
       return view(tx, scope, 0, await readSource(tx, scope));
     }, consistent));
   });
@@ -132,7 +137,7 @@ export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
     if (!imageId || imageId.length > 160) throw new BusinessError("请选择图片");
     const version = requestedVersion(req);
     ok(res, await prisma.$transaction(async tx => {
-      await checkContainer(tx, scope);
+      await sheetMeta(tx, scope);
       if (version) {
         const { snapshot } = await snapshotAt(tx, scope, version);
         if (!snapshot.form.bills.some(b => b.lines.some(l => l.photo === imageId))) missing();

@@ -24,7 +24,7 @@ async function run() {
   const userId = companyId + "_user";
   const staff: Auth = { userId, companyId, role: "staff", name: "测试员工", agentId: null };
   const admin: Auth = { ...staff, userId: companyId + "_admin", role: "admin", name: "测试管理" };
-  const scope = { companyId, containerId: id };
+  const scope = { companyId, sheetKind: "container", sheetId: id };
   const other = { ...staff, companyId: companyId + "_other" };
   async function call(auth: Auth | undefined, suffix = "", body?: unknown, query: Record<string, string> = {}, expected = 200) {
     const path = "/staff/customs-sheets" + suffix;

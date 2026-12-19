@@ -9,7 +9,7 @@ import { prisma } from "../../db/prisma";
 import { FCL_BLOCKED_MESSAGE } from "../core/fcl-scope";
 import { syncParentStatusFromChildren } from "../shipments/parent-status";
 import { holdsWholeOrder, loadedWeightKg } from "../shipments/split-metrics";
-import type { MinimalHttpApp } from "../../server";
+import type { HttpRequest, MinimalHttpApp } from "../../server";
 import { fail, ok, requireRole } from "../core/http-utils";
 import { sanitizeReceiptRemark } from "../core/client-privacy";
 import { companyContainerNosForMasking } from "../core/container-nos";
@@ -314,6 +314,421 @@ function buildContainerExportPayload(
 /**
  * 注册装柜管理接口。
  */
+/**
+ * 往一个普通柜里装一票货（2026-12-20 从 /staff/loading-manifests/add-shipment 原样抽出来，逻辑一行没改）。
+ * 原来那个接口和「预装柜清单确认装柜」都走这里 —— 锁序、拆子单、扣父单剩余、补轨迹、推进账本、扣货名单、同步父单全在这一处，
+ * 别在别处另写一份装柜。必须在调用方的事务里跑（tx）；出错照原样抛（业务提示是 Error / BusinessError，数据库错原样往外抛）。
+ * pieceCount 不给 = 整票（父单当前还剩的全部箱数）。
+ */
+export async function loadShipmentIntoContainer(
+  tx: Prisma.TransactionClient,
+  auth: NonNullable<HttpRequest["auth"]>,
+  containerId: string,
+  trackingNo: string,
+  pieceCount: number | undefined,
+): Promise<{ loadTrackingNo: string; isPartial: boolean; parentTrackingNo: string; holdNotice: string | null; parentShipmentId: string; loadShipmentId: string }> {
+  /** 扣货名单的提示（加货补到预约派送时才有；Codex 审查第 7 条） */
+  let holdNotice: string | null = null;
+  /**
+   * ⚠️⚠️ **锁序必须是【柜 → 运单】，而且柜子要锁完再读**（2026-08-28 补）。
+   *
+   * 「推进柜子状态」（containers/routes.ts ~426）是先锁柜再动运单；
+   * 这条路原来只锁运单、柜子只读不锁，两边方向相反会死锁。
+   *
+   * 更要紧的是**读的时机**：柜子信息（当前状态、运输方式、statusDates）
+   * 下面要拿来给这票新货**补历史轨迹**。锁之前读的话，
+   * 「推进柜子状态」可以在读完之后提交 —— 这票货就按柜子的**旧状态**补轨迹、
+   * 补出来的历史还少一截，而推进那条已经走完不会回头补，**永远是错的**。
+   * 所以：先锁，再读，读到的才是被锁保护住的那份。
+   */
+  await tx.$queryRaw`SELECT id FROM containers WHERE id = ${containerId} FOR UPDATE`;
+  const container = await tx.container.findFirst({ where: { id: containerId, companyId: auth.companyId } });
+  if (!container) throw new Error("装柜任务不存在");
+  /* 整柜的柜子不许再往里装货（2026-09-23 复核抓到）：
+     整柜是一个客户包的一整柜，塞进来的货会跟着它一路推到「已签收」，
+     柜内统计和整柜页面也会对不上。整柜的事都在「整柜管理」里做。 */
+  if (container.isFcl) throw new Error("这是整柜，不能再往里装货；整柜请到「整柜管理」里处理");
+  /* 「派送中 / 已签收」的柜子不许再装货（2026-10-23 安全审查 S3 复核，Codex 第 2 轮）：
+     下面会按柜子走过的环节给新货补轨迹，最后一步落在「已送达 / 派送中」—— 没有派送单、也没有签收照片。
+     这两步只归尾端派送按票推（推柜子也挡了）；线上停在这两步的只有 6 月以前推到「已签收」的 3 个老柜。按锁后的状态判断 */
+  if (LASTMILE_ONLY_CONTAINER_STATUSES.has(container.currentStatus)) {
+    throw new Error(`这个柜子已经「${CONTAINER_STATUS_LABEL[container.currentStatus] ?? container.currentStatus}」，不能再往里装货；请换一个还在路上或刚到仓的柜子`);
+  }
+
+  // 先锁再读，防并发 TOCTOU
+  const shipment = await tx.shipment.findFirst({
+    where: { trackingNo: trackingNo.trim(), companyId: auth.companyId },
+  });
+  if (!shipment) throw new Error("未找到该运单号");
+
+  /* 先对订单拿 KEY SHARE，再锁运单（2026-10-08 模拟数据测试）：下面插子单时外键本来就要对这张订单拿 KEY SHARE，
+     原来是「锁运单 → 插子单才拿订单」，跟删运单（admin/orders/delete：订单 FOR UPDATE → 运单）反着，
+     两人同时操作同一张单 PostgreSQL 判死锁（实测 30 次 12 次）。提前拿，锁序就成了全系统统一的「订单 → 运单」；
+     KEY SHARE 不挡改单 / 收货的 FOR NO KEY UPDATE，只跟删单排队。
+     ⚠️ 整柜的单要在拿订单锁**之前**先挡掉：改 / 删整柜的锁序是「柜 → 运单 → 订单（FOR UPDATE）」，
+     这里先拿订单再等运单会跟它们反着。整柜的运单都是建整柜时新插的，不会半路变成整柜，所以锁前这一道就够；下面锁后照样再判一次 */
+  const fclEarly = await tx.shipmentContainerItem.findFirst({
+    where: { shipmentId: shipment.id, container: { isFcl: true } },
+    select: { id: true },
+  });
+  if (fclEarly) throw new Error(FCL_BLOCKED_MESSAGE);
+  await tx.$queryRaw`SELECT id FROM orders WHERE id = ${shipment.orderId} FOR KEY SHARE`;
+  await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${shipment.id} FOR UPDATE`;
+  const locked = await tx.shipment.findUnique({
+    where: { id: shipment.id },
+    select: { trackingNo: true, currentStatus: true, packageCount: true, volumeM3: true, parentTrackingNo: true, orderId: true, batchNo: true, packageUnit: true, weightKg: true, transportMode: true, domesticTrackingNo: true, warehouseId: true, itemName: true,
+      order: { select: { transportMode: true } } },
+  });
+  if (!locked) throw new Error("未找到该运单号");
+  /* 锁前按号读到的这张单，等锁期间可能被同事改了号（2026-10-08 模拟数据测试第 2 轮，第 28 条「锁后重读」）：
+     原来锁后重读不读 trackingNo，下面查子单、起子单号、写 parentTrackingNo、同步父单全用锁前那份旧号 ——
+     改号先提交的话，插出一张挂在旧号 X 下面的子单（X 已经不存在），父单 Y 的件数却被扣了；之后卸柜按旧号找不到父单，件数永久丢。
+     号变了就不装：员工刷新后按新号重装。下面建子单 / 扣父单用到的字段也一律用锁里读到的 locked.*，不用锁前那份 */
+  if (locked.trackingNo !== shipment.trackingNo) {
+    throw new Error(`这张运单刚刚被改了单号（现在是 ${locked.trackingNo}），请刷新后按新单号再装柜；本次没有装柜`);
+  }
+  if (locked.parentTrackingNo) throw new Error("子运单不能再次装柜，请使用父运单号");
+  /* 整柜的运单不许装进别的柜（2026-09-23 复核抓到）：
+     它是父单，上面那道只拦子单拦不住它；装进来会拆出子单、
+     把整柜的件数方数重量扣走，客户那边的整柜就对不上了。 */
+  const inFcl = await tx.shipmentContainerItem.findFirst({
+    where: { shipmentId: shipment.id, container: { isFcl: true } },
+    select: { id: true },
+  });
+  if (inFcl) throw new Error(FCL_BLOCKED_MESSAGE);
+  /**
+   * ⚠️ 终态运单不许再装柜（2026-08-31 补）。
+   * 员工批量粘贴运单号时手滑输错一个（比如输成上个月已签收的单），
+   * 原来这里照单全收：切出子单塞进柜子，客户看到的状态从「已签收」
+   * 倒退回「已装柜」，已取消的废货也被算进柜子的件数方数。
+   * 管理员端老装柜接口（containers/routes.ts ~857）早就有这道拦截，
+   * 名单和它保持一致；用锁内重读的 currentStatus 判断（CLAUDE.md 第 28 条）。
+   */
+  const TERMINAL_ZH: Record<string, string> = { delivered: "已签收", returned: "已退回", cancelled: "已取消", exception: "异常" };
+  if (isOriginTransferStatus(locked.currentStatus)) throw new Error(TRANSFER_LOCKED_MESSAGE);
+  if (TERMINAL_ZH[locked.currentStatus]) {
+    throw new Error(`这张单已经「${TERMINAL_ZH[locked.currentStatus]}」，已完结的运单不能再装柜`);
+  }
+  /* 2026-10-06「待入库」不许装柜：到货通知转过来、资料还没补全的货（老板定的流程是补全后转正式运单才算入库）。
+     它不在流程表里，柜子推进本来就推不动它；这里是装柜这一步的闸，同样用锁内重读的状态判断。 */
+  if (locked.currentStatus === "pendingInbound") {
+    throw new Error("这票货还是「待入库」（资料没补全），请先到「到货通知」里补全资料、转成正式运单再装柜");
+  }
+  // 柜和父单已锁，拆子单、扣件数和写轨迹前强制核对。不接受前端传来的运输方式或放行标记。
+  const shipmentMode = locked.transportMode ?? locked.order.transportMode;
+  const modeProblem = loadingModeProblem(container.transportMode, shipmentMode);
+  if (modeProblem) throw new BusinessError(locked.trackingNo + "：" + modeProblem + "，本次没有装柜", 409, "VALIDATION_ERROR");
+  const totalPkg = locked?.packageCount ?? 0;
+  const reqPieces = typeof pieceCount === "number" && pieceCount > 0 ? pieceCount : totalPkg;
+  if (reqPieces > totalPkg) throw new Error(`装柜件数(${reqPieces})超过运单总件数(${totalPkg})`);
+
+  /**
+   * ⚠️⚠️ 这里的 vol / weight 必须是**父单当前剩下的**，不是原始总量。
+   *
+   * 2026-08-22 修复的 bug：分柜时件数会从父单扣掉（`packageCount - reqPieces`），
+   * **但体积和重量以前从来不扣**。于是第二次分柜时算式变成
+   *   childVolume = 原始总体积 × 本次件数 ÷ 剩余件数
+   * 剩余件数已经变小、分子却还是整票的体积 —— 分母减了分子不减。
+   *
+   * 生产实测样本 GZ260801300（客户报 233 件、每件 45×43×32 = 0.06192 方）：
+   *   第一次拆 212 件 → 14.427 × 212/233 = 13.127 方 ✅ 对
+   *   第二次拆  21 件 → 14.427 ×  21/ 21 = 14.427 方 ❌ 应为 1.300 方
+   * 21 件货被记成了整票 233 件的体积，这个数还写进了柜子的已装体积。
+   * 全库核查：36 张运单多算、累计 166.474 方、涉及 20 个柜子
+   *（最严重的 FFAU7779699 系统认为装 38.38 方，实际只有 9.19 方）。
+   *
+   * 重量同理：以前直接 `weightKg: shipment.weightKg` 把整票重量复制给每个子单。
+   *
+   * 修法：拆的时候父单同步扣减体积和重量，下一次分柜自然按剩余的算。
+   */
+  const vol = locked?.volumeM3 ? Number(locked.volumeM3) : 0;
+  /* 体积没填（null）要跟「0 方」分开（2026-09-29 Codex 全系统检查）：原来一装柜，
+     父单、子单都被写成 0，「还没量」和「量了是 0」从此分不清。没填的：子单也留空、父单不动；
+     只有柜内记录那一列不许空，照旧记 0（柜子的已装方数本来就只能算量过的）。 */
+  const volUnknown = locked?.volumeM3 == null;
+  const weight = locked?.weightKg != null ? Number(locked.weightKg) : null;
+  if (reqPieces === 0) throw new Error("装柜件数不能为0");
+
+  let loadShipmentId = shipment.id;
+  let loadTrackingNo = locked.trackingNo;
+  // 这一票实际装进柜子的体积 —— 由下面切分子单时算出，装柜记录直接复用同一个数
+  let childVolumeForItem = 0;
+
+  // 全部走子运单，不再区分部分装/全部装
+  {
+    const children = await tx.shipment.findMany({
+      where: { parentTrackingNo: locked.trackingNo, companyId: auth.companyId },
+      select: { trackingNo: true },
+      orderBy: { trackingNo: "asc" },
+    });
+    let nextSeq = 1;
+    for (const c of children) {
+      const match = c.trackingNo.match(/-(\d+)$/);
+      if (match) { const n = parseInt(match[1]); if (n >= nextSeq) nextSeq = n + 1; }
+    }
+    const childTrackingNo = `${locked.trackingNo}-${nextSeq}`;
+    // 子单 id 补随机后缀（2026-08-31）：只用毫秒时间戳的话，两个员工同一毫秒
+    // 各自装柜会撞出一模一样的 id，后写的整单回滚报数据库错。
+    // 写法对齐同文件的 sci_ / 运单模块拆单的 s_（shipments/routes.ts 的手工分柜路由（2026-08-31 已删，见该文件注释）当年的同款写法）。
+    const childId = `s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    // 按「父单当前剩余」的比例切分；全部拆完时直接给剩余量，避免除法留下零头
+    const childVolume: number = reqPieces === totalPkg
+      ? Number(vol.toFixed(3))
+      : Number(((vol * reqPieces) / totalPkg).toFixed(3));
+    const childWeight = weight == null
+      ? null
+      : (reqPieces === totalPkg ? Number(weight.toFixed(2)) : Number(((weight * reqPieces) / totalPkg).toFixed(2)));
+
+    try {
+      await tx.shipment.create({
+        data: {
+          id: childId, companyId: auth.companyId, orderId: locked.orderId,
+          trackingNo: childTrackingNo, parentTrackingNo: locked.trackingNo,
+          batchNo: locked.batchNo, currentStatus: "loaded",
+          packageCount: reqPieces, packageUnit: locked.packageUnit,
+          weightKg: childWeight, volumeM3: volUnknown ? null : childVolume,
+          transportMode: shipmentMode, domesticTrackingNo: locked.domesticTrackingNo,
+          warehouseId: locked.warehouseId, itemName: locked.itemName,
+        },
+      });
+    } catch (e: any) {
+      /* 子单号被一张普通运单占着（员工手填过「X-1」这种号，建单不拦这个格式；2026-10-08 模拟数据测试第 2 轮）：
+         原来撞唯一约束抛 Prisma 原错 → 外层按 500「服务器繁忙」，员工不知道是号撞了、一直重试。翻成能照做的一句 */
+      if (e?.code === "P2002" && /tracking/i.test(String(e?.meta?.target ?? ""))) {
+        throw new Error(`拆出来的子单号 ${childTrackingNo} 已经被另一张运单占用了，请先核对那张单（改号或删掉）再装柜；本次没有装柜`);
+      }
+      throw e;
+    }
+
+    // 父单同步扣减：件数、体积、重量三样一起减，缺一样下次分柜就会算错
+    await tx.shipment.update({
+      where: { id: shipment.id },
+      data: {
+        packageCount: totalPkg - reqPieces,
+        ...(volUnknown ? {} : { volumeM3: Number((vol - childVolume).toFixed(3)) }),
+        ...(weight == null || childWeight == null
+          ? {}
+          : { weightKg: Number((weight - childWeight).toFixed(2)) }),
+        updatedAt: new Date(),
+      },
+    });
+
+    loadShipmentId = childId;
+    loadTrackingNo = childTrackingNo;
+    childVolumeForItem = childVolume;
+  }
+
+  // 装柜
+  const existing = await tx.shipmentContainerItem.findFirst({
+    where: { containerId, shipmentId: loadShipmentId },
+  });
+  if (existing) throw new Error("该运单已在本柜中");
+
+  const loadPieces = reqPieces;
+  // 装柜体积直接用上面切好的子单体积 —— 同一个数不要再算第二遍，
+  // 以前这里重复了一次同样的错误算式（分母是剩余件数、分子是原始体积）
+  const loadVolume = childVolumeForItem;
+  const itemId = `sci_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await tx.shipmentContainerItem.create({
+      data: { id: itemId, containerId, shipmentId: loadShipmentId, loadedVolumeM3: loadVolume, loadedPieceCount: loadPieces },
+    });
+  } catch (e: any) {
+    if (e?.code === "P2002") throw new Error("该运单已在本柜中");
+    throw e;
+  }
+
+  // ===== 状态同步 + 随柜补记轨迹（2026-08-06）=====
+  //
+  // 为什么要补记：柜子经常是**事后补建**的 —— 货已经到泰国仓了，员工才在系统里
+  // 建柜、把运单装进去。原来这里只写一条「当前状态」的轨迹，前面的装柜、发车、
+  // 过口岸、清关在系统里对这票货从未存在过。
+  // 生产实测：有轨迹的 515 票里 242 票（47%）轨迹是从半路开始的，
+  // 其中 74 票直接从「泰国已到仓」起步，中国段整段空白。
+  //
+  // 现在：把柜子**已经走过的每一个环节**都给这票货补一条轨迹，
+  // 时间尽量用柜子自己记的真实日期（封柜/开船/到港/清关放行），
+  // 没有对应日期的环节在前后两个已知时间之间按比例推算，备注标明是补记。
+  const now = new Date();
+  const flow = flowOf(container.transportMode);
+  const curIdx = flow.indexOf(container.currentStatus);
+
+  // ⚠️ 只补**柜子真的走过**的环节，不能把流程里排在前面的都补上。
+  // 实测踩过：柜子从「老挝边境已放行」直接推到「清关已放行」，跳过了「海关查验」，
+  // 但补记时按流程顺序把「海关查验」也补了 —— 等于给客户编造了没发生过的事。
+  // statusDates 记录的就是「真的推过的那几步」（2026-08-06 起有）。
+  let recordedDates: Record<string, string> = {};
+  try { recordedDates = container.statusDates ? JSON.parse(container.statusDates) : {}; } catch { recordedDates = {}; }
+  const recordedSteps = flow.filter((cs) => recordedDates[cs]);
+
+  // 「滞留 / 查验 / 延迟」这类是意外情况，没记录就绝不能凭空补
+  // 名单挪到 containers/status-flow.ts 了（2026-08-10），撤销状态那边也要用同一份
+  // 2026-08-13：名单改成按运输方式取，海运陆运各一份（见 status-flow.ts 的 neverGuessOf）
+  const NEVER_GUESS = neverGuessOf(container.transportMode);
+  const passed = recordedSteps.length > 0
+    ? recordedSteps
+    // 老柜子没有 statusDates（这个功能之前建的），只能按流程尽力补，但跳过意外状态
+    : (curIdx >= 0 ? flow.slice(0, curIdx + 1).filter((cs) => !NEVER_GUESS.has(cs)) : ["LOADING"]);
+
+  // 柜子身上真实记录过日期的节点，拿来当锚点。
+  // statusDates 是每次推进状态时记下的实际日期（2026-08-06 加的），最准；
+  // 另外几个老字段（封柜/开船/到港/清关放行）作为兜底。
+  const anchor: Record<string, Date | null> = {
+    LOADING: container.createdAt ?? null,
+    SEALED: container.sealedAt ?? container.loadingDate ?? null,
+    IN_TRANSIT: container.departureDate ?? null,
+    ARRIVED: container.ata ?? null,
+    CUSTOMS_CLEARED: container.customsClearedAt ?? null,
+  };
+  for (const [st, iso] of Object.entries(recordedDates)) {
+    const d = new Date(iso);
+    if (!Number.isNaN(d.getTime())) anchor[st] = d;
+  }
+
+  type Step = { containerStatus: string; shipmentStatus: string; at: Date | null };
+  const steps: Step[] = passed
+    .map((cs: string) => ({ containerStatus: cs, shipmentStatus: CONTAINER_TO_SHIPMENT_STATUS[cs] ?? "", at: anchor[cs] ?? null }))
+    // LOADING 不对应运单状态，跳过（2026-08-13 起 UNLOADING 已经有了，会被补记）
+    .filter((s: Step) => s.shipmentStatus);
+  // 柜子还在装柜中：至少给一条「已装柜」，否则这票货的轨迹会完全没有起点
+  if (steps.length === 0) steps.push({ containerStatus: "SEALED", shipmentStatus: "loaded", at: container.createdAt ?? now });
+
+  // 没有真实日期的环节：在前后两个已知时间之间按比例推算；最后一步用当前时间兜底
+  const firstAt = steps.find((s) => s.at)?.at ?? container.createdAt ?? now;
+  if (!steps[0]!.at) steps[0]!.at = firstAt;
+  if (!steps[steps.length - 1]!.at) steps[steps.length - 1]!.at = now;
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i]!.at) continue;
+    let prev = i - 1; while (prev >= 0 && !steps[prev]!.at) prev--;
+    let next = i + 1; while (next < steps.length && !steps[next]!.at) next++;
+    const a = steps[prev]?.at ?? firstAt;
+    const b = steps[next]?.at ?? now;
+    const span = b.getTime() - a.getTime();
+    steps[i]!.at = new Date(a.getTime() + Math.round((span * (i - prev)) / (next - prev)));
+  }
+  // 保证严格递增，免得同一秒的几条在界面上乱序
+  for (let i = 1; i < steps.length; i++) {
+    if (steps[i]!.at!.getTime() <= steps[i - 1]!.at!.getTime()) {
+      steps[i]!.at = new Date(steps[i - 1]!.at!.getTime() + 1000);
+    }
+  }
+
+  const finalStatus = steps[steps.length - 1]!.shipmentStatus;
+  /* 兜底（2026-10-23 安全审查 S3 复核，dsh 第 3 轮）：上面已按柜子当前状态挡了「派送中 / 已签收」的柜子，
+     但补轨迹走的是柜子的状态时间表 —— 老数据里时间表要是记过这两步，这里照样会算出派送中 / 已送达。加货永远不许写出这两种 */
+  if (finalStatus === "delivered" || finalStatus === "outForDelivery") {
+    throw new Error("这个柜子的状态记录里已经到了派送 / 签收那一步，不能再往里装货；请换一个柜子，或联系管理员核对这个柜子的状态");
+  }
+  /* 财务系统2 扣货名单（2026-11-19 第 9 期）：柜子已经在「预约派送」，加进来的货会直接补到预约派送 = 往外放货。
+     唛头在名单上就整个不装（事务一起撤），报错里写明按几点的名单；钱付了点「重新核对」后再装。 */
+  if (RELEASE_STATUSES.has(finalStatus) && finance2HoldsConfig()) { // 开关 off 时一条都不多查
+    const owner = await tx.order.findUnique({ where: { id: locked.orderId }, select: { clientId: true } });
+    // 按员工输的那张（母运单）判断、记日志：分装时新拆的子单号会跟着事务一起撤掉，记它查不到
+    holdNotice = (await assertReleasable(tx, [{
+      shipmentId: shipment.id,
+      trackingNo: locked.trackingNo,
+      parentTrackingNo: null,
+      customerMark: owner?.clientId ?? null,
+    }], { entry: "往预约派送的柜子加货", operatorId: auth.userId })).notice;
+  }
+  await tx.shipment.update({ where: { id: loadShipmentId }, data: { currentStatus: finalStatus, updatedAt: now } });
+
+  const partial = reqPieces < totalPkg ? `（分装 ${reqPieces}件）` : "";
+  const writtenMnf: Array<{ id: string; toStatus: string }> = [];
+  // 柜子已经不在装柜中、而且有推进账本（2026-09-17）：先单独写一条「装入柜子」（已装柜），后面每一步都是随柜补记、挂进账本。
+  // 原来最后一步那条同时当「装入柜子」，撤销那一步时它会跟着删，撤到底这票货一条「已装柜」都不剩（对抗测试 I/J 报的）。
+  // 没有账本的老柜子（上线前推的）照原来的写法：老路子撤销不删随柜补记，单独多写的补记会撤不掉、留在轨迹里跟柜子对不上。
+  const pushBatches = await tx.containerPushBatch.findMany({
+    where: { containerId, companyId: auth.companyId },
+    orderBy: { seq: "asc" },
+    select: { id: true, fromContainerStatus: true, toContainerStatus: true },
+  });
+  const boxAlreadyMoved = container.currentStatus !== "LOADING" && pushBatches.length > 0;
+  if (boxAlreadyMoved) {
+    await tx.statusLog.create({
+      data: {
+        id: `sl_mnf_${Date.now()}_load_${Math.random().toString(36).slice(2, 6)}`,
+        companyId: auth.companyId, shipmentId: loadShipmentId,
+        operatorId: auth.userId, operatorRole: auth.role, operatorName: auth.name ?? "",
+        fromStatus: "loaded", toStatus: "loaded",
+        remark: `装入柜子 ${container.containerNo}${partial}`,
+        nextStop: nextStopOf("SEALED", container.transportMode),
+        changedAt: new Date(firstAt.getTime() - 1000),
+      },
+    });
+  }
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i]!;
+    const isLast = i === steps.length - 1 && !boxAlreadyMoved;
+    const mnfLogId = `sl_mnf_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+    if (boxAlreadyMoved) writtenMnf.push({ id: mnfLogId, toStatus: s.shipmentStatus });
+    await tx.statusLog.create({
+      data: {
+        id: mnfLogId,
+        companyId: auth.companyId, shipmentId: loadShipmentId,
+        operatorId: auth.userId, operatorRole: auth.role, operatorName: auth.name ?? "",
+        fromStatus: i === 0 ? "loaded" : steps[i - 1]!.shipmentStatus,
+        toStatus: s.shipmentStatus,
+        // 最后一条是真的「刚装进柜子」，前面几条是随柜补上的，要标清楚别让人以为是实时记录
+        remark: isLast
+          ? `装入柜子 ${container.containerNo}${partial}`
+          : `${CONTAINER_STATUS_LABEL[s.containerStatus] ?? s.containerStatus}（随柜 ${container.containerNo} 补记）`,
+        // 默认下一站要按柜子的运输方式取，否则海运柜补出来的轨迹会写成
+        // 陆运的「广西凭祥出口」（2026-08-10 修，同一个病根三处都有）
+        nextStop: nextStopOf(s.containerStatus, container.transportMode),
+        changedAt: s.at!,
+      },
+    });
+  }
+  const syncStatus = finalStatus;
+
+  /**
+   * 2026-09-17（推进账本）：柜子已经推过的，把这票后装进来的货记进每一笔推进账本，撤销时它也跟着退。
+   * 状态从「第一笔账之前柜子的状态」开始按每一笔柜子状态顺下去；每一步的随柜补记挂上，撤销那一步时一起删。
+   * 「装入柜子」单独一条（上面 boxAlreadyMoved 那段），不挂任何一笔 —— 撤到底它也留着，货确实装进过这个柜。
+   */
+  {
+    const batches = pushBatches;
+    if (batches.length > 0) {
+      const used = new Set<string>();
+      // 起点：第一笔账之前柜子是什么状态，货就是什么状态（上线前已经在路上的柜子不能一律当「已装柜」）
+      let prevSt = CONTAINER_TO_SHIPMENT_STATUS[batches[0]!.fromContainerStatus] ?? "loaded";
+      const entryRows: Array<Record<string, unknown>> = [];
+      const stamp = Date.now();
+      for (const b of batches) {
+        const to = CONTAINER_TO_SHIPMENT_STATUS[b.toContainerStatus] ?? prevSt;
+        const rec = writtenMnf.find((w) => w.toStatus === to && !used.has(w.id));
+        if (rec) used.add(rec.id);
+        const attach = rec ? rec.id : null;
+        entryRows.push({
+          id: `cpe_${stamp}_${String(entryRows.length).padStart(5, "0")}_${Math.random().toString(36).slice(2, 6)}`,
+          companyId: auth.companyId,
+          batchId: b.id,
+          shipmentId: loadShipmentId,
+          fromStatus: prevSt,
+          toStatus: to,
+          statusLogId: attach,
+          kind: "late_add",
+        });
+        prevSt = to;
+      }
+      await tx.containerPushEntry.createMany({ data: entryRows as any });
+    }
+  }
+
+  // 同步父运单状态（2026-08-22 改成统一推算）
+  //
+  // ⚠️ 原来这里是「把父单直接写成本次子单的状态」，不看其它子单走到哪 ——
+  // 分柜后另一票子货还在更早的环节时，父单会被推快。
+  // 现在交给 syncParentStatusFromChildren：父单自己还有货就不动它，
+  // 货全在子单上时按**最慢的子单**推算。
+  if (loadShipmentId !== shipment.id) {
+    await syncParentStatusFromChildren(tx, locked.trackingNo, auth.companyId);
+  }
+
+  return { loadTrackingNo, isPartial: reqPieces < totalPkg, parentTrackingNo: locked.trackingNo, holdNotice, parentShipmentId: shipment.id, loadShipmentId };
+}
+
 export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
   // 装柜任务列表
   app.get("/staff/loading-manifests", async (req, res) => {
@@ -828,406 +1243,8 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     /** 扣货名单的提示（加货补到预约派送时才有；Codex 审查第 7 条） */
     let holdNotice: string | null = null;
     try {
-      const result = await prisma.$transaction(async (tx) => {
-      /**
-       * ⚠️⚠️ **锁序必须是【柜 → 运单】，而且柜子要锁完再读**（2026-08-28 补）。
-       *
-       * 「推进柜子状态」（containers/routes.ts ~426）是先锁柜再动运单；
-       * 这条路原来只锁运单、柜子只读不锁，两边方向相反会死锁。
-       *
-       * 更要紧的是**读的时机**：柜子信息（当前状态、运输方式、statusDates）
-       * 下面要拿来给这票新货**补历史轨迹**。锁之前读的话，
-       * 「推进柜子状态」可以在读完之后提交 —— 这票货就按柜子的**旧状态**补轨迹、
-       * 补出来的历史还少一截，而推进那条已经走完不会回头补，**永远是错的**。
-       * 所以：先锁，再读，读到的才是被锁保护住的那份。
-       */
-      await tx.$queryRaw`SELECT id FROM containers WHERE id = ${containerId} FOR UPDATE`;
-      const container = await tx.container.findFirst({ where: { id: containerId, companyId: auth.companyId } });
-      if (!container) throw new Error("装柜任务不存在");
-      /* 整柜的柜子不许再往里装货（2026-09-23 复核抓到）：
-         整柜是一个客户包的一整柜，塞进来的货会跟着它一路推到「已签收」，
-         柜内统计和整柜页面也会对不上。整柜的事都在「整柜管理」里做。 */
-      if (container.isFcl) throw new Error("这是整柜，不能再往里装货；整柜请到「整柜管理」里处理");
-      /* 「派送中 / 已签收」的柜子不许再装货（2026-10-23 安全审查 S3 复核，Codex 第 2 轮）：
-         下面会按柜子走过的环节给新货补轨迹，最后一步落在「已送达 / 派送中」—— 没有派送单、也没有签收照片。
-         这两步只归尾端派送按票推（推柜子也挡了）；线上停在这两步的只有 6 月以前推到「已签收」的 3 个老柜。按锁后的状态判断 */
-      if (LASTMILE_ONLY_CONTAINER_STATUSES.has(container.currentStatus)) {
-        throw new Error(`这个柜子已经「${CONTAINER_STATUS_LABEL[container.currentStatus] ?? container.currentStatus}」，不能再往里装货；请换一个还在路上或刚到仓的柜子`);
-      }
-
-      // 先锁再读，防并发 TOCTOU
-      const shipment = await tx.shipment.findFirst({
-        where: { trackingNo: body.trackingNo!.trim(), companyId: auth.companyId },
-      });
-      if (!shipment) throw new Error("未找到该运单号");
-
-      /* 先对订单拿 KEY SHARE，再锁运单（2026-10-08 模拟数据测试）：下面插子单时外键本来就要对这张订单拿 KEY SHARE，
-         原来是「锁运单 → 插子单才拿订单」，跟删运单（admin/orders/delete：订单 FOR UPDATE → 运单）反着，
-         两人同时操作同一张单 PostgreSQL 判死锁（实测 30 次 12 次）。提前拿，锁序就成了全系统统一的「订单 → 运单」；
-         KEY SHARE 不挡改单 / 收货的 FOR NO KEY UPDATE，只跟删单排队。
-         ⚠️ 整柜的单要在拿订单锁**之前**先挡掉：改 / 删整柜的锁序是「柜 → 运单 → 订单（FOR UPDATE）」，
-         这里先拿订单再等运单会跟它们反着。整柜的运单都是建整柜时新插的，不会半路变成整柜，所以锁前这一道就够；下面锁后照样再判一次 */
-      const fclEarly = await tx.shipmentContainerItem.findFirst({
-        where: { shipmentId: shipment.id, container: { isFcl: true } },
-        select: { id: true },
-      });
-      if (fclEarly) throw new Error(FCL_BLOCKED_MESSAGE);
-      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${shipment.orderId} FOR KEY SHARE`;
-      await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${shipment.id} FOR UPDATE`;
-      const locked = await tx.shipment.findUnique({
-        where: { id: shipment.id },
-        select: { trackingNo: true, currentStatus: true, packageCount: true, volumeM3: true, parentTrackingNo: true, orderId: true, batchNo: true, packageUnit: true, weightKg: true, transportMode: true, domesticTrackingNo: true, warehouseId: true, itemName: true,
-          order: { select: { transportMode: true } } },
-      });
-      if (!locked) throw new Error("未找到该运单号");
-      /* 锁前按号读到的这张单，等锁期间可能被同事改了号（2026-10-08 模拟数据测试第 2 轮，第 28 条「锁后重读」）：
-         原来锁后重读不读 trackingNo，下面查子单、起子单号、写 parentTrackingNo、同步父单全用锁前那份旧号 ——
-         改号先提交的话，插出一张挂在旧号 X 下面的子单（X 已经不存在），父单 Y 的件数却被扣了；之后卸柜按旧号找不到父单，件数永久丢。
-         号变了就不装：员工刷新后按新号重装。下面建子单 / 扣父单用到的字段也一律用锁里读到的 locked.*，不用锁前那份 */
-      if (locked.trackingNo !== shipment.trackingNo) {
-        throw new Error(`这张运单刚刚被改了单号（现在是 ${locked.trackingNo}），请刷新后按新单号再装柜；本次没有装柜`);
-      }
-      if (locked.parentTrackingNo) throw new Error("子运单不能再次装柜，请使用父运单号");
-      /* 整柜的运单不许装进别的柜（2026-09-23 复核抓到）：
-         它是父单，上面那道只拦子单拦不住它；装进来会拆出子单、
-         把整柜的件数方数重量扣走，客户那边的整柜就对不上了。 */
-      const inFcl = await tx.shipmentContainerItem.findFirst({
-        where: { shipmentId: shipment.id, container: { isFcl: true } },
-        select: { id: true },
-      });
-      if (inFcl) throw new Error(FCL_BLOCKED_MESSAGE);
-      /**
-       * ⚠️ 终态运单不许再装柜（2026-08-31 补）。
-       * 员工批量粘贴运单号时手滑输错一个（比如输成上个月已签收的单），
-       * 原来这里照单全收：切出子单塞进柜子，客户看到的状态从「已签收」
-       * 倒退回「已装柜」，已取消的废货也被算进柜子的件数方数。
-       * 管理员端老装柜接口（containers/routes.ts ~857）早就有这道拦截，
-       * 名单和它保持一致；用锁内重读的 currentStatus 判断（CLAUDE.md 第 28 条）。
-       */
-      const TERMINAL_ZH: Record<string, string> = { delivered: "已签收", returned: "已退回", cancelled: "已取消", exception: "异常" };
-      if (isOriginTransferStatus(locked.currentStatus)) throw new Error(TRANSFER_LOCKED_MESSAGE);
-      if (TERMINAL_ZH[locked.currentStatus]) {
-        throw new Error(`这张单已经「${TERMINAL_ZH[locked.currentStatus]}」，已完结的运单不能再装柜`);
-      }
-      /* 2026-10-06「待入库」不许装柜：到货通知转过来、资料还没补全的货（老板定的流程是补全后转正式运单才算入库）。
-         它不在流程表里，柜子推进本来就推不动它；这里是装柜这一步的闸，同样用锁内重读的状态判断。 */
-      if (locked.currentStatus === "pendingInbound") {
-        throw new Error("这票货还是「待入库」（资料没补全），请先到「到货通知」里补全资料、转成正式运单再装柜");
-      }
-      // 柜和父单已锁，拆子单、扣件数和写轨迹前强制核对。不接受前端传来的运输方式或放行标记。
-      const shipmentMode = locked.transportMode ?? locked.order.transportMode;
-      const modeProblem = loadingModeProblem(container.transportMode, shipmentMode);
-      if (modeProblem) throw new BusinessError(locked.trackingNo + "：" + modeProblem + "，本次没有装柜", 409, "VALIDATION_ERROR");
-      const totalPkg = locked?.packageCount ?? 0;
-      const reqPieces = typeof body.pieceCount === "number" && body.pieceCount > 0 ? body.pieceCount : totalPkg;
-      if (reqPieces > totalPkg) throw new Error(`装柜件数(${reqPieces})超过运单总件数(${totalPkg})`);
-
-      /**
-       * ⚠️⚠️ 这里的 vol / weight 必须是**父单当前剩下的**，不是原始总量。
-       *
-       * 2026-08-22 修复的 bug：分柜时件数会从父单扣掉（`packageCount - reqPieces`），
-       * **但体积和重量以前从来不扣**。于是第二次分柜时算式变成
-       *   childVolume = 原始总体积 × 本次件数 ÷ 剩余件数
-       * 剩余件数已经变小、分子却还是整票的体积 —— 分母减了分子不减。
-       *
-       * 生产实测样本 GZ260801300（客户报 233 件、每件 45×43×32 = 0.06192 方）：
-       *   第一次拆 212 件 → 14.427 × 212/233 = 13.127 方 ✅ 对
-       *   第二次拆  21 件 → 14.427 ×  21/ 21 = 14.427 方 ❌ 应为 1.300 方
-       * 21 件货被记成了整票 233 件的体积，这个数还写进了柜子的已装体积。
-       * 全库核查：36 张运单多算、累计 166.474 方、涉及 20 个柜子
-       *（最严重的 FFAU7779699 系统认为装 38.38 方，实际只有 9.19 方）。
-       *
-       * 重量同理：以前直接 `weightKg: shipment.weightKg` 把整票重量复制给每个子单。
-       *
-       * 修法：拆的时候父单同步扣减体积和重量，下一次分柜自然按剩余的算。
-       */
-      const vol = locked?.volumeM3 ? Number(locked.volumeM3) : 0;
-      /* 体积没填（null）要跟「0 方」分开（2026-09-29 Codex 全系统检查）：原来一装柜，
-         父单、子单都被写成 0，「还没量」和「量了是 0」从此分不清。没填的：子单也留空、父单不动；
-         只有柜内记录那一列不许空，照旧记 0（柜子的已装方数本来就只能算量过的）。 */
-      const volUnknown = locked?.volumeM3 == null;
-      const weight = locked?.weightKg != null ? Number(locked.weightKg) : null;
-      if (reqPieces === 0) throw new Error("装柜件数不能为0");
-
-      let loadShipmentId = shipment.id;
-      let loadTrackingNo = locked.trackingNo;
-      // 这一票实际装进柜子的体积 —— 由下面切分子单时算出，装柜记录直接复用同一个数
-      let childVolumeForItem = 0;
-
-      // 全部走子运单，不再区分部分装/全部装
-      {
-        const children = await tx.shipment.findMany({
-          where: { parentTrackingNo: locked.trackingNo, companyId: auth.companyId },
-          select: { trackingNo: true },
-          orderBy: { trackingNo: "asc" },
-        });
-        let nextSeq = 1;
-        for (const c of children) {
-          const match = c.trackingNo.match(/-(\d+)$/);
-          if (match) { const n = parseInt(match[1]); if (n >= nextSeq) nextSeq = n + 1; }
-        }
-        const childTrackingNo = `${locked.trackingNo}-${nextSeq}`;
-        // 子单 id 补随机后缀（2026-08-31）：只用毫秒时间戳的话，两个员工同一毫秒
-        // 各自装柜会撞出一模一样的 id，后写的整单回滚报数据库错。
-        // 写法对齐同文件的 sci_ / 运单模块拆单的 s_（shipments/routes.ts 的手工分柜路由（2026-08-31 已删，见该文件注释）当年的同款写法）。
-        const childId = `s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        // 按「父单当前剩余」的比例切分；全部拆完时直接给剩余量，避免除法留下零头
-        const childVolume: number = reqPieces === totalPkg
-          ? Number(vol.toFixed(3))
-          : Number(((vol * reqPieces) / totalPkg).toFixed(3));
-        const childWeight = weight == null
-          ? null
-          : (reqPieces === totalPkg ? Number(weight.toFixed(2)) : Number(((weight * reqPieces) / totalPkg).toFixed(2)));
-
-        try {
-          await tx.shipment.create({
-            data: {
-              id: childId, companyId: auth.companyId, orderId: locked.orderId,
-              trackingNo: childTrackingNo, parentTrackingNo: locked.trackingNo,
-              batchNo: locked.batchNo, currentStatus: "loaded",
-              packageCount: reqPieces, packageUnit: locked.packageUnit,
-              weightKg: childWeight, volumeM3: volUnknown ? null : childVolume,
-              transportMode: shipmentMode, domesticTrackingNo: locked.domesticTrackingNo,
-              warehouseId: locked.warehouseId, itemName: locked.itemName,
-            },
-          });
-        } catch (e: any) {
-          /* 子单号被一张普通运单占着（员工手填过「X-1」这种号，建单不拦这个格式；2026-10-08 模拟数据测试第 2 轮）：
-             原来撞唯一约束抛 Prisma 原错 → 外层按 500「服务器繁忙」，员工不知道是号撞了、一直重试。翻成能照做的一句 */
-          if (e?.code === "P2002" && /tracking/i.test(String(e?.meta?.target ?? ""))) {
-            throw new Error(`拆出来的子单号 ${childTrackingNo} 已经被另一张运单占用了，请先核对那张单（改号或删掉）再装柜；本次没有装柜`);
-          }
-          throw e;
-        }
-
-        // 父单同步扣减：件数、体积、重量三样一起减，缺一样下次分柜就会算错
-        await tx.shipment.update({
-          where: { id: shipment.id },
-          data: {
-            packageCount: totalPkg - reqPieces,
-            ...(volUnknown ? {} : { volumeM3: Number((vol - childVolume).toFixed(3)) }),
-            ...(weight == null || childWeight == null
-              ? {}
-              : { weightKg: Number((weight - childWeight).toFixed(2)) }),
-            updatedAt: new Date(),
-          },
-        });
-
-        loadShipmentId = childId;
-        loadTrackingNo = childTrackingNo;
-        childVolumeForItem = childVolume;
-      }
-
-      // 装柜
-      const existing = await tx.shipmentContainerItem.findFirst({
-        where: { containerId, shipmentId: loadShipmentId },
-      });
-      if (existing) throw new Error("该运单已在本柜中");
-
-      const loadPieces = reqPieces;
-      // 装柜体积直接用上面切好的子单体积 —— 同一个数不要再算第二遍，
-      // 以前这里重复了一次同样的错误算式（分母是剩余件数、分子是原始体积）
-      const loadVolume = childVolumeForItem;
-      const itemId = `sci_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      try {
-        await tx.shipmentContainerItem.create({
-          data: { id: itemId, containerId, shipmentId: loadShipmentId, loadedVolumeM3: loadVolume, loadedPieceCount: loadPieces },
-        });
-      } catch (e: any) {
-        if (e?.code === "P2002") throw new Error("该运单已在本柜中");
-        throw e;
-      }
-
-      // ===== 状态同步 + 随柜补记轨迹（2026-08-06）=====
-      //
-      // 为什么要补记：柜子经常是**事后补建**的 —— 货已经到泰国仓了，员工才在系统里
-      // 建柜、把运单装进去。原来这里只写一条「当前状态」的轨迹，前面的装柜、发车、
-      // 过口岸、清关在系统里对这票货从未存在过。
-      // 生产实测：有轨迹的 515 票里 242 票（47%）轨迹是从半路开始的，
-      // 其中 74 票直接从「泰国已到仓」起步，中国段整段空白。
-      //
-      // 现在：把柜子**已经走过的每一个环节**都给这票货补一条轨迹，
-      // 时间尽量用柜子自己记的真实日期（封柜/开船/到港/清关放行），
-      // 没有对应日期的环节在前后两个已知时间之间按比例推算，备注标明是补记。
-      const now = new Date();
-      const flow = flowOf(container.transportMode);
-      const curIdx = flow.indexOf(container.currentStatus);
-
-      // ⚠️ 只补**柜子真的走过**的环节，不能把流程里排在前面的都补上。
-      // 实测踩过：柜子从「老挝边境已放行」直接推到「清关已放行」，跳过了「海关查验」，
-      // 但补记时按流程顺序把「海关查验」也补了 —— 等于给客户编造了没发生过的事。
-      // statusDates 记录的就是「真的推过的那几步」（2026-08-06 起有）。
-      let recordedDates: Record<string, string> = {};
-      try { recordedDates = container.statusDates ? JSON.parse(container.statusDates) : {}; } catch { recordedDates = {}; }
-      const recordedSteps = flow.filter((cs) => recordedDates[cs]);
-
-      // 「滞留 / 查验 / 延迟」这类是意外情况，没记录就绝不能凭空补
-      // 名单挪到 containers/status-flow.ts 了（2026-08-10），撤销状态那边也要用同一份
-      // 2026-08-13：名单改成按运输方式取，海运陆运各一份（见 status-flow.ts 的 neverGuessOf）
-      const NEVER_GUESS = neverGuessOf(container.transportMode);
-      const passed = recordedSteps.length > 0
-        ? recordedSteps
-        // 老柜子没有 statusDates（这个功能之前建的），只能按流程尽力补，但跳过意外状态
-        : (curIdx >= 0 ? flow.slice(0, curIdx + 1).filter((cs) => !NEVER_GUESS.has(cs)) : ["LOADING"]);
-
-      // 柜子身上真实记录过日期的节点，拿来当锚点。
-      // statusDates 是每次推进状态时记下的实际日期（2026-08-06 加的），最准；
-      // 另外几个老字段（封柜/开船/到港/清关放行）作为兜底。
-      const anchor: Record<string, Date | null> = {
-        LOADING: container.createdAt ?? null,
-        SEALED: container.sealedAt ?? container.loadingDate ?? null,
-        IN_TRANSIT: container.departureDate ?? null,
-        ARRIVED: container.ata ?? null,
-        CUSTOMS_CLEARED: container.customsClearedAt ?? null,
-      };
-      for (const [st, iso] of Object.entries(recordedDates)) {
-        const d = new Date(iso);
-        if (!Number.isNaN(d.getTime())) anchor[st] = d;
-      }
-
-      type Step = { containerStatus: string; shipmentStatus: string; at: Date | null };
-      const steps: Step[] = passed
-        .map((cs: string) => ({ containerStatus: cs, shipmentStatus: CONTAINER_TO_SHIPMENT_STATUS[cs] ?? "", at: anchor[cs] ?? null }))
-        // LOADING 不对应运单状态，跳过（2026-08-13 起 UNLOADING 已经有了，会被补记）
-        .filter((s: Step) => s.shipmentStatus);
-      // 柜子还在装柜中：至少给一条「已装柜」，否则这票货的轨迹会完全没有起点
-      if (steps.length === 0) steps.push({ containerStatus: "SEALED", shipmentStatus: "loaded", at: container.createdAt ?? now });
-
-      // 没有真实日期的环节：在前后两个已知时间之间按比例推算；最后一步用当前时间兜底
-      const firstAt = steps.find((s) => s.at)?.at ?? container.createdAt ?? now;
-      if (!steps[0]!.at) steps[0]!.at = firstAt;
-      if (!steps[steps.length - 1]!.at) steps[steps.length - 1]!.at = now;
-      for (let i = 0; i < steps.length; i++) {
-        if (steps[i]!.at) continue;
-        let prev = i - 1; while (prev >= 0 && !steps[prev]!.at) prev--;
-        let next = i + 1; while (next < steps.length && !steps[next]!.at) next++;
-        const a = steps[prev]?.at ?? firstAt;
-        const b = steps[next]?.at ?? now;
-        const span = b.getTime() - a.getTime();
-        steps[i]!.at = new Date(a.getTime() + Math.round((span * (i - prev)) / (next - prev)));
-      }
-      // 保证严格递增，免得同一秒的几条在界面上乱序
-      for (let i = 1; i < steps.length; i++) {
-        if (steps[i]!.at!.getTime() <= steps[i - 1]!.at!.getTime()) {
-          steps[i]!.at = new Date(steps[i - 1]!.at!.getTime() + 1000);
-        }
-      }
-
-      const finalStatus = steps[steps.length - 1]!.shipmentStatus;
-      /* 兜底（2026-10-23 安全审查 S3 复核，dsh 第 3 轮）：上面已按柜子当前状态挡了「派送中 / 已签收」的柜子，
-         但补轨迹走的是柜子的状态时间表 —— 老数据里时间表要是记过这两步，这里照样会算出派送中 / 已送达。加货永远不许写出这两种 */
-      if (finalStatus === "delivered" || finalStatus === "outForDelivery") {
-        throw new Error("这个柜子的状态记录里已经到了派送 / 签收那一步，不能再往里装货；请换一个柜子，或联系管理员核对这个柜子的状态");
-      }
-      /* 财务系统2 扣货名单（2026-11-19 第 9 期）：柜子已经在「预约派送」，加进来的货会直接补到预约派送 = 往外放货。
-         唛头在名单上就整个不装（事务一起撤），报错里写明按几点的名单；钱付了点「重新核对」后再装。 */
-      if (RELEASE_STATUSES.has(finalStatus) && finance2HoldsConfig()) { // 开关 off 时一条都不多查
-        const owner = await tx.order.findUnique({ where: { id: locked.orderId }, select: { clientId: true } });
-        // 按员工输的那张（母运单）判断、记日志：分装时新拆的子单号会跟着事务一起撤掉，记它查不到
-        holdNotice = (await assertReleasable(tx, [{
-          shipmentId: shipment.id,
-          trackingNo: locked.trackingNo,
-          parentTrackingNo: null,
-          customerMark: owner?.clientId ?? null,
-        }], { entry: "往预约派送的柜子加货", operatorId: auth.userId })).notice;
-      }
-      await tx.shipment.update({ where: { id: loadShipmentId }, data: { currentStatus: finalStatus, updatedAt: now } });
-
-      const partial = reqPieces < totalPkg ? `（分装 ${reqPieces}件）` : "";
-      const writtenMnf: Array<{ id: string; toStatus: string }> = [];
-      // 柜子已经不在装柜中、而且有推进账本（2026-09-17）：先单独写一条「装入柜子」（已装柜），后面每一步都是随柜补记、挂进账本。
-      // 原来最后一步那条同时当「装入柜子」，撤销那一步时它会跟着删，撤到底这票货一条「已装柜」都不剩（对抗测试 I/J 报的）。
-      // 没有账本的老柜子（上线前推的）照原来的写法：老路子撤销不删随柜补记，单独多写的补记会撤不掉、留在轨迹里跟柜子对不上。
-      const pushBatches = await tx.containerPushBatch.findMany({
-        where: { containerId, companyId: auth.companyId },
-        orderBy: { seq: "asc" },
-        select: { id: true, fromContainerStatus: true, toContainerStatus: true },
-      });
-      const boxAlreadyMoved = container.currentStatus !== "LOADING" && pushBatches.length > 0;
-      if (boxAlreadyMoved) {
-        await tx.statusLog.create({
-          data: {
-            id: `sl_mnf_${Date.now()}_load_${Math.random().toString(36).slice(2, 6)}`,
-            companyId: auth.companyId, shipmentId: loadShipmentId,
-            operatorId: auth.userId, operatorRole: auth.role, operatorName: auth.name ?? "",
-            fromStatus: "loaded", toStatus: "loaded",
-            remark: `装入柜子 ${container.containerNo}${partial}`,
-            nextStop: nextStopOf("SEALED", container.transportMode),
-            changedAt: new Date(firstAt.getTime() - 1000),
-          },
-        });
-      }
-      for (let i = 0; i < steps.length; i++) {
-        const s = steps[i]!;
-        const isLast = i === steps.length - 1 && !boxAlreadyMoved;
-        const mnfLogId = `sl_mnf_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
-        if (boxAlreadyMoved) writtenMnf.push({ id: mnfLogId, toStatus: s.shipmentStatus });
-        await tx.statusLog.create({
-          data: {
-            id: mnfLogId,
-            companyId: auth.companyId, shipmentId: loadShipmentId,
-            operatorId: auth.userId, operatorRole: auth.role, operatorName: auth.name ?? "",
-            fromStatus: i === 0 ? "loaded" : steps[i - 1]!.shipmentStatus,
-            toStatus: s.shipmentStatus,
-            // 最后一条是真的「刚装进柜子」，前面几条是随柜补上的，要标清楚别让人以为是实时记录
-            remark: isLast
-              ? `装入柜子 ${container.containerNo}${partial}`
-              : `${CONTAINER_STATUS_LABEL[s.containerStatus] ?? s.containerStatus}（随柜 ${container.containerNo} 补记）`,
-            // 默认下一站要按柜子的运输方式取，否则海运柜补出来的轨迹会写成
-            // 陆运的「广西凭祥出口」（2026-08-10 修，同一个病根三处都有）
-            nextStop: nextStopOf(s.containerStatus, container.transportMode),
-            changedAt: s.at!,
-          },
-        });
-      }
-      const syncStatus = finalStatus;
-
-      /**
-       * 2026-09-17（推进账本）：柜子已经推过的，把这票后装进来的货记进每一笔推进账本，撤销时它也跟着退。
-       * 状态从「第一笔账之前柜子的状态」开始按每一笔柜子状态顺下去；每一步的随柜补记挂上，撤销那一步时一起删。
-       * 「装入柜子」单独一条（上面 boxAlreadyMoved 那段），不挂任何一笔 —— 撤到底它也留着，货确实装进过这个柜。
-       */
-      {
-        const batches = pushBatches;
-        if (batches.length > 0) {
-          const used = new Set<string>();
-          // 起点：第一笔账之前柜子是什么状态，货就是什么状态（上线前已经在路上的柜子不能一律当「已装柜」）
-          let prevSt = CONTAINER_TO_SHIPMENT_STATUS[batches[0]!.fromContainerStatus] ?? "loaded";
-          const entryRows: Array<Record<string, unknown>> = [];
-          const stamp = Date.now();
-          for (const b of batches) {
-            const to = CONTAINER_TO_SHIPMENT_STATUS[b.toContainerStatus] ?? prevSt;
-            const rec = writtenMnf.find((w) => w.toStatus === to && !used.has(w.id));
-            if (rec) used.add(rec.id);
-            const attach = rec ? rec.id : null;
-            entryRows.push({
-              id: `cpe_${stamp}_${String(entryRows.length).padStart(5, "0")}_${Math.random().toString(36).slice(2, 6)}`,
-              companyId: auth.companyId,
-              batchId: b.id,
-              shipmentId: loadShipmentId,
-              fromStatus: prevSt,
-              toStatus: to,
-              statusLogId: attach,
-              kind: "late_add",
-            });
-            prevSt = to;
-          }
-          await tx.containerPushEntry.createMany({ data: entryRows as any });
-        }
-      }
-
-      // 同步父运单状态（2026-08-22 改成统一推算）
-      //
-      // ⚠️ 原来这里是「把父单直接写成本次子单的状态」，不看其它子单走到哪 ——
-      // 分柜后另一票子货还在更早的环节时，父单会被推快。
-      // 现在交给 syncParentStatusFromChildren：父单自己还有货就不动它，
-      // 货全在子单上时按**最慢的子单**推算。
-      if (loadShipmentId !== shipment.id) {
-        await syncParentStatusFromChildren(tx, locked.trackingNo, auth.companyId);
-      }
-
-      return { loadTrackingNo, isPartial: reqPieces < totalPkg, parentTrackingNo: locked.trackingNo };
-    });
+      const result = await prisma.$transaction((tx) => loadShipmentIntoContainer(tx, auth, containerId, body.trackingNo!, body.pieceCount));
+      holdNotice = result.holdNotice;
 
     ok(res, {
       message: "运单已添加到装柜",
