@@ -169,8 +169,8 @@ async function putItem(auth: Auth, preloadId: string, trackingNo: string, pieces
     if (problem) throw new BusinessError(problem);
     const others = await othersFor(tx, auth.companyId, s.id, p.id);
     const want = pieces ?? availablePieces(s.packageCount, others);
-    const short = piecesProblem(Math.max(want, 1), s.packageCount, others);
-    if (want <= 0 || short) throw new BusinessError(short ?? "这票货已经没有可预装的箱数了");
+    const short = piecesProblem(want, s.packageCount, others);
+    if (short) throw new BusinessError(short);
     const existing = await tx.containerPreloadItem.findUnique({ where: { preloadId_shipmentId: { preloadId: p.id, shipmentId: s.id } }, select: { id: true } });
     if (existing) {
       await tx.containerPreloadItem.update({ where: { id: existing.id }, data: { pieces: want } });

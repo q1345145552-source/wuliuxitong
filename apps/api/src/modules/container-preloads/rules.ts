@@ -63,11 +63,14 @@ export function availablePieces(remaining: number | null, others: ReadonlyArray<
   return Math.max(0, (remaining ?? 0) - reservedTotal(others));
 }
 
-/** 想放 want 箱行不行：不行就返回说明（写清还剩几箱、哪几张清单占了几箱） */
+/**
+ * 想放 want 箱行不行：不行就返回说明（写清还剩几箱、哪几张清单占了几箱）。
+ * want 是 0 = 员工没填箱数、这张清单一箱都放不了（放运单时不填箱数就按最多能放的算），同样要说明。
+ */
 export function piecesProblem(want: number, remaining: number | null, others: ReadonlyArray<OtherReservation>): string | null {
   const left = remaining ?? 0;
   const can = availablePieces(remaining, others);
-  if (want <= can) return null;
+  if (want > 0 && want <= can) return null;
   const taken = others.length
     ? `，别的预装清单已经占了 ${reservedTotal(others)} 箱（${others.map((o) => `${o.preloadNo} ${o.pieces} 箱`).join("、")}）`
     : "";
