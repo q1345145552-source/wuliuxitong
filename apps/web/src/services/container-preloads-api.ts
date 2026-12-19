@@ -121,7 +121,7 @@ export function cancelPreload(id: string): Promise<{ message: string }> {
 
 /**
  * 确认装柜：票多的时候要装一阵子，不走 30 秒就掐断的 apiRequest（掐断了后台照样会装完，员工却看到「超时」）。
- * 后台事务最多 50 秒、排队等连接最多 5 秒（线上 nginx 默认 60 秒断开，要在它之前回话），这里等到 75 秒。
+ * 后台：等连接最多 3 秒、事务最多 40 秒、每次等锁最多 5 秒、每一句最多 10 秒（最坏约 53 秒，线上 nginx 默认 60 秒断开前一定回话），这里等到 75 秒。
  * 真等不到就让员工刷新看清单状态，不让他再点一次。expectedItems = 屏幕上的清单（每行 id + 箱数），后台对不上就不装。
  */
 export async function confirmPreload(id: string, input: { containerNo: string; carrierInfo?: string; expectedItems: Array<{ id: string; pieces: number }> }): Promise<PreloadConfirmResult> {

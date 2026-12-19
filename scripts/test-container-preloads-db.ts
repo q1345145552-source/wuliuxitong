@@ -335,7 +335,7 @@ async function main(): Promise<void> {
     console.log("【确认装柜】");
     await test("C1 确认装柜：建柜、按清单拆子单装进去（父单扣剩、子单已装柜、有轨迹）、清单标已装柜；报关资料带过去、清单那份变只读", async () => {
       const s6 = await seed({ pieces: 10, products: [{ boxes: 6, name: "杯子" }, { boxes: 4, name: "盘子" }], image: true });
-      const s7 = await seed({ pieces: 4 });
+      const s7 = await seed({ pieces: 4, image: true });
       const pre = await newPreload();
       await put(pre.id, [{ trackingNo: s6.trackingNo, pieces: 6 }, { trackingNo: s7.trackingNo }]);
       // 清单上先做报关资料：杯子 6 箱、材质塑料
@@ -344,6 +344,7 @@ async function main(): Promise<void> {
       const form = structuredClone(sheet.form);
       form.bills[0].lines[0].boxes = "6"; form.bills[0].lines[1].boxes = "0";
       form.bills[0].lines[0].material = "塑料"; form.bills[0].lines[0].photo = s6.imageId;
+      form.bills[1].lines[0].photo = s7.imageId;
       const saved = await must("POST /staff/customs-sheets/save", STAFF, { form, note: "按装箱单 T1", baseVersion: 0, sourceHash: sheet.sourceHash, reviewed: false }, { preload: pre.id });
       assert.equal(saved.version, 1);
 
@@ -368,7 +369,11 @@ async function main(): Promise<void> {
       assert.match(boxSheet.history[0].note, new RegExp(`确认装柜时从预装清单 ${pre.preloadNo} 第 1 版带入`));
       const b6 = boxSheet.form.bills.find((_: Row, i: number) => boxSheet.source.bills[i].shipmentNo === `${s6.trackingNo}-1`);
       assert.deepEqual([b6.reference, b6.lines[0].boxes, b6.lines[0].material, b6.lines[0].photo], [`${s6.trackingNo}-1`, "6", "塑料", s6.imageId]);
-      assert.equal(await pm.customsSheetPhoto.count({ where: { companyId: CO, sheetKind: "container", sheetId: r.containerId } }), 1, "配图留档也抄过去了");
+      assert.equal(await pm.customsSheetPhoto.count({ where: { companyId: CO, sheetKind: "container", sheetId: r.containerId } }), 2, "两张配图留档都抄过去了");
+      for (const imageId of [s6.imageId!, s7.imageId!]) {
+        const photo = await must("GET /staff/customs-sheets/photo", STAFF, undefined, { id: r.containerId, version: "1", imageId });
+        assert.deepEqual([photo.mime, photo.base64], ["image/png", PNG], `${imageId} 读回来的图对不上`);
+      }
       // 清单那份只读
       const after = await must("GET /staff/customs-sheets", STAFF, undefined, { preload: pre.id });
       assert.deepEqual([after.sheet.editable, after.sheet.containerNo], [false, no]);
@@ -472,6 +477,7 @@ async function main(): Promise<void> {
       v2form.bills[mi].lines[0].boxes = "5";
       const v2 = await must("POST /staff/customs-sheets/save", STAFF, { form: v2form, note: "核对过", baseVersion: 1, sourceHash: now.sourceHash, reviewed: true }, { id: r.containerId });
       assert.deepEqual([v2.version, v2.stale], [2, false]);
+      assert.ok(!("omitted" in v2), "员工核对后存的新版本不带缺票标记");
     });
 
     await test("C10 确认装柜等锁有头（数据库自己的等锁上限，Prisma 的时限打断不了等锁的那一句）：别的事务一直锁着清单里的一票，确认装柜几秒内回 409、一票不装，不会拖过 nginx 的 60 秒（dsh 第 2 轮必须修）", async () => {
@@ -483,11 +489,14 @@ async function main(): Promise<void> {
       const gate = new Promise<void>((r) => { release = r; });
       // 最多锁 20 秒就自己放：没有等锁上限时确认装柜会一直等，这里让它变成「等了 20 秒」的红灯，而不是把整个测试卡死
       const deadline = setTimeout(() => release(), 20_000);
+      let gotLock!: () => void;
+      const locked = new Promise<void>((r) => { gotLock = r; });
       const hold = prisma.$transaction(async (tx: any) => {
         await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${y.id} FOR UPDATE`;
+        gotLock(); // 真拿到锁了才让确认装柜出发（不赌 200 毫秒，机器忙时也不会假红）
         await gate;
       }, { timeout: 60_000 });
-      await new Promise((r) => setTimeout(r, 200));
+      await locked;
       const t0 = Date.now();
       const r = await call("POST /staff/container-preloads/confirm", STAFF, { containerNo: no }, { id: pre.id });
       const waited = Date.now() - t0;
@@ -500,6 +509,27 @@ async function main(): Promise<void> {
       assert.equal(await pm.container.count({ where: { containerNo: no } }), 0);
       assert.deepEqual([await pkg(x.id), await pkg(y.id)], [2, 2]);
       assert.equal((await pm.containerPreload.findUnique({ where: { id: pre.id } })).status, "open");
+    });
+
+    await test("C6b 缺票的那一版：缺的票后来不在柜里了（卸走），柜里的货跟这一版一模一样 → 当「当前资料」就是完整的、不再标缺票、能导出；当历史版本看照旧标缺票（dsh 第 3 轮）", async () => {
+      const multi = await seed({ pieces: 10, products: [{ boxes: 6, name: "杯子" }, { boxes: 4, name: "盘子" }] });
+      const single = await seed({ pieces: 3 });
+      const pre = await newPreload();
+      await put(pre.id, [{ trackingNo: multi.trackingNo, pieces: 6 }, { trackingNo: single.trackingNo }]);
+      const sheet = await must("GET /staff/customs-sheets", STAFF, undefined, { preload: pre.id });
+      const form = structuredClone(sheet.form);
+      form.bills[0].lines[0].boxes = "6"; form.bills[0].lines[1].boxes = "0";
+      await must("POST /staff/customs-sheets/save", STAFF, { form, note: "预排", baseVersion: 0, sourceHash: sheet.sourceHash, reviewed: false }, { preload: pre.id });
+      await put(pre.id, [{ trackingNo: multi.trackingNo, pieces: 5 }]);
+      const r = await must("POST /staff/container-preloads/confirm", STAFF, { containerNo: uniq("BOX") }, { id: pre.id });
+      assert.deepEqual(r.customs.reset, [`${multi.trackingNo}-1`]);
+      // 缺的那票的柜内记录没了（跟卸柜一样，柜里只剩带过来的那票）
+      const kid = await pm.shipment.findFirst({ where: { trackingNo: `${multi.trackingNo}-1` }, select: { id: true } });
+      await pm.shipmentContainerItem.deleteMany({ where: { containerId: r.containerId, shipmentId: kid.id } });
+      const now = await must("GET /staff/customs-sheets", STAFF, undefined, { id: r.containerId });
+      assert.deepEqual([now.version, now.stale, now.omitted], [1, false, undefined], "当前资料：完整，不标缺票");
+      const v1 = await must("GET /staff/customs-sheets", STAFF, undefined, { id: r.containerId, version: "1" });
+      assert.deepEqual(v1.omitted, [`${multi.trackingNo}-1`], "历史版本照旧标缺票");
     });
 
     await test("C7 报关资料保存撞上同时在改这张清单（RepeatableRead 锁到刚被别人改过的行）：回 409 请重新读取，不是 500（dsh 第 1 轮）", async () => {

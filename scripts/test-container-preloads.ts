@@ -148,10 +148,18 @@ check("W5 确认装柜的时限：等连接 3 秒 + 事务 40 秒 + 数据库自
   assert.match(api, /SET LOCAL lock_timeout = '5s'/);
   assert.match(api, /SET LOCAL statement_timeout = '10s'/);
   const tx = api.slice(api.indexOf("const result = await prisma.$transaction(async (tx) => {"));
-  assert.match(tx, /^const result = await prisma\.\$transaction\(async \(tx\) => \{\n\s+await limitWaits\(tx\);\n\s+const p = await lockOpenPreload/, "等锁上限要在第一把锁之前设");
+  assert.match(tx, /^const result = await prisma\.\$transaction\(async \(tx\) => \{\n\s+started = true;\n\s+await limitWaits\(tx\);\n\s+const p = await lockOpenPreload/, "等锁上限要在第一把锁之前设");
   assert.match(api, /e\.code === "P2028" \|\| e\.code === "P2024"/);
-  assert.match(api, /if \(now\?\.status === "loaded"\)/, "回查到已装好就说已装好");
+  assert.match(api, /if \(!started \|\| e\.code === "P2024" \|\| \/Unable to start a transaction\/i\.test\(e\.message\)\) \{/, "没开始的不回查，直接说没开始装");
+  assert.match(api, /await new Promise\(\(r\) => setTimeout\(r, 500\)\);/, "回查前等半秒（提交可能还在路上）");
+  assert.match(api, /new Promise<null>\(\(r\) => setTimeout\(\(\) => r\(null\), 3_000\)\)/, "回查本身最多等 3 秒");
+  assert.match(api, /if \(now\.status === "loaded"\) \{/, "回查到已装好就说已装好");
+  assert.match(api, /if \(now\.status === "cancelled"\)/);
   assert.match(api, /已经全部撤回、一票都没装/);
+  assert.match(api, /if \(isLockWaitLimit\(e\)\)[\s\S]*刚好有人在改这几票货，等了太久/);
+  assert.match(api, /if \(isStatementLimit\(e\)\)[\s\S]*10 秒内没跑完/, "单句超时不说成有人在改");
+  const pre = api.slice(api.indexOf('app.post("/staff/container-preloads/confirm"'));
+  assert.ok(pre.indexOf("let started = false;\n    try {\n      const before = await detailOf") > 0, "预检在 try 里，等不到连接也走同一套翻译");
 });
 
 check("W11 从预装清单带过来、只存了一部分票的那一版：查看时提示缺哪几票、导出按钮锁住、导出时再挡一次", () => {

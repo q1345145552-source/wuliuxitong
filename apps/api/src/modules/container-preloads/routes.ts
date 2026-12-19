@@ -12,7 +12,7 @@
  *
  * 锁序：清单 → 订单（KEY SHARE）→ 运单（FOR UPDATE），跟装柜的「柜 → 订单 → 运单」同一个方向；
  * 确认装柜是「清单 → 建柜（新行，别人看不到）→ 这一批的订单（按号排好）→ 这一批的运单（lockShipmentsChildrenFirst）→ 一票一票装」，
- * 事务最多 40 秒、等锁最多 5 秒、单句最多 10 秒（线上 nginx 默认 60 秒断开，要在断开之前回话；见 CONFIRM_TX）。
+ * 事务最多 40 秒、每次等锁最多 5 秒、每一句最多 10 秒（线上 nginx 默认 60 秒断开，要在断开之前回话；见 CONFIRM_TX）。
  * 只给员工、管理员；一律按公司隔离，别家的清单当不存在（404）。
  */
 import { Prisma } from "@prisma/client";
@@ -178,10 +178,17 @@ async function limitWaits(tx: Tx): Promise<void> {
   await tx.$executeRawUnsafe("SET LOCAL lock_timeout = '5s'");
   await tx.$executeRawUnsafe("SET LOCAL statement_timeout = '10s'");
 }
-/** 等锁超时（55P03）/ 单句超时（57014）：那一句被数据库撤掉，整个事务回滚 */
-function isWaitLimit(e: unknown): boolean {
+const errorText = (e: unknown) => {
   const x = e as { code?: string; message?: string; meta?: { code?: unknown } } | null;
-  return /55P03|57014|lock timeout|statement timeout|canceling statement/i.test(`${x?.code ?? ""} ${JSON.stringify(x?.meta ?? {})} ${x?.message ?? ""}`);
+  return `${x?.code ?? ""} ${JSON.stringify(x?.meta ?? {})} ${x?.message ?? ""}`;
+};
+/** 等别人的锁超时（55P03）：那一句被数据库撤掉，整个事务回滚 */
+function isLockWaitLimit(e: unknown): boolean {
+  return /55P03|lock timeout/i.test(errorText(e));
+}
+/** 某一句跑超了单句上限（57014）：同上 */
+function isStatementLimit(e: unknown): boolean {
+  return /57014|statement timeout/i.test(errorText(e));
 }
 
 /** 往清单里放一票（或改箱数）：一票一个事务，锁序 清单 → 订单 → 运单，锁后重读、按 A 规则核箱数 */
@@ -445,18 +452,21 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
       expected = new Map((body.expectedItems as Array<{ id: string; pieces: number }>).map((x) => [x.id, x.pieces]));
     }
 
-    const before = await detailOf(prisma, auth.companyId, id);
-    if (before.status !== "open") throw new BusinessError(before.status === "loaded" ? "这张预装清单已经确认装柜了" : "这张预装清单已经取消了", 409, "VALIDATION_ERROR");
-    if (before.items.length === 0) throw new BusinessError("清单里还没有运单，不能确认装柜");
-    if (before.problems.length) {
-      throw new BusinessError(`这几票现在装不上，请先调整（本次没有装柜）：${before.problems.join("；")}`, 409, "VALIDATION_ERROR");
-    }
-    if (await prisma.container.findUnique({ where: { containerNo }, select: { id: true } })) {
-      throw new BusinessError(`柜号 ${containerNo} 已存在`, 409, "VALIDATION_ERROR");
-    }
-
+    /** 事务开始了没有：没开始就出的错（预检、等不到连接）一定什么都没装，不用回查 */
+    let started = false;
     try {
+      const before = await detailOf(prisma, auth.companyId, id);
+      if (before.status !== "open") throw new BusinessError(before.status === "loaded" ? "这张预装清单已经确认装柜了" : "这张预装清单已经取消了", 409, "VALIDATION_ERROR");
+      if (before.items.length === 0) throw new BusinessError("清单里还没有运单，不能确认装柜");
+      if (before.problems.length) {
+        throw new BusinessError(`这几票现在装不上，请先调整（本次没有装柜）：${before.problems.join("；")}`, 409, "VALIDATION_ERROR");
+      }
+      if (await prisma.container.findUnique({ where: { containerNo }, select: { id: true } })) {
+        throw new BusinessError(`柜号 ${containerNo} 已存在`, 409, "VALIDATION_ERROR");
+      }
+
       const result = await prisma.$transaction(async (tx) => {
+        started = true;
         await limitWaits(tx);
         const p = await lockOpenPreload(tx, auth.companyId, id);
         const items = await tx.containerPreloadItem.findMany({
@@ -525,21 +535,29 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
           : "刚好撞上别人同时在操作，请稍后重试；本次没有装柜", 409, "VALIDATION_ERROR");
       }
       if (isDbConflict(e)) throw new BusinessError("刚好有人在改这几票货，请稍后重试；本次没有装柜", 409, "VALIDATION_ERROR");
-      // 等锁 / 单句到了数据库自己的上限：那一句被撤、整个事务回滚，一票没装
-      if (isWaitLimit(e)) throw new BusinessError("刚好有人在改这几票货，等了太久，本次没有装柜；请过一会儿再点一次", 409, "VALIDATION_ERROR");
-      /* 事务时限到了 / 等不到连接（P2028、P2024）。Prisma 5.22 把提交也算在时限里：提交那一下赶上时限也报 P2028，
-         库里可能已经装好了（dsh 第 2 轮，同 orders/product-images.ts 的结论）—— 回查一次清单，按真实结果说话 */
+      // 等别人的锁超时（55P03）/ 某一句 10 秒没跑完（57014）：那一句被数据库撤掉、整个事务回滚，一票没装。两种分开说（dsh 第 3 轮）
+      if (isLockWaitLimit(e)) throw new BusinessError("刚好有人在改这几票货，等了太久，本次没有装柜；请过一会儿再点一次", 409, "VALIDATION_ERROR");
+      if (isStatementLimit(e)) throw new BusinessError("这次有一步 10 秒内没跑完，已经全部撤回、一票没装；请稍后再试，还不行就把清单拆小一点", 409, "VALIDATION_ERROR");
       if (e instanceof Prisma.PrismaClientKnownRequestError && (e.code === "P2028" || e.code === "P2024")) {
-        const now = await prisma.containerPreload.findFirst({
-          where: { id, companyId: auth.companyId }, select: { status: true, container: { select: { containerNo: true } } },
-        }).catch(() => null);
-        if (now?.status === "loaded") {
-          throw new BusinessError(`其实已经装好了（柜号 ${now.container?.containerNo ?? containerNo}），只是回话慢了；请刷新页面看结果，别再点`, 409, "VALIDATION_ERROR");
+        // 等不到连接（P2024）/ 事务开不起来（maxWait 到了）/ 预检时出的：事务根本没开始，一定什么都没装，不用回查
+        if (!started || e.code === "P2024" || /Unable to start a transaction/i.test(e.message)) {
+          throw new BusinessError("系统正忙，没开始装；请过一会儿再点一次确认装柜", 409, "VALIDATION_ERROR");
         }
+        /* 事务时限到了（P2028）。Prisma 5.22 把提交也算在时限里：提交那一下赶上时限也报 P2028，库里可能已经装好了
+           （同 orders/product-images.ts 的结论）。等半秒（提交可能还在路上）再回查，回查本身最多等 3 秒，按真实结果说话 */
+        await new Promise((r) => setTimeout(r, 500));
+        const now = await Promise.race([
+          prisma.containerPreload.findFirst({
+            where: { id, companyId: auth.companyId }, select: { status: true, containerId: true, container: { select: { containerNo: true } } },
+          }),
+          new Promise<null>((r) => setTimeout(() => r(null), 3_000)),
+        ]).catch(() => null);
         if (!now) throw new BusinessError("回话超时，不确定装没装：请刷新页面看这张清单的状态再决定", 409, "VALIDATION_ERROR");
-        throw new BusinessError(e.code === "P2024" || /Unable to start a transaction/i.test(e.message)
-          ? "系统正忙，没开始装；请过一会儿再点一次确认装柜"
-          : "这张清单票太多，40 秒内没装完，已经全部撤回、一票都没装；请移出一部分放到另一张清单，分两次确认", 409, "VALIDATION_ERROR");
+        if (now.status === "loaded") {
+          throw new BusinessError(`其实已经装好了（柜号 ${now.container?.containerNo ?? "（柜子已删）"}），只是回话慢了；请刷新页面看结果，别再点`, 409, "VALIDATION_ERROR");
+        }
+        if (now.status === "cancelled") throw new BusinessError("这张清单已经被取消了，没有装柜；请刷新页面", 409, "VALIDATION_ERROR");
+        throw new BusinessError("这张清单票太多，40 秒内没装完，已经全部撤回、一票都没装；请移出一部分放到另一张清单，分两次确认", 409, "VALIDATION_ERROR");
       }
       throw e;
     }

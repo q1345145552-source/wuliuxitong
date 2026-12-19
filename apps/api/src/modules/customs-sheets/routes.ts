@@ -73,6 +73,8 @@ async function view(tx: Tx, scope: Scope, version: number, current?: CustomsSour
     return {
       ...saved.snapshot, sourceHash, history, latest, version: target, stale: false,
       resetBills: [], changes: describeChanges(prev, saved.snapshot), sheet,
+      // 当「当前资料」看（带了 current）且柜里的货跟这一版一模一样：缺的票已经不在柜里了，这一版就是完整的，不再标缺票（dsh 第 3 轮）
+      ...(current ? { omitted: undefined } : {}),
     };
   }
   if (!current) missing();

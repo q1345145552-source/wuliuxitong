@@ -61,6 +61,7 @@ export async function archiveSelection(tx: Tx, scope: Scope, form: CustomsForm) 
  * 确认装柜时把预装清单上已经留档的配图原样抄给柜子（2026-12-20）：
  * 不再回去读原图 —— 留档的就是员工当时选、当时核过的那张，原图之后被删了也照样能重导。
  */
+const COPY_BATCH = 5;
 export async function copyArchivedPhotos(tx: Tx, from: Scope, to: Scope, imageIds: Iterable<string>) {
   const ids = Array.from(new Set(imageIds)).filter(Boolean);
   if (!ids.length) return;
@@ -68,7 +69,12 @@ export async function copyArchivedPhotos(tx: Tx, from: Scope, to: Scope, imageId
   const skip = new Set(have.map(h => h.imageId));
   const need = ids.filter(id => !skip.has(id));
   if (!need.length) return;
-  // 一次读出、一次写入（确认装柜的事务里跑，逐张查写会拖长事务）
-  const rows = await tx.customsSheetPhoto.findMany({ where: { ...from, imageId: { in: need } }, select: { imageId: true, content: true } });
-  if (rows.length) await tx.customsSheetPhoto.createMany({ data: rows.map(r => ({ ...to, imageId: r.imageId, content: r.content })) });
+  // 每批 5 张：一批读出、一批写入。确认装柜的事务里跑，逐张查写会拖长事务；一次全拷又会让一句插几十张原图
+  // （每张最多约 7MB）撞上确认装柜每一句 10 秒的上限，进程里也一下子堆满原图（dsh 第 2、3 轮）
+  for (let i = 0; i < need.length; i += COPY_BATCH) {
+    const rows = await tx.customsSheetPhoto.findMany({
+      where: { ...from, imageId: { in: need.slice(i, i + COPY_BATCH) } }, select: { imageId: true, content: true },
+    });
+    if (rows.length) await tx.customsSheetPhoto.createMany({ data: rows.map(r => ({ ...to, imageId: r.imageId, content: r.content })) });
+  }
 }
