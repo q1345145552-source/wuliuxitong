@@ -11,7 +11,8 @@
  *   任何一票装不上整个事务撤掉：不会出现装了一半的柜子。
  *
  * 锁序：清单 → 订单（KEY SHARE）→ 运单（FOR UPDATE），跟装柜的「柜 → 订单 → 运单」同一个方向；
- * 确认装柜是「清单 → 建柜（新行，别人看不到）→ 这一批的订单（按号排好）→ 这一批的运单（lockShipmentsChildrenFirst）→ 一票一票装」。
+ * 确认装柜是「清单 → 建柜（新行，别人看不到）→ 这一批的订单（按号排好）→ 这一批的运单（lockShipmentsChildrenFirst）→ 一票一票装」，
+ * 事务最多 50 秒（线上 nginx 默认 60 秒断开，要在断开之前回话）。
  * 只给员工、管理员；一律按公司隔离，别家的清单当不存在（404）。
  */
 import { Prisma } from "@prisma/client";
@@ -262,18 +263,23 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
     const p = await prisma.containerPreload.findFirst({ where: { id, companyId: auth.companyId }, select: { id: true, transportMode: true, status: true } });
     if (!p) throw NOT_FOUND();
     const q = text(req.query.q, 60, "搜索词");
-    const blocked = [...Object.keys(LOADING_TERMINAL_ZH), "pendingInbound"];
+    // 能放进清单的条件尽量都放在查询里（dsh 第 1 轮：海陆运、转出中原来是取完 3000 条才筛，陆运清单在海运单多的时候几乎找不到货）；
+    // 跟 shipmentProblem 同一个口径：运单自己的运输方式，没写就看订单的，必须跟清单一样；转出中 / 已转出（isOriginTransferStatus）不收
+    const blocked = [...Object.keys(LOADING_TERMINAL_ZH), "pendingInbound", "originTransferPending", "originTransferred"];
     const where: Prisma.ShipmentWhereInput = {
       companyId: auth.companyId, parentTrackingNo: null, packageCount: { gt: 0 },
       currentStatus: { notIn: blocked },
       containerItems: { none: { container: { isFcl: true } } },
       order: { companyId: auth.companyId },
-      ...(q ? { OR: [
-        { trackingNo: { contains: q, mode: "insensitive" } },
-        { order: { clientId: { contains: q, mode: "insensitive" } } },
-        { itemName: { contains: q, mode: "insensitive" } },
-        { order: { itemName: { contains: q, mode: "insensitive" } } },
-      ] } : {}),
+      AND: [
+        { OR: [{ transportMode: p.transportMode }, { transportMode: null, order: { transportMode: p.transportMode } }] },
+        ...(q ? [{ OR: [
+          { trackingNo: { contains: q, mode: "insensitive" as const } },
+          { order: { clientId: { contains: q, mode: "insensitive" as const } } },
+          { itemName: { contains: q, mode: "insensitive" as const } },
+          { order: { itemName: { contains: q, mode: "insensitive" as const } } },
+        ] }] : []),
+      ],
     };
     const LIMIT = 3000;
     const rows = await prisma.shipment.findMany({
@@ -391,10 +397,22 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
     const auth = requireRole(req, res, ["staff", "admin"]);
     if (!auth) return;
     const id = preloadIdOf(req);
-    const body = (req.body ?? {}) as { containerNo?: unknown; carrierInfo?: unknown };
+    const body = (req.body ?? {}) as { containerNo?: unknown; carrierInfo?: unknown; expectedItems?: unknown };
     const containerNo = text(body.containerNo, 40, "柜号");
     if (!containerNo) throw new BusinessError("请填写柜号");
     const carrierInfo = text(body.carrierInfo, 100, "承运信息");
+    /* 员工点确认时屏幕上的清单（每行 id + 箱数）：锁住清单后跟现在的比，对不上就不装 ——
+       点之前同事刚放进 / 移出 / 改了箱数（或者删单把这一行带走了），按「看到什么就确认什么」让他刷新看一眼（dsh 第 1 轮）。
+       不带就不核（接口兼容），页面一律带 */
+    let expected: Map<string, number> | null = null;
+    if (body.expectedItems !== undefined) {
+      if (!Array.isArray(body.expectedItems) || body.expectedItems.length > 2000
+        || !body.expectedItems.every((x) => x && typeof x === "object" && typeof (x as { id?: unknown }).id === "string"
+          && Number.isSafeInteger((x as { pieces?: unknown }).pieces))) {
+        throw new BusinessError("清单内容格式不对，请刷新页面后再确认");
+      }
+      expected = new Map((body.expectedItems as Array<{ id: string; pieces: number }>).map((x) => [x.id, x.pieces]));
+    }
 
     const before = await detailOf(prisma, auth.companyId, id);
     if (before.status !== "open") throw new BusinessError(before.status === "loaded" ? "这张预装清单已经确认装柜了" : "这张预装清单已经取消了", 409, "VALIDATION_ERROR");
@@ -415,6 +433,9 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
           select: { id: true, pieces: true, shipmentId: true },
         });
         if (items.length === 0) throw new BusinessError("清单里还没有运单，不能确认装柜", 409, "VALIDATION_ERROR");
+        if (expected && (expected.size !== items.length || items.some((i) => expected!.get(i.id) !== i.pieces))) {
+          throw new BusinessError("这张清单刚刚被改过（有人放进、移出或改了箱数），请刷新看一眼再确认；本次没有装柜", 409, "VALIDATION_ERROR");
+        }
         const box = await createLoadingContainer(tx, auth, {
           warehouse: p.warehouseId, transportMode: p.transportMode as "sea" | "land", containerNo, carrierInfo,
         });
@@ -460,7 +481,7 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
           data: { status: "loaded", containerId: box.id, closedAt: new Date(), closedById: auth.userId, closedByName: auth.name || auth.userId },
         });
         return { containerId: box.id, containerNo: box.containerNo, bills: items.length, partial, customs };
-      }, { timeout: 120_000, maxWait: 10_000 });
+      }, { timeout: 50_000, maxWait: 5_000 });
       ok(res, { message: `已确认装柜：柜号 ${result.containerNo}，装了 ${result.bills} 票`, ...result });
     } catch (e) {
       if (e instanceof BusinessError) throw e;
@@ -472,6 +493,13 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
           : "刚好撞上别人同时在操作，请稍后重试；本次没有装柜", 409, "VALIDATION_ERROR");
       }
       if (isDbConflict(e)) throw new BusinessError("刚好有人在改这几票货，请稍后重试；本次没有装柜", 409, "VALIDATION_ERROR");
+      /* 事务超时 / 等不到连接（P2028）：事务已经整个撤回，一票没装。线上 nginx 默认 60 秒就断开，所以事务最多 50 秒、
+         排队等连接最多 5 秒，保证在断开之前回话，不会出现「页面说失败、后台其实装好了」（dsh 第 1 轮） */
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2028") {
+        throw new BusinessError(/Unable to start a transaction/i.test(e.message)
+          ? "系统正忙，没开始装；请稍后再点一次确认装柜"
+          : "这张清单票太多，50 秒内没装完，已经全部撤回、一票都没装；请移出一部分放到另一张清单，分两次确认", 409, "VALIDATION_ERROR");
+      }
       throw e;
     }
   });

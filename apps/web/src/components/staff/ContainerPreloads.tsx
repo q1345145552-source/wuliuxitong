@@ -31,6 +31,8 @@ const WAREHOUSE_ZH: Record<string, string> = Object.fromEntries(WAREHOUSES);
 const MODE_ZH: Record<string, string> = { sea: "海运", land: "陆运" };
 const STATUS_TABS: Array<[string, string]> = [["open", "预装中"], ["loaded", "已装柜"], ["cancelled", "已取消"], ["all", "全部"]];
 const BATCH = 200;
+/** 「能放的运单」一次最多画 200 行（几千行的表在手机上会卡），画不下的写明共几票、请搜单号 / 唛头缩小（教训 21：不悄悄截断） */
+const CAND_SHOW = 200;
 /**
  * 全站样式（globals.css）把 style 里没写「background: var(--white)」的按钮一律涂成主色 —— 白底按钮要照这个规矩在 style 里写明
  * （装柜管理那些白底按钮也是这么写的）。选中、危险这几种自己带底色的，底色和字色都写在 style 里（style 比样式表优先）。
@@ -137,11 +139,12 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     setDetailError("");
     setPaste(""); setResults(null); setCandQuery(""); setCands(null); setCandError(""); setPicked({});
     candShownRef.current = null;
+    candGate.begin(); // 领一个新号：之前发出去的候选请求晚到也用不上了
     setPieceDrafts({}); setNoteDraft(null); setActionError(""); setConfirmArmed(false); setCancelArmed(false); setConfirmed(null);
     setConfirmForm({ containerNo: "", voyage: "", vesselName: "" });
     setPhoneDetail(!!id);
     if (id) void loadDetail(id, seq);
-  }, [loadDetail]);
+  }, [loadDetail, candGate]);
 
   // 实时更新：同事改了清单、直接装柜装走了箱数，悄悄重拉列表和当前详情（不动正在填的输入框）
   useLiveRefresh({ topics: ["shipping"], refresh: async () => { await loadList(true); refreshDetail(); } });
@@ -195,6 +198,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   /** 放运单：超过 200 票分几次发；每票的结果都列出来（成功几票、哪几票没放进去、为什么），一票不悄悄跳过 */
   const putAll = async (label: string, items: Array<{ trackingNo: string; pieces?: number }>, bad: string[] = []) => {
     if (!items.length && !bad.length) { setActionError("请先填运单号或勾选要放的运单"); return; }
+    const seq = viewRef.current.seq;
     setAdding(true);
     await act(label, async (id) => {
       const rows: PreloadPutResult[] = [];
@@ -209,7 +213,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
           break;
         }
       }
-      if (viewRef.current.id !== id) return;
+      if (viewRef.current.id !== id || viewRef.current.seq !== seq) return;
       setResults({ label, rows, bad });
       if (rows.some((r) => r.ok)) { setPaste(""); setPicked({}); }
     });
@@ -217,17 +221,18 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const loadCands = async (query = candQuery) => {
-    const id = viewRef.current.id;
+    const { id, seq } = viewRef.current;
     if (!id) return;
     const ticket = candGate.begin();
     setCandError("");
+    const mine = () => candGate.isCurrent(ticket) && viewRef.current.id === id && viewRef.current.seq === seq;
     try {
       const data = await fetchPreloadCandidates(id, query);
-      if (!candGate.isCurrent(ticket) || viewRef.current.id !== id) return;
+      if (!mine()) return;
       setCands(data);
       candShownRef.current = { id, q: query };
     } catch (e) {
-      if (!candGate.isCurrent(ticket) || viewRef.current.id !== id) return;
+      if (!mine()) return;
       setCandError(e instanceof Error ? e.message : "可放的运单读取失败");
     }
   };
@@ -345,7 +350,9 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
                   已确认装柜：柜号 {confirmed.containerNo}，装了 {confirmed.bills} 票{confirmed.partial ? `（其中 ${confirmed.partial} 票只装了一部分，剩下的还在原运单上）` : ""}。
                   {confirmed.customs.carried
                     ? <> 报关资料已从清单第 {confirmed.customs.fromVersion} 版带到柜子{confirmed.customs.reset.length ? `，这几票跟清单上存的不一样、请到柜子的报关资料里核对：${confirmed.customs.reset.join("、")}` : ""}。</>
-                    : " 清单上没做过报关资料，柜子那边照常新建。"}
+                    : confirmed.customs.reset.length
+                      ? " 清单上的报关资料跟装进去的货都对不上，没带过来；请到柜子的报关资料里照柜里的货重新做。"
+                      : " 清单上没做过报关资料，柜子那边照常新建。"}
                   {" "}<a href="/staff/container-loading">去装柜管理看这个柜</a>
                   {" · "}<a href={`/staff/container-loading/declaration?id=${encodeURIComponent(confirmed.containerId)}`} target="_blank" rel="noopener noreferrer">柜子的报关资料 ↗</a>
                 </div>
@@ -386,6 +393,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
                 </div>
               )}
               {actionError && <p className={s.error} role="alert">{actionError}</p>}
+              {detailError && <p className={s.error} role="alert">清单刷新没成功：{detailError}（下面显示的可能是旧的，请刷新页面后再操作）</p>}
 
               <div className={s.section}>
                 <h3>清单里的运单（{detail.items.length} 票）</h3>
@@ -499,14 +507,14 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
                     cands.items.length === 0 ? <p className={s.hint}>没有能放的运单（只列父单、还有没装走的箱数、海陆运对得上、不是整柜 / 待入库 / 已完结的）。</p> : (
                       <>
                         <p className={s.hint}>
-                          共 {cands.items.length} 票能放{cands.truncated ? `（只查了最新的 ${cands.limit} 票，找不到的请输入单号或唛头再搜）` : ""}。
-                          勾上就放；箱数不填 = 这张最多能放的全部。
+                          共 {cands.items.length}{cands.truncated ? "+" : ""} 票能放{cands.items.length > CAND_SHOW ? `，下面只列最新的 ${CAND_SHOW} 票` : ""}
+                          {cands.truncated || cands.items.length > CAND_SHOW ? "；找不到的请输入单号或唛头再搜" : ""}。勾上就放；箱数不填 = 这张最多能放的全部。
                         </p>
                         <div className={s.scroll} style={{ maxHeight: 360, overflowY: "auto" }}>
                           <table className={s.table}>
                             <thead><tr><th>放</th><th>运单号</th><th>唛头</th><th>品名</th><th className={s.num}>还剩</th><th className={s.num}>别的清单占</th><th className={s.num}>这张已放</th><th className={s.num}>最多能放</th><th className={s.num}>放几箱</th></tr></thead>
                             <tbody>
-                              {cands.items.map((c) => {
+                              {cands.items.slice(0, CAND_SHOW).map((c) => {
                                 const on = c.trackingNo in picked;
                                 return (
                                   <tr key={c.shipmentId}>
@@ -555,7 +563,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
                         const containerNo = confirmForm.containerNo.trim();
                         const carrierInfo = [confirmForm.voyage.trim(), confirmForm.vesselName.trim()].filter(Boolean).join(" / ") || undefined;
                         void act("确认装柜", async (id) => {
-                          const r = await confirmPreload(id, { containerNo, carrierInfo });
+                          const r = await confirmPreload(id, { containerNo, carrierInfo, expectedItems: detail.items.map((i) => ({ id: i.id, pieces: i.pieces })) });
                           if (viewRef.current.id === id) setConfirmed(r);
                           setToast(r.message);
                         });

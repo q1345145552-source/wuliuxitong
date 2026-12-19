@@ -8,6 +8,7 @@ import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { ok, requireRole } from "../core/http-utils";
 import { canSeeOperatorIdentity, hideOperatorIdentity } from "../core/operator-visibility";
+import { isDbConflict } from "../loading-manifests/routes";
 import { archiveSelection, loadPhoto } from "./photos";
 import { conflict, digest, lockSheet, missing, readSource, sheetMeta, type Scope, type Tx } from "./source";
 
@@ -161,6 +162,9 @@ export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
     } catch (e) {
       // 并发首存可共享同一 MVCC 快照，最终由复合主键保证没有人覆盖先提交的版本。
       if (e instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(e.code)) conflict();
+      // RepeatableRead 里第一句就锁柜子 / 清单：等锁期间别人改了这一行并提交（确认装柜、取消、放运单、柜子加货），
+      // PostgreSQL 回 40001（$queryRaw 包成 P2010）—— 一样是「有人刚改过」，回 409 请重新读取，不是 500（dsh 第 1 轮）
+      if (isDbConflict(e)) conflict();
       throw e;
     }
   });

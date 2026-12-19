@@ -17,6 +17,7 @@
  * 用法：npm run test:container-preloads-db
  */
 import assert from "node:assert/strict";
+import { parseForm } from "../packages/shared-types/customs-sheet";
 
 type Row = Record<string, any>;
 type Auth = { userId: string; companyId: string; role: string; name: string; agentId: null };
@@ -437,6 +438,95 @@ async function main(): Promise<void> {
       assert.equal(await pm.container.count({ where: { containerNo: no } }), 1);
       const lost = rs[0].status === 409 ? x : y;
       assert.equal(await pkg(lost.id), 2, "没装成的那张一箱没动");
+    });
+
+    await test("C6 报关资料带不过来的票（清单存版后改了箱数、多款产品只装一部分）：柜子第 1 版只存带得过来的、整份过得了校验；打开柜子按「货有变化」列出来，核对后能存第 2 版（dsh 第 1 轮必须修）", async () => {
+      const multi = await seed({ pieces: 10, products: [{ boxes: 6, name: "杯子" }, { boxes: 4, name: "盘子" }] });
+      const single = await seed({ pieces: 3 });
+      const pre = await newPreload();
+      await put(pre.id, [{ trackingNo: multi.trackingNo, pieces: 6 }, { trackingNo: single.trackingNo }]);
+      const sheet = await must("GET /staff/customs-sheets", STAFF, undefined, { preload: pre.id });
+      const form = structuredClone(sheet.form);
+      form.bills[0].lines[0].boxes = "6"; form.bills[0].lines[1].boxes = "0";
+      form.bills[1].lines[0].material = "棉";
+      await must("POST /staff/customs-sheets/save", STAFF, { form, note: "预排", baseVersion: 0, sourceHash: sheet.sourceHash, reviewed: false }, { preload: pre.id });
+      // 存完版本又把多款产品那票改成 5 箱：清单上存的那版跟要装的对不上了
+      assert.equal((await put(pre.id, [{ trackingNo: multi.trackingNo, pieces: 5 }])).data.results[0].ok, true);
+      const r = await must("POST /staff/container-preloads/confirm", STAFF, { containerNo: uniq("BOX") }, { id: pre.id });
+      assert.equal(r.customs.carried, true);
+      assert.deepEqual(r.customs.reset, [`${multi.trackingNo}-1`]);
+      const v1 = await must("GET /staff/customs-sheets", STAFF, undefined, { id: r.containerId, version: "1" });
+      assert.deepEqual(v1.source.bills.map((b: Row) => b.shipmentNo), [`${single.trackingNo}-1`], "第 1 版只存带过来的那票");
+      assert.doesNotThrow(() => parseForm(v1.source, v1.form), "第 1 版整份要过得了存版本的校验");
+      assert.equal(v1.form.bills[0].lines[0].material, "棉");
+      assert.match(v1.history[0].note, /带入 1 票.*没带过来/);
+      const now = await must("GET /staff/customs-sheets", STAFF, undefined, { id: r.containerId });
+      assert.equal(now.stale, true, "打开柜子：货跟第 1 版对不上 → 请核对");
+      assert.deepEqual(now.resetBills, [`${multi.trackingNo}-1`]);
+      const mi = now.source.bills.findIndex((b: Row) => b.shipmentNo === `${multi.trackingNo}-1`);
+      const si = now.source.bills.findIndex((b: Row) => b.shipmentNo === `${single.trackingNo}-1`);
+      assert.deepEqual(now.form.bills[mi].lines.map((l: Row) => l.boxes), ["0", "0"], "没带过来的按柜里原值重起，等员工分配");
+      assert.equal(now.form.bills[si].lines[0].material, "棉", "带过来的原样留着");
+      const v2form = structuredClone(now.form);
+      v2form.bills[mi].lines[0].boxes = "5";
+      const v2 = await must("POST /staff/customs-sheets/save", STAFF, { form: v2form, note: "核对过", baseVersion: 1, sourceHash: now.sourceHash, reviewed: true }, { id: r.containerId });
+      assert.deepEqual([v2.version, v2.stale], [2, false]);
+    });
+
+    await test("C7 报关资料保存撞上同时在改这张清单（RepeatableRead 锁到刚被别人改过的行）：回 409 请重新读取，不是 500（dsh 第 1 轮）", async () => {
+      const s1 = await seed({ pieces: 2 });
+      const pre = await newPreload();
+      await put(pre.id, [{ trackingNo: s1.trackingNo }]);
+      const sheet = await must("GET /staff/customs-sheets", STAFF, undefined, { preload: pre.id });
+      const form = structuredClone(sheet.form);
+      form.bills[0].lines[0].material = "纸";
+      // 另一个事务先锁住这张清单、改一下、过一会儿才提交（跟放运单 / 改备注同一种写法）
+      const hold = prisma.$transaction(async (tx: any) => {
+        await tx.$queryRaw`SELECT id FROM container_preloads WHERE id = ${pre.id} FOR UPDATE`;
+        await tx.containerPreload.update({ where: { id: pre.id }, data: { note: "同事刚改" } });
+        await new Promise((r) => setTimeout(r, 800));
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      const r = await call("POST /staff/customs-sheets/save", STAFF, { form, note: "T", baseVersion: 0, sourceHash: sheet.sourceHash, reviewed: false }, { preload: pre.id });
+      await hold;
+      assert.equal(r.status, 409, r.message);
+      assert.match(r.message, /重新加载/);
+      assert.equal(await pm.customsSheetRevision.count({ where: { companyId: CO, sheetKind: "preload", sheetId: pre.id } }), 0);
+    });
+
+    await test("C8 确认装柜核对「看到什么就确认什么」：带的清单内容跟现在的对不上（少一行 / 箱数不同）→ 409 一票不装；对得上就装", async () => {
+      const a1 = await seed({ pieces: 4 }); const a2 = await seed({ pieces: 4 });
+      const pre = await newPreload();
+      await put(pre.id, [{ trackingNo: a1.trackingNo, pieces: 2 }, { trackingNo: a2.trackingNo, pieces: 3 }]);
+      const d = await detail(pre.id);
+      const seen = d.items.map((i: Row) => ({ id: i.id, pieces: i.pieces }));
+      const no = uniq("BOX");
+      for (const bad of [seen.slice(0, 1), [{ ...seen[0], pieces: 1 }, seen[1]], [...seen, { id: "cpi_x", pieces: 1 }]]) {
+        const r = await call("POST /staff/container-preloads/confirm", STAFF, { containerNo: no, expectedItems: bad }, { id: pre.id });
+        assert.equal(r.status, 409, r.message);
+        assert.match(r.message, /刚刚被改过/);
+      }
+      assert.equal((await call("POST /staff/container-preloads/confirm", STAFF, { containerNo: no, expectedItems: "x" }, { id: pre.id })).status, 400);
+      assert.equal(await pm.container.count({ where: { containerNo: no } }), 0);
+      assert.deepEqual([await pkg(a1.id), await pkg(a2.id)], [4, 4]);
+      const ok = await must("POST /staff/container-preloads/confirm", STAFF, { containerNo: no, expectedItems: seen }, { id: pre.id });
+      assert.equal(ok.bills, 2);
+      assert.deepEqual([await pkg(a1.id), await pkg(a2.id)], [2, 1]);
+    });
+
+    await test("C9 候选在查询里就按清单的海陆运筛（运单没写就看订单的）、不列转出中的：陆运清单看得到陆运的货，海运的、转出中的不在里面", async () => {
+      const land = await seed({ pieces: 2, mode: "land" });
+      const sea = await seed({ pieces: 2, mode: "sea" });
+      const moving = await seed({ pieces: 2, mode: "land", status: "originTransferPending" });
+      // 运单没写运输方式、订单写的陆运：也算陆运
+      const viaOrder = await seed({ pieces: 2, mode: "land" });
+      await pm.shipment.update({ where: { id: viaOrder.id }, data: { transportMode: null } });
+      const pre = await newPreload(STAFF, "land");
+      const cand = await must("GET /staff/container-preloads/candidates", STAFF, undefined, { id: pre.id, q: "ZZPL" });
+      const nos = new Set(cand.items.map((c: Row) => c.trackingNo));
+      assert.ok(nos.has(land.trackingNo) && nos.has(viaOrder.trackingNo), "陆运的、订单写陆运的要在");
+      assert.ok(!nos.has(sea.trackingNo) && !nos.has(moving.trackingNo), "海运的、转出中的不在");
+      assert.ok(cand.items.every((c: Row) => c.transportMode === "land"));
     });
 
     console.log("【公司隔离、操作人】");

@@ -410,6 +410,7 @@ export default function StaffContainerLoadingPage() {
     setUnloadDialog(null);
     setBulkPieceCount("");
     setAddFailure("");
+    setPreloadNotice(""); // 上一个柜加货时的预装清单提醒，说的是那个柜的货（dsh 第 1 轮）
     // 2026-09-02 复核整改：切柜当场清空旧 detail——绝不让 A 的详情挂在屏幕上冒充 B。
     // 加载期间显示加载态，失败走「加载失败 + 点击重试」，两条路都不留旧详情。
     setDetail(null);

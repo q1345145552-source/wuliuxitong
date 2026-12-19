@@ -120,12 +120,13 @@ export function cancelPreload(id: string): Promise<{ message: string }> {
 }
 
 /**
- * 确认装柜：票多的时候要装一阵子，不走 30 秒就掐断的 apiRequest（掐断了后台照样会装完，员工却看到「超时」），
- * 等到 150 秒（后台事务最多 120 秒）。真等不到就让员工刷新看清单状态，不让他再点一次。
+ * 确认装柜：票多的时候要装一阵子，不走 30 秒就掐断的 apiRequest（掐断了后台照样会装完，员工却看到「超时」）。
+ * 后台事务最多 50 秒、排队等连接最多 5 秒（线上 nginx 默认 60 秒断开，要在它之前回话），这里等到 75 秒。
+ * 真等不到就让员工刷新看清单状态，不让他再点一次。expectedItems = 屏幕上的清单（每行 id + 箱数），后台对不上就不装。
  */
-export async function confirmPreload(id: string, input: { containerNo: string; carrierInfo?: string }): Promise<PreloadConfirmResult> {
+export async function confirmPreload(id: string, input: { containerNo: string; carrierInfo?: string; expectedItems: Array<{ id: string; pieces: number }> }): Promise<PreloadConfirmResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 150_000);
+  const timer = setTimeout(() => controller.abort(), 75_000);
   try {
     const response = await fetchWithSession(`${base()}/confirm${q(id)}`, {
       method: "POST",

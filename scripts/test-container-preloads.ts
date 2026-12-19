@@ -138,12 +138,14 @@ check("W4 白底按钮照全站规矩在 style 里写明白底（不写会被 gl
   assert.match(page, /const WHITE = \{ background: "var\(--white\)" \} as const;/);
 });
 
-check("W5 确认装柜不走 30 秒就掐断的 apiRequest：等到 150 秒（后台事务最多 120 秒），等不到就叫员工刷新看状态、别再点", () => {
+check("W5 确认装柜：后台事务最多 50 秒、等连接最多 5 秒（线上 nginx 60 秒断开前一定回话），超时翻成「已撤回一票没装」；前端不走 30 秒就掐断的 apiRequest，等到 75 秒", () => {
   const fn = svc.slice(svc.indexOf("export async function confirmPreload"));
   assert.doesNotMatch(fn, /apiRequest\(/);
-  assert.match(fn, /setTimeout\(\(\) => controller\.abort\(\), 150_000\)/);
+  assert.match(fn, /setTimeout\(\(\) => controller\.abort\(\), 75_000\)/);
   assert.match(fn, /别直接再点一次/);
-  assert.match(api, /timeout: 120_000/);
+  assert.match(api, /\}, \{ timeout: 50_000, maxWait: 5_000 \}\);/);
+  assert.match(api, /e\.code === "P2028"/);
+  assert.match(api, /已经全部撤回、一票都没装/);
 });
 
 check("W6 装柜管理：直接装柜回来的预装清单提醒收起来、留在页面上（员工点了才关），有入口去预装柜清单", () => {
@@ -173,6 +175,30 @@ check("W8 连点两下：第二下在按钮变灰之前就到了也挡得住（�
   const create = page.slice(page.indexOf("const handleCreate = async"), page.indexOf("const act = async"));
   assert.match(create, /if \(creatingRef\.current\) return;\n\s+creatingRef\.current = true;/);
   assert.match(create, /finally \{\n\s+creatingRef\.current = false;/);
+});
+
+check("W9 dsh 第 1 轮的前端几处：确认时带上屏幕上的清单；候选最多画 200 行并写明共几票；换清单作废候选旧请求、候选 / 放运单回来认「第几次点开」；刷新失败说出来；装柜管理切柜清掉上一柜的提醒", () => {
+  assert.match(page, /confirmPreload\(id, \{ containerNo, carrierInfo, expectedItems: detail\.items\.map\(\(i\) => \(\{ id: i\.id, pieces: i\.pieces \}\)\) \}\)/);
+  assert.match(api, /expected\.size !== items\.length \|\| items\.some\(\(i\) => expected!\.get\(i\.id\) !== i\.pieces\)/);
+  assert.match(page, /const CAND_SHOW = 200;/);
+  assert.match(page, /cands\.items\.slice\(0, CAND_SHOW\)\.map/);
+  assert.match(page, /下面只列最新的 \$\{CAND_SHOW\} 票/);
+  const select = page.slice(page.indexOf("const select = useCallback"), page.indexOf("// 实时更新：同事改了清单"));
+  assert.match(select, /candGate\.begin\(\);/);
+  const cands = page.slice(page.indexOf("const loadCands = async"), page.indexOf("const open = detail?.status"));
+  assert.match(cands, /viewRef\.current\.seq === seq/);
+  const putAll = page.slice(page.indexOf("const putAll = async"), page.indexOf("const loadCands = async"));
+  assert.match(putAll, /viewRef\.current\.id !== id \|\| viewRef\.current\.seq !== seq/);
+  assert.match(page, /\{detailError && <p className=\{s\.error\} role="alert">清单刷新没成功/);
+  const sel = loading.slice(loading.indexOf("const selectManifest = "), loading.indexOf("setDetail(null);", loading.indexOf("const selectManifest = ")));
+  assert.match(sel, /setPreloadNotice\(""\);/);
+});
+
+check("W10 候选在查询里就按清单的海陆运筛（运单没写看订单的）、不列转出中的（跟 shipmentProblem 一个口径）", () => {
+  const cand = api.slice(api.indexOf('app.get("/staff/container-preloads/candidates"'), api.indexOf('app.post("/staff/container-preloads/items"'));
+  assert.match(cand, /"originTransferPending", "originTransferred"/);
+  assert.match(cand, /\{ OR: \[\{ transportMode: p\.transportMode \}, \{ transportMode: null, order: \{ transportMode: p\.transportMode \} \}\] \}/);
+  assert.match(cand, /filter\(\(s\) => !shipmentProblem\(factsOf\(s\), p\.transportMode\)\)/, "查询之后照样再用同一个判断过一遍");
 });
 
 console.log(`\n通过 ${passed} 项，失败 ${failures} 项`);
