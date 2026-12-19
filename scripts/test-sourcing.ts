@@ -35,14 +35,19 @@ async function main() {
   }
   assert.ok("error" in parseImageOrder({ productId: "p", ids: ["x", "x"] }));
   const actor = { companyId: "c", userId: "u", role: "staff" };
-  const db = { staffPermission: { findMany: async () => [{ permission: "clearance_publish" }, { permission: "sourcing_review" }] } } as never;
-  assert.deepEqual([...(await loadSourcingPermissions(actor, db))], ["sourcing_review"]);
-  assert.deepEqual([...(await loadClearancePermissions(actor, db))], ["clearance_publish"]);
+  Object.assign(prisma.staffPermission, { findMany: async () => assert.fail("货源、尾货（第 100 轮起）都不应查员工权限表") });
+  for (const role of ["staff", "admin", "agent", "client"]) {
+    assert.deepEqual([...(await loadSourcingPermissions({ ...actor, role }))],
+      ["staff", "admin"].includes(role) ? ["sourcing_publish", "sourcing_review"] : []);
+    // 第 100 轮：尾货照货源第 93 轮放开，所有员工两项都有
+    assert.deepEqual([...(await loadClearancePermissions({ ...actor, role }))],
+      ["staff", "admin"].includes(role) ? ["clearance_publish", "clearance_review"] : []);
+  }
   assert.ok("error" in parsePermissionChange({ userId: "u", permission: "clearance_publish", enabled: true }));
 
   const routes = readFileSync("apps/api/src/modules/sourcing/routes.ts", "utf8");
   const endpoints = [...routes.matchAll(/app\.(get|post)\("([^"]+)"/g)];
-  assert.equal(endpoints.length, 30);
+  assert.equal(endpoints.length, 35);
   for (const [, method, url] of endpoints) {
     assert.ok(routes.split("*/")[0].includes(url));
     if (method === "post") assert.equal(topicForWrite(url), "sourcing");
@@ -50,10 +55,8 @@ async function main() {
   const handlers = new Map<string, Parameters<MinimalHttpApp["post"]>[1]>();
   const register: MinimalHttpApp["post"] = (path, handler) => { handlers.set(path, handler); };
   registerSourcingRoutes({ get: register, post: register, delete: register, listen() {} });
-  assert.equal(handlers.size, 59); // 产品等 30 个、询价 14 个、报价 15 个
+  assert.equal(handlers.size, 64); // 产品等 32 个、运价表 3 个、询价 14 个、报价 15 个
   assert.ok(handlers.has("/staff/sourcing-quotes/products"));
-  let grants: string[] = ["clearance_publish", "clearance_review"];
-  Object.assign(prisma.staffPermission, { findMany: async () => grants.map(permission => ({ permission })) });
   async function status(path: string, role: "admin" | "staff" | "client" | "agent") {
     let result = 0;
     const auth = { ...actor, role, name: "test", agentId: null };
@@ -63,29 +66,28 @@ async function main() {
   }
   for (const role of ["staff", "client", "agent"] as const) {
     assert.equal(await status("/admin/sourcing-permissions/set", role), 403);
-    assert.equal(await status("/staff/sourcing-products/create", role), 403);
-    assert.equal(await status("/staff/sourcing-review/approve", role), 403);
   }
-  // 传空表单，有权限时才进入字段校验并返回 400。相同账号下次请求立即按新权限判断。
-  for (const [path, key] of [["products/create", "sourcing_publish"], ["review/approve", "sourcing_review"]]) {
+  // 传空表单，只有具备权限的角色才会到达字段校验。
+  for (const path of ["products/create", "review/approve"]) {
     const url = "/staff/sourcing-" + path;
-    assert.equal(await status(url, "admin"), 400);
-    grants = [key];
-    assert.equal(await status(url, "staff"), 400);
-    grants = [key === "sourcing_review" ? "sourcing_publish" : "sourcing_review"];
-    assert.equal(await status(url, "staff"), 403);
+    for (const role of ["admin", "staff", "client", "agent"] as const) {
+      assert.equal(await status(url, role), role === "staff" || role === "admin" ? 400 : 403);
+    }
   }
   const sql = readFileSync("apps/api/prisma/migrations/20261218_sourcing_products/migration.sql", "utf8");
   const drift = readFileSync("scripts/check-schema-drift.sql", "utf8");
   const models = Prisma.dmmf.datamodel.models.filter(m => m.name.startsWith("Sourcing"));
-  assert.equal(models.length, 9);
+  assert.equal(models.length, 11);
   const arrivalSql = readFileSync("apps/api/prisma/migrations/20261221_sourcing_arrivals/migration.sql", "utf8");
   const inquirySql = readFileSync("apps/api/prisma/migrations/20261219_sourcing_inquiries/migration.sql", "utf8");
   const quoteSql = readFileSync("apps/api/prisma/migrations/20261220_sourcing_quotes/migration.sql", "utf8");
+  const freightSql = readFileSync("apps/api/prisma/migrations/20261222_sourcing_freight/migration.sql", "utf8");
   for (const m of models) {
     const columns = m.fields.filter(x => x.kind === "scalar").map(x => x.dbName || x.name);
-    const body = (sql + inquirySql + quoteSql + arrivalSql).split(`CREATE TABLE IF NOT EXISTS "${m.dbName}" (`)[1].split("\n);")[0];
-    assert.deepEqual([...body.matchAll(/^    "(\w+)"/gm)].map(x => x[1]).sort(), columns.sort());
+    const body = (sql + inquirySql + quoteSql + arrivalSql + freightSql).split(`CREATE TABLE IF NOT EXISTS "${m.dbName}" (`)[1].split("\n);")[0];
+    // 后来的迁移用 ADD COLUMN 补的列（第 95 轮装箱规格）
+    const added = [...freightSql.matchAll(new RegExp(`ALTER TABLE "${m.dbName}" ADD COLUMN IF NOT EXISTS "(\\w+)"`, "g"))].map(x => x[1]);
+    assert.deepEqual([...[...body.matchAll(/^    "(\w+)"/gm)].map(x => x[1]), ...added].sort(), columns.sort());
     for (const col of columns) assert.ok(drift.includes(`('${m.dbName}','${col}')`));
   }
   assert.equal(sql.split("CROSS JOIN (VALUES")[1], readFileSync("apps/api/prisma/migrations/20261214_clearance_products/migration.sql", "utf8").split("CROSS JOIN (VALUES")[1] + "\nCOMMIT;\n");
@@ -113,8 +115,8 @@ async function main() {
   // 在内存中跑真实业务函数。权限、并发锁和落盘另有 HTTP 连库测试。
   const publisher = { ...actor, userId: "publisher" };
   const reviewer = { ...actor, userId: "reviewer" };
-  const publish = new Set(["sourcing_publish"] as const);
-  // 工厂件数看全公司未删除产品，产品搜索则保留发布人的可见范围、状态和分页。
+  const publish = await loadSourcingPermissions(publisher);
+  // 工厂件数看全公司未删除产品，产品搜索保留公司范围、状态和分页。
   Object.assign(prisma.sourcingFactory, {
     count: async () => 1,
     findMany: async ({ select }: { select: { _count: { select: { products: { where: unknown } } } } }) => {
@@ -127,7 +129,7 @@ async function main() {
   assert.ok(!("_count" in factory));
   const search = { contains: "中文", mode: "insensitive" };
   const filter = {
-    companyId: "c", createdBy: publisher.userId, deletedAt: null, status: "draft",
+    companyId: "c", deletedAt: null, status: "draft",
     OR: [{ nameTh: search }, { nameZh: search }],
   };
   Object.assign(prisma.sourcingProduct, {
@@ -145,7 +147,8 @@ async function main() {
   const events: string[] = [];
   let images = 0;
   const product = {
-    ...row, companyId: actor.companyId, manufacturerId: good.factoryId, status: "draft", createdBy: publisher.userId,
+    ...row, cartonLengthCm: 60, cartonWidthCm: 40, cartonHeightCm: 35.5, unitsPerCarton: 100, cargoType: "normal", shipWarehouseId: "wh_yiwu_01",
+    companyId: actor.companyId, manufacturerId: good.factoryId, status: "draft", createdBy: publisher.userId,
     createdAt: new Date(), updatedAt: new Date(), priceUpdatedAt: new Date(0), _count: { images: 1 },
   };
   const productDb = {
@@ -170,13 +173,12 @@ async function main() {
   await assert.rejects(submitProduct(publisher, publish, "p"), /至少要有 1 张图片/);
   images = 1;
   assert.equal((await submitProduct(publisher, publish, "p")).status, "pending");
-  for (const role of ["admin", "staff"]) {
-    await assert.rejects(approveProduct({ ...publisher, role }, "p"), /不能审核自己发布的产品/);
-    await assert.rejects(rejectProduct({ ...publisher, role }, "p", "意见"), /不能审核自己发布的产品/);
-  }
+  await assert.rejects(approveProduct(publisher, "p"), /不能审核自己发布的产品/);
+  await assert.rejects(rejectProduct(publisher, "p", "意见"), /不能审核自己发布的产品/);
   assert.equal((await rejectProduct(reviewer, "p", "意见")).rejectComment, "意见");
   await submitProduct(publisher, publish, "p");
-  const approved = await approveProduct(reviewer, "p");
+  const admin = { ...publisher, role: "admin" };
+  const approved = await approveProduct(admin, "p");
   assert.equal(approved.status, "listed");
   assert.ok(approved.listedAt && approved.priceStale);
   for (const fields of [{ nameTh: "ใหม่" }, { categoryId: "x" }, { unit: "kg" as const }, { minOrderQty: 2 }, { factoryId: "other" }]) {
@@ -185,8 +187,10 @@ async function main() {
   assert.equal((await updateProduct(publisher, publish, "p", { unitPriceFen: 850, nameZh: "中文名" })).priceUpdatedAt, new Date(0).toISOString());
   const priced = await updateProduct(publisher, publish, "p", { unitPriceFen: 900 });
   assert.ok(!priced.priceStale && priced.unitPriceFen === 900);
-  assert.equal((await offlineProduct(publisher, publish, "p")).offlineReason, "manual");
+  await assert.rejects(offlineProduct(reviewer, publish, "p"), /只能改自己/);
+  await assert.rejects(updateProduct(reviewer, publish, "p", { unitPriceFen: 10 }), /只能改自己/);
+  assert.equal((await offlineProduct({ ...admin, userId: "other" }, publish, "p")).offlineReason, "manual");
   assert.deepEqual(events, ["SUBMIT", "REJECT", "SUBMIT", "APPROVE", "ARRIVAL", "UPDATE", "UPDATE", "OFFLINE"]);
-  console.log("货源校验、权限隔离、30 个接口、迁移字段、客户响应和浏览去重通过");
+  console.log("货源校验、权限隔离、35 个接口、迁移字段、客户响应和浏览去重通过");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../../../../../../packages/shared-types/shipment-status";
 import { isLoadingMode, loadingModeName as MODE_ZH, loadingModeProblem, requiresLoadingCheck } from "../../../../../../packages/shared-types/loading-mode";
 import Toast from "../../../modules/layout/Toast";
 import { getOptionalSession } from "../../../auth/auth-session";
@@ -327,10 +328,13 @@ export default function StaffContainerLoadingPage() {
   }, [allShipments, shipSearch]);
 
   // 选择件数、筛选或实时刷新之后仍按全量候选复核，不能把已隐藏的错单一并提交。
-  const shipmentModes = useMemo(() => new Map(allShipments.map(s => [s.trackingNo, s.transportMode])), [allShipments]);
-  const selectionProblem = (no: string) => shipmentModes.has(no)
-    ? loadingModeProblem(detail?.transportMode, shipmentModes.get(no))
-    : "运单列表已变化，请重新选择";
+  const candidates = useMemo(() => new Map(allShipments.map(s => [s.trackingNo, s])), [allShipments]);
+  const selectionProblem = (no: string) => {
+    const item = candidates.get(no);
+    if (!item) return "运单列表已变化，请重新选择";
+    if (isOriginTransferStatus(item.currentStatus)) return TRANSFER_LOCKED_MESSAGE;
+    return loadingModeProblem(detail?.transportMode, item.transportMode);
+  };
   const selectedNos = Object.keys(selectedShipments);
   const invalidNo = selectedNos.find(no => selectionProblem(no));
   const pieceProblem = bulkPieceDialog && selectionProblem(bulkPieceDialog);
@@ -1288,7 +1292,7 @@ export default function StaffContainerLoadingPage() {
                       ?? (loadedChildren.length > 0 ? [...new Set(loadedChildren.map((c) => c.manifestNo))].join("、") : undefined);
                     // 2026-10-06「待入库」（资料没补全）不许装柜，勾不上；后端装柜接口也挡着
                     const pendingInbound = s.currentStatus === "pendingInbound";
-                    const problem = loadingModeProblem(detail.transportMode, s.transportMode);
+                    const problem = selectionProblem(s.trackingNo);
                     const disabled = adding || alreadyIn || pendingInbound || (isParent && remaining === 0) || (!!problem && !isSelected);
                     return (
                       <div key={s.id} style={{ padding: "8px 10px", borderBottom: "1px solid var(--s-cool-2)", opacity: alreadyIn ? 0.5 : 1, background: isSelected ? "var(--c-blue-bg)" : "transparent" }}>

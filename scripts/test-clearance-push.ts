@@ -9,6 +9,7 @@
  *   B   尾货列表的引导条：能推送且上新关时出现；点打开先问系统再打开开关；系统已拒绝时说明去设置里打开；点关闭以后这台手机不再出现；
  *       浏览器 / 旧版外壳（状态 off）、没登录、开关已开的都不出现
  *   I   新词条泰语、英文都有，不带中文
+ *   G   第 102 轮给卖家的推送：文字（泰 / 英、只带品名或条数、不带价格原因）、点开进 /m、收件人只有卖家、分类 chatReply、出错不外抛
  *
  * 页面上的组件用真代码 + 一个很小的假 React（只实现用到的几个 hook，照 test-mobile-*.ts 用假环境跑真代码的做法）。
  *
@@ -188,6 +189,62 @@ async function main() {
     assert.deepEqual(svc.DEFAULT_PUSH_PREFERENCES, { shipmentStatus: true, chatReply: true, newArrivals: false });
     const send = await import("../apps/api/src/modules/push-devices/send");
     assert.equal(send.pushQueueRoom(), send.PUSH_QUEUE_MAX);
+  });
+
+  /* ─────────── 第 102 轮：给卖家的推送 ─────────── */
+  console.log("\n【给卖家的推送（第 102 轮）】");
+  await check("G 文字：五种事件泰语、英文各一份；只带品名或条数，提示去网站「我的尾货」；点开进 App 首页 /m（过 safePushPath）", async () => {
+    const sn = await import("../apps/api/src/modules/clearance/seller-notify");
+    const title = { th: "Double H · สินค้าโละสต็อก", en: "Double H · Clearance" };
+    const site = { th: "เว็บไซต์ › สินค้าโละสต็อกของฉัน", en: "My clearance on the website" };
+    const body = (k: Parameters<typeof sn.buildSellerPush>[0], info: { productName?: string; count?: number }) => {
+      const m = sn.buildSellerPush(k, info);
+      assert.deepEqual([m.th.title, m.en.title], [title.th, title.en]);
+      assert.equal(m.path, "/m");
+      assert.equal(safePushPath(m.path), "/m");
+      return [m.th.body, m.en.body];
+    };
+    assert.deepEqual(body("product_approved", { productName: "กระเป๋า" }), [`สินค้าของคุณผ่านการตรวจสอบแล้ว: กระเป๋า (ดูได้ที่${site.th})`, `Your item has been approved: กระเป๋า (see ${site.en})`]);
+    assert.deepEqual(body("product_rejected", { productName: "กระเป๋า" }), [`สินค้าของคุณถูกส่งกลับ กรุณาแก้ไขที่${site.th}: กระเป๋า`, `Your item was returned. Please edit it in ${site.en}: กระเป๋า`]);
+    assert.deepEqual(body("revision_approved", { productName: "ผ้า" }), [`การแก้ไขสินค้าของคุณผ่านการตรวจสอบแล้ว: ผ้า (ดูได้ที่${site.th})`, `Your changes have been approved: ผ้า (see ${site.en})`]);
+    assert.deepEqual(body("revision_rejected", { productName: "ผ้า" }), [`การแก้ไขสินค้าของคุณถูกส่งกลับ กรุณาแก้ไขที่${site.th}: ผ้า`, `Your changes were returned. Please edit them in ${site.en}: ผ้า`]);
+    assert.deepEqual(body("settlements_created", { count: 3 }), [`มีคำสั่งซื้อสินค้าโละสต็อกของคุณ 3 รายการ (ดูได้ที่${site.th})`, `You have 3 new clearance orders (see ${site.en})`]);
+    assert.equal(body("settlements_created", { count: 1 })[1], `You have 1 new clearance order (see ${site.en})`);
+    // 不带价格、原因、买家：文字里没有泰铢符号、价格字样
+    for (const k of ["product_approved", "product_rejected", "revision_approved", "revision_rejected", "settlements_created"] as const) {
+      for (const t of body(k, { productName: "x", count: 2 })) assert.doesNotMatch(t, /฿|บาท|baht|price|ราคา|reason|เหตุผล|buyer|ผู้ซื้อ/i, `${k}: ${t}`);
+    }
+  });
+
+  await check("G 接线：收件人只有卖家本人、分类 chatReply（客服回复，默认开）、品名现查且核对卖家；不碰退回意见、价格、买家、员工；挂钩都在事务提交以后（S6）", () => {
+    const n = read("apps/api/src/modules/clearance/seller-notify.ts");
+    assert.match(n, /sender\(\{ companyId: event\.companyId, clientIds: \[event\.sellerId\], category: "chatReply", th: m\.th, en: m\.en, path: m\.path \}\);/);
+    assert.equal((n.match(/sender\(\{/g) ?? []).length, 1, "只有一处发送");
+    assert.match(n, /select: \{ name: true, companyId: true, sellerId: true \}/, "只查品名和归属");
+    assert.match(n, /if \(!p \|\| p\.companyId !== event\.companyId \|\| p\.sellerId !== event\.sellerId\) return;/);
+    assert.doesNotMatch(n, /rejectComment|PriceSatang|unitPrice|amountSatang|clientId:|buyer|staffName|reviewedBy/);
+    assert.match(n, /let sender: Sender = pushToClients;/);
+  });
+
+  await check("G 出错不外抛：发送函数抛错、事件里没有结算记录都不影响调用方；替身收到的收件人 = 卖家、分类 = chatReply", async () => {
+    const sn = await import("../apps/api/src/modules/clearance/seller-notify");
+    const got: Array<Record<string, any>> = [];
+    sn.setSellerPushSenderForTest(((input: Record<string, any>) => { got.push(input); throw new Error("发送炸了"); }) as never);
+    try {
+      assert.doesNotThrow(() => sn.notifySeller({ kind: "settlements_created", companyId: "co1", sellerId: "SELLER1", settlementIds: ["s1", "s2"] }));
+      assert.doesNotThrow(() => sn.notifySeller({ kind: "settlements_created", companyId: "co1", sellerId: "SELLER1", settlementIds: [] }));
+      await sn.waitForSellerPushForTest();
+      assert.equal(got.length, 1, "没有结算记录的不推");
+      assert.deepEqual(got[0].clientIds, ["SELLER1"]);
+      assert.equal(got[0].companyId, "co1");
+      assert.equal(got[0].category, "chatReply");
+      assert.equal(got[0].path, "/m");
+      assert.match(got[0].th.body, /มีคำสั่งซื้อสินค้าโละสต็อกของคุณ 2 รายการ/);
+      assert.match(got[0].en.body, /You have 2 new clearance orders/);
+      assert.ok(sn.__recentSellerEventsForTest().length >= 2, "日志挂钩照旧");
+    } finally {
+      sn.setSellerPushSenderForTest(null);
+    }
   });
 
   /* ─────────── 页面 ─────────── */

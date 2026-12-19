@@ -1671,7 +1671,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     const mapLog = (
       log: TrackLog | CustomerEvent,
       trackingNo: string,
-      owner: { currentStatus: string; sameStatusCount: number },
+      owner: { currentStatus: string; sameStatusCount: number; hasTransferHistory: boolean },
     ) => {
       const fields = {
         trackingNo,
@@ -1689,7 +1689,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       const managed = isManagedLastmileLog(log);
       const isCurrentStatus = !managed && isCurrentStatusLog(log, owner.currentStatus, owner.sameStatusCount);
       // 为什么不能删（2026-09-17）：lastmile 派送记录 / containerPush 柜子推进改了状态的记录 / currentStatus 当前状态最后一条
-      const deleteBlockedReason = deleteBlockedReasonOf(log, owner.currentStatus, owner.sameStatusCount);
+      const deleteBlockedReason = deleteBlockedReasonOf(log, owner.currentStatus, owner.sameStatusCount, owner.hasTransferHistory);
       return hideOperatorIdentity({
         ...fields,
         id: log.id,
@@ -1709,6 +1709,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     const ownerOf = (s: { currentStatus: string; statusLogs: TrackLog[] }) => ({
       currentStatus: s.currentStatus,
       sameStatusCount: sameStatusCountOf(s.statusLogs, s.currentStatus),
+      hasTransferHistory: s.statusLogs.some(l => l.toStatus === "originTransferPending"),
     });
     const parentOwner = ownerOf(shipment);
 

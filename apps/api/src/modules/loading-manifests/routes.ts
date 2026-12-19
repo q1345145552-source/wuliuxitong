@@ -1,3 +1,4 @@
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../../../../../packages/shared-types/shipment-status";
 import { assertCargoMode, loadCargoModes, recordContainerMode } from "../containers/loading-mode";
 import { loadingModeProblem } from "../../../../../packages/shared-types/loading-mode";
 import { assertNotInLastmile, assertParentNotInLastmile, cargoRevision, isCorrection, unloadItemFully } from "../shipments/unload-item";
@@ -904,6 +905,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
        * 名单和它保持一致；用锁内重读的 currentStatus 判断（CLAUDE.md 第 28 条）。
        */
       const TERMINAL_ZH: Record<string, string> = { delivered: "已签收", returned: "已退回", cancelled: "已取消", exception: "异常" };
+      if (isOriginTransferStatus(locked.currentStatus)) throw new Error(TRANSFER_LOCKED_MESSAGE);
       if (TERMINAL_ZH[locked.currentStatus]) {
         throw new Error(`这张单已经「${TERMINAL_ZH[locked.currentStatus]}」，已完结的运单不能再装柜`);
       }

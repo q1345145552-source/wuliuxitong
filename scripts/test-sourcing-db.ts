@@ -23,6 +23,7 @@ const DRIFT = path.join(ROOT, "scripts/check-schema-drift.sql");
 const INQUIRY_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261219_sourcing_inquiries/migration.sql");
 const PUSH_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261221_sourcing_arrivals/migration.sql");
 const QUOTE_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261220_sourcing_quotes/migration.sql");
+const FREIGHT_MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261222_sourcing_freight/migration.sql");
 const NEW_TABLES = ["sourcing_categories", "sourcing_factories", "sourcing_inquiries", "sourcing_inquiry_messages", "sourcing_product_images", "sourcing_products"];
 const DEFAULT_CATEGORIES = ["เสื้อผ้า รองเท้า กระเป๋า", "ของใช้ในบ้าน", "อุปกรณ์เสริมอิเล็กทรอนิกส์", "ของเล่นและเครื่องเขียน", "อื่นๆ"];
 const MB2 = 2 * 1024 * 1024;
@@ -98,7 +99,7 @@ async function main(): Promise<void> {
 
   try {
     const baseline = path.join(imagesDir, "before.prisma");
-    const schema = readFileSync(SCHEMA, "utf8").replace(/^model Sourcing(?:ArrivalBatch|Category|Product|ProductImage|Factory|Inquiry|InquiryMessage|Quote|QuoteLine) \{[\s\S]*?^\}/gm, "");
+    const schema = readFileSync(SCHEMA, "utf8").replace(/^model Sourcing(?:ArrivalBatch|Category|Product|ProductImage|Factory|FreightRate|FreightTransit|Inquiry|InquiryMessage|Quote|QuoteLine) \{[\s\S]*?^\}/gm, "");
     writeFileSync(baseline, schema);
     const ddl = runPrisma(["migrate", "diff", "--from-empty", "--to-schema-datamodel", baseline, "--script"], tmpUrl);
     assert.equal(ddl.code, 0, ddl.out.slice(-400));
@@ -148,6 +149,7 @@ async function main(): Promise<void> {
 
     for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", QUOTE_MIGRATION], tmpUrl));
     for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", PUSH_MIGRATION], tmpUrl));
+    for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", FREIGHT_MIGRATION], tmpUrl));
     process.env.DATABASE_URL = tmpUrl;
     process.env.NODE_ENV = "test";
     process.env.IMAGES_DIR = imagesDir;
@@ -218,7 +220,8 @@ async function main(): Promise<void> {
     let factoryId = "", deletedFactory = "", otherFactory = "";
     const goodBody = (over: Row = {}) => ({
       nameTh: "test r84 ทดสอบ เสื้อยืด", categoryId: CAT1, unitPriceFen: 850, unit: "piece", minOrderQty: 10, factoryId,
-      specText: "ไซส์ M-XL test r84", nameZh: "中文产品", internalNote: "โรงงาน 138-0000-0000（内部）", ...over,
+      specText: "ไซส์ M-XL test r84", nameZh: "中文产品", internalNote: "โรงงาน 138-0000-0000（内部）",
+      cartonLengthCm: 60, cartonWidthCm: 40, cartonHeightCm: 35.5, unitsPerCarton: 100, cargoType: "normal", shipWarehouseId: "wh_yiwu_01", ...over,
     });
     const imageBody = (productId: string, kind: "jpeg" | "png" | "webp" = "jpeg", buf = fakeImage(kind)) => ({ productId, image: { mime: MIME[kind], base64: buf.toString("base64") } });
 
@@ -233,15 +236,27 @@ async function main(): Promise<void> {
       const drift = await raw.$queryRawUnsafe<Row[]>(readFileSync(DRIFT, "utf8"));
       assert.equal(drift.length, 0, `上线体检报了：${JSON.stringify(drift).slice(0, 300)}`);
       const tablesAfter = (await raw.$queryRawUnsafe<Row[]>(`SELECT table_name::text AS t FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1`)).map((r) => r.t);
-      assert.deepEqual(tablesAfter.filter((t) => !tablesBefore.includes(t)), ["sourcing_arrival_batches", ...NEW_TABLES, "sourcing_quote_lines", "sourcing_quotes"]);
+      assert.deepEqual(tablesAfter.filter((t) => !tablesBefore.includes(t)), ["sourcing_arrival_batches", "sourcing_categories", "sourcing_factories",
+        "sourcing_freight_rates", "sourcing_freight_transit", ...NEW_TABLES.slice(2), "sourcing_quote_lines", "sourcing_quotes"]);
       assert.deepEqual(tablesBefore.filter((t) => !tablesAfter.includes(t)), []);
-      const sql = readFileSync(MIGRATION, "utf8").replace(/--.*$/gm, "");
-      assert.doesNotMatch(sql, /DROP (TABLE|COLUMN)|TRUNCATE|DELETE FROM/i);
-      assert.ok(!/\bUPDATE\s+"?\w+"?\s+SET\b/i.test(sql), "迁移里改了已有数据");
-      const checks = (await raw.$queryRawUnsafe<Row[]>(`SELECT conname::text AS n FROM pg_constraint WHERE conname IN ('sourcing_products_values_check','staff_permissions_permission_check') ORDER BY 1`)).map((r) => r.n);
-      assert.deepEqual(checks, ["sourcing_products_values_check", "staff_permissions_permission_check"]);
+      for (const file of [MIGRATION, FREIGHT_MIGRATION]) {
+        const sql = readFileSync(file, "utf8").replace(/--.*$/gm, "");
+        assert.doesNotMatch(sql, /DROP (TABLE|COLUMN)|TRUNCATE|DELETE FROM/i);
+        assert.ok(!/\bUPDATE\s+"?\w+"?\s+SET\b/i.test(sql), "迁移里改了已有数据");
+      }
+      const checks = (await raw.$queryRawUnsafe<Row[]>(`SELECT conname::text AS n FROM pg_constraint WHERE conname IN ('sourcing_products_values_check','staff_permissions_permission_check',
+        'sourcing_products_carton_check','sourcing_freight_rates_values_check','sourcing_freight_transit_values_check') ORDER BY 1`)).map((r) => r.n);
+      assert.deepEqual(checks, ["sourcing_freight_rates_values_check", "sourcing_freight_transit_values_check", "sourcing_products_carton_check",
+        "sourcing_products_values_check", "staff_permissions_permission_check"]);
     });
 
+    if (process.argv.includes("--freight")) {
+      const { testSourcingFreight } = await import("./test-sourcing-freight-db");
+      await testSourcingFreight({ db, raw, test, must, expectFail, files, http, factory, CO, OTHER_CO, ADMIN, ADMIN_X, CX,
+        C1, C2, STAFF_N, STAFF_R, STAFF_X, AGENT, BANNED, CAT1, otherCategory: otherCats[0].id });
+      await prisma.$disconnect();
+      return;
+    }
     if (process.argv.includes("--push") || process.argv.includes("--inquiries") || process.argv.includes("--quotes")) {
       const run = process.argv.includes("--push") ? (await import("./test-sourcing-push-db")).testSourcingPush
         : process.argv.includes("--quotes") ? (await import("./test-sourcing-quotes-db")).testSourcingQuotes
@@ -266,14 +281,11 @@ async function main(): Promise<void> {
 
     /* ==================== P 权限 ==================== */
     console.log("\n【员工权限】");
-    await test("P 没勾的员工：发布、审核、看列表、读分类都 403；自己查自己是空；admin 不勾两项全有", async () => {
-      assert.deepEqual((await must("GET", P.mine, STAFF_N)).permissions, []);
-      assert.deepEqual((await must("GET", P.mine, ADMIN)).permissions, ["sourcing_publish", "sourcing_review"]);
-      await expectFail("POST", P.create, STAFF_N, goodBody(), 403, "没有货源发布权限");
-      await expectFail("GET", P.pending, STAFF_N, undefined, 403, "没有货源审核权限");
-      await expectFail("POST", P.approve, STAFF_N, { id: "whatever" }, 403);
-      await expectFail("GET", P.list, STAFF_N, undefined, 403);
-      await expectFail("GET", P.catList, STAFF_N, undefined, 403);
+    await test("P 未勾选员工和管理员都有两项权限，客户和代理拒绝", async () => {
+      for (const user of [STAFF_N, ADMIN]) {
+        assert.deepEqual((await must("GET", P.mine, user)).permissions, ["sourcing_publish", "sourcing_review"]);
+        for (const path of [P.pending, P.list, P.catList]) await must("GET", path, user);
+      }
       await expectFail("GET", P.mine, C1, undefined, 403);
       await expectFail("GET", P.mine, AGENT, undefined, 403);
       await expectFail("GET", P.mine, null, undefined, 401);
@@ -314,12 +326,12 @@ async function main(): Promise<void> {
       assert.deepEqual(by[STAFF_R], { sourcing_publish: false, sourcing_review: true });
       assert.deepEqual(by[STAFF_N], { sourcing_publish: false, sourcing_review: false });
       await must("POST", P.set, ADMIN_X, { userId: STAFF_X, permission: "sourcing_publish", enabled: true });
-      assert.deepEqual((await must("GET", P.mine, STAFF_P)).permissions, ["sourcing_publish"]);
-      assert.deepEqual((await must("GET", P.mine, STAFF_R)).permissions, ["sourcing_review"]);
+      assert.deepEqual((await must("GET", P.mine, STAFF_P)).permissions, ["sourcing_publish", "sourcing_review"]);
+      assert.deepEqual((await must("GET", P.mine, STAFF_R)).permissions, ["sourcing_publish", "sourcing_review"]);
     });
 
-    await test("P 两边权限不能互用", async () => {
-      await expectFail("POST", "/staff/clearance-products/create", STAFF_P, {}, 403);
+    await test("P 两边权限键不能互用（第 100 轮起尾货也对所有员工放开：员工进得了尾货发布入口，空内容按校验拒）", async () => {
+      await expectFail("POST", "/staff/clearance-products/create", STAFF_P, {}, 400);
       await expectFail("POST", P.set, ADMIN, { userId: STAFF_P, permission: "clearance_publish", enabled: true }, 400);
       await expectFail("POST", "/admin/clearance-permissions/set", ADMIN, { userId: STAFF_P, permission: "sourcing_review", enabled: true }, 400);
     });
@@ -328,8 +340,7 @@ async function main(): Promise<void> {
       for (const bad of [{ city: "" }, { city: "ก".repeat(41) }, { foundedYear: 1899 }, { foundedYear: new Date().getFullYear()+1 }, { foundedYear: 2000.3 }]) {
         await expectFail("POST", F+"create", STAFF_P, { ...factory, ...bad }, 400);
       }
-      await expectFail("POST", F+"create", STAFF_R, factory, 403);
-      factoryId = (await must("POST", F+"create", STAFF_P, { ...factory, companyId: OTHER_CO })).item.id;
+      factoryId = (await must("POST", F+"create", STAFF_N, { ...factory, companyId: OTHER_CO })).item.id;
       assert.equal((await must("GET", F+"detail?id="+factoryId, STAFF_R)).item.phone, factory.phone);
       for (const q of [factory.city, factory.factoryName]) assert.equal((await must("GET", F+"list?q="+encodeURIComponent(q), STAFF_PR)).total, 1);
       await must("POST", F+"update", STAFF_PR, { id: factoryId, wechat: "newSecret" });
@@ -345,27 +356,9 @@ async function main(): Promise<void> {
         assert.equal((await audits({ resourceType: "SourcingFactory", resourceId, action })).length, 1);
       }
     });
-    await test("P 当场生效：给 STAFF_N 开发布 → 能建；关掉 → 同一张令牌下一次就 403；审计里 GRANT / REVOKE 各一条、内容对", async () => {
-      await must("POST", P.set, ADMIN, { userId: STAFF_N, permission: "sourcing_publish", enabled: true });
-      const made = (await must("POST", P.create, STAFF_N, goodBody({ nameTh: "test r84 ทดสอบ เปิดปิดสิทธิ์" }))).item;
-      assert.equal((await db.sourcingProduct.findUniqueOrThrow({ where: { id: made.id } })).createdBy, STAFF_N);
-      await must("POST", P.set, ADMIN, { userId: STAFF_N, permission: "sourcing_publish", enabled: false });
-      await expectFail("POST", P.create, STAFF_N, goodBody(), 403, "没有货源发布权限");
-      await expectFail("GET", P.detail + `?id=${made.id}`, STAFF_N, undefined, 403);
-      const rows = await audits({ resourceType: "StaffPermission", resourceId: STAFF_N });
-      assert.deepEqual(rows.map((r: Row) => r.action), ["GRANT", "REVOKE"]);
-      assert.equal(rows[0].actorId, ADMIN);
-      assert.equal(rows[0].companyId, CO);
-      assert.deepEqual(JSON.parse(rows[0].afterJson!).permission, "sourcing_publish");
-      assert.equal(JSON.parse(rows[1].afterJson!).enabled, false);
-      assert.equal(await db.staffPermission.count({ where: { userId: STAFF_N } }), 1);
-    });
-
-    await test("P 勾了发布的不能审核；勾了审核的能看待审核列表；admin 不勾也能发布和审核", async () => {
-      await expectFail("GET", P.pending, STAFF_P, undefined, 403, "没有货源审核权限");
-      await expectFail("POST", P.reject, STAFF_P, { id: "x", comment: "x" }, 403);
-      await must("GET", P.pending, STAFF_R);
-      await expectFail("POST", P.create, STAFF_R, goodBody(), 403, "没有货源发布权限");
+    await test("P 只勾一项也可发布和审核", async () => {
+      await must("GET", P.pending, STAFF_P);
+      await must("POST", P.create, STAFF_R, goodBody());
       assert.equal((await must("POST", P.create, ADMIN, goodBody({ nameTh: "test r84 ทดสอบ แอดมิน" }))).item.createdBy, ADMIN);
       await must("GET", P.pending, ADMIN);
     });
@@ -517,7 +510,7 @@ async function main(): Promise<void> {
 
     /* ==================== S 提交审核 / 审核 ==================== */
     console.log("\n【提交审核和审核】");
-    let pNoImg = "", pB = "", pSelfPR = "", pSelfAdmin = "";
+    let pNoImg = "", pB = "", pSelfStaff = "", pSelfAdmin = "";
     await test("S 没图的提交审核被拒；状态不变", async () => {
       pNoImg = (await must("POST", P.create, STAFF_P, goodBody({ nameTh: "test r84 ทดสอบ ไม่มีรูป" }))).item.id;
       await expectFail("POST", P.submit, STAFF_P, { id: pNoImg }, 400, "至少要有 1 张图片才能提交审核");
@@ -543,22 +536,22 @@ async function main(): Promise<void> {
       assert.equal(pend.items[0].internalNote, "โรงงาน 138-0000-0000（内部）");
     });
 
-    await test("S 自己发的自己审被拒：员工（两项都有的）、admin 各一次", async () => {
-      pSelfPR = (await must("POST", P.create, STAFF_PR, goodBody({ nameTh: "test r84 ทดสอบ ของ PR" }))).item.id;
-      await must("POST", P.upload, STAFF_PR, imageBody(pSelfPR));
-      await must("POST", P.submit, STAFF_PR, { id: pSelfPR });
-      await expectFail("POST", P.approve, STAFF_PR, { id: pSelfPR }, 403, "不能审核自己发布的产品");
-      await expectFail("POST", P.reject, STAFF_PR, { id: pSelfPR, comment: "x" }, 403, "不能审核自己发布的产品");
+    await test("S 员工禁止自审，管理员可退回、通过自己发布的产品", async () => {
+      assert.equal((await audits({ resourceType: "StaffPermission", resourceId: STAFF_N })).length, 0);
+      pSelfStaff = (await must("POST", P.create, STAFF_N, goodBody({ nameTh: "test r93 ทดสอบ ยังไม่เคยให้สิทธิ์" }))).item.id;
+      await must("POST", P.upload, STAFF_N, imageBody(pSelfStaff));
+      await must("POST", P.submit, STAFF_N, { id: pSelfStaff });
+      await expectFail("POST", P.approve, STAFF_N, { id: pSelfStaff }, 403, "不能审核自己发布的产品");
+      await expectFail("POST", P.reject, STAFF_N, { id: pSelfStaff, comment: "x" }, 403, "不能审核自己发布的产品");
       pSelfAdmin = (await must("POST", P.create, ADMIN, goodBody({ nameTh: "test r84 ทดสอบ ของแอดมิน" }))).item.id;
       await must("POST", P.upload, ADMIN, imageBody(pSelfAdmin));
       await must("POST", P.submit, ADMIN, { id: pSelfAdmin });
-      await expectFail("POST", P.approve, ADMIN, { id: pSelfAdmin }, 403, "不能审核自己发布的产品");
-      await expectFail("POST", P.reject, ADMIN, { id: pSelfAdmin, comment: "x" }, 403, "不能审核自己发布的产品");
-      assert.equal((await db.sourcingProduct.findUniqueOrThrow({ where: { id: pSelfPR } })).status, "pending");
+      await must("POST", P.reject, ADMIN, { id: pSelfAdmin, comment: "x" });
+      await must("POST", P.submit, ADMIN, { id: pSelfAdmin });
+      assert.equal((await db.sourcingProduct.findUniqueOrThrow({ where: { id: pSelfStaff } })).status, "pending");
       assert.equal((await db.sourcingProduct.findUniqueOrThrow({ where: { id: pSelfAdmin } })).status, "pending");
-      // 换人审
-      await must("POST", P.approve, ADMIN, { id: pSelfPR });
-      await must("POST", P.approve, STAFF_PR, { id: pSelfAdmin });
+      await must("POST", P.approve, ADMIN, { id: pSelfStaff });
+      await must("POST", P.approve, ADMIN, { id: pSelfAdmin });
     });
 
     await test("S 审核通过 → 上架中，记谁审的（只有 admin 看得到）、审核时间、上架时间；客户列表里出现；别家公司 admin 审不了", async () => {
@@ -648,24 +641,24 @@ async function main(): Promise<void> {
       const count = await raw.sourcingProduct.count({ where: { manufacturerId: factoryId, deletedAt: null } });
       const factories = await must("GET", F+"list", STAFF_P);
       assert.equal(factories.items.find((i: Row) => i.id === factoryId).productCount, count);
-      assert.ok(count > (await must("GET", P.list, STAFF_P)).total);
+      assert.equal(count, (await must("GET", P.list, STAFF_P)).total);
       for (const q of ["中文产", "เสื้อ"]) {
         const hits = await must("GET", P.list+"?q="+encodeURIComponent(q), STAFF_P);
         assert.ok(hits.items.some((i: Row) => i.id === pA));
-        assert.ok(hits.items.every((i: Row) => i.isMine));
+        assert.ok(hits.items.every((i: Row) => i.nameTh.includes(q) || i.nameZh?.includes(q)));
       }
       assert.equal((await must("GET", P.list+"?q=no-match-r85", STAFF_P)).total, 0);
       await expectFail("POST", F+"delete", ADMIN, { id: factoryId }, 400, `还有 ${count} 件产品属于这个工厂`);
-      await expectFail("GET", P.detail+"?id="+pSelfPR, STAFF_P, undefined, 404);
+      assert.equal((await must("GET", P.detail+"?id="+pSelfStaff, STAFF_P)).item.isMine, false);
       await expectFail("GET", P.detail+"?id="+pA, STAFF_X, undefined, 404);
       await expectFail("POST", P.update, STAFF_PR, { id: pA, unitPriceFen: 50 }, 403);
       await expectFail("POST", P.offline, STAFF_R, { id: pA }, 403);
       await expectFail("POST", P.offline, STAFF_PR, { id: pA }, 403);
       const own = await must("GET", P.list, STAFF_P);
-      assert.ok(own.items.every((i: Row) => i.isMine));
+      assert.ok(own.items.some((i: Row) => !i.isMine));
       assert.equal((await must("GET", P.list, STAFF_R)).total, await raw.sourcingProduct.count({ where: { companyId: CO } }));
-      const single = (await must("GET", P.detail+"?id="+pSelfPR, STAFF_PR)).item;
-      await expectFail("POST", P.imgDelete, STAFF_PR, { productId: pSelfPR, imageId: single.images[0].id }, 400);
+      const single = (await must("GET", P.detail+"?id="+pSelfStaff, STAFF_N)).item;
+      await expectFail("POST", P.imgDelete, STAFF_N, { productId: pSelfStaff, imageId: single.images[0].id }, 400);
       for (const change of [{ nameTh: "ใหม่" }, { categoryId: CAT2 }, { unit: "kg" }, { minOrderQty: 20 }, { factoryId: otherFactory }]) {
         await expectFail("POST", P.update, STAFF_P, { id: pA, ...change }, 400);
       }
@@ -699,7 +692,10 @@ async function main(): Promise<void> {
       const response = await http("GET", detail, C1);
       assert.equal(response.status, 200);
       const item = response.body.data.item;
-      assert.deepEqual(Object.keys(item).sort(), ["categoryName","factory","id","images","minOrderQty","name","priceUpdatedAt","specText","unit","unitPriceFen"]);
+      assert.deepEqual(Object.keys(item).sort(), ["categoryName","factory","freight","id","images","minOrderQty","name","priceUpdatedAt","specText","unit","unitPriceFen"]);
+      // 第 95 轮：规格齐、运价表还没设 → 两种方式都是 null
+      assert.deepEqual(item.freight, { cartonLengthCm: 60, cartonWidthCm: 40, cartonHeightCm: 35.5, unitsPerCarton: 100, cargoType: "normal",
+        warehouseId: "wh_yiwu_01", sea: null, land: null });
       assert.deepEqual(item.factory, { city: factory.city, foundedYear: factory.foundedYear });
       assert.equal(item.images.length, 9);
       for (const k of ["factoryName","contactName","phone","wechat","address","internalNote","nameZh","createdBy","reviewedBy","viewCount"]) {
@@ -724,6 +720,60 @@ async function main(): Promise<void> {
         "SUBMIT", "APPROVE", "UPDATE", "UPDATE", "VIEW", "VIEW", "OFFLINE",
       ]);
       assert.equal((await audits({ resourceId: pB, action: "REJECT" })).length, 1);
+    });
+
+    await test("A 全流程记录、管理员跨发布人操作、公司与角色隔离", async () => {
+      const history = "/staff/sourcing-products/history?id=" + pB;
+      await must("POST", P.approve, STAFF_N, { id: pB });
+      await must("POST", P.update, ADMIN, { id: pB, unitPriceFen: 780 });
+      await expectFail("POST", P.offline, ADMIN, { id: pB, reason: "长".repeat(501) }, 400);
+      await must("POST", P.offline, ADMIN, { id: pB, reason: "  暂停供货 " });
+      await must("POST", P.submit, STAFF_P, { id: pB });
+      await must("POST", P.approve, STAFF_N, { id: pB });
+      const rows = (await must("GET", history, STAFF_P)).items;
+      assert.deepEqual(rows.map((r: Row) => r.action), [
+        "APPROVE", "SUBMIT", "OFFLINE", "UPDATE", "APPROVE", "SUBMIT", "UPDATE", "REJECT", "SUBMIT", "IMAGE_ADD", "CREATE",
+      ]);
+      assert.ok(rows[0].relisted && !rows[4].relisted);
+      assert.equal(rows[2].reason, "暂停供货");
+      assert.equal(rows[7].reason, "รูปไม่ชัด test r84");
+      assert.ok(!rows[0].isMine && rows[1].isMine);
+      for (const [i, row] of rows.entries()) {
+        assert.deepEqual(Object.keys(row).sort(), ["action", "createdAt", "isMine", "reason", "relisted"]);
+        if (i) assert.ok(row.createdAt <= rows[i-1].createdAt);
+      }
+      const named = (await must("GET", history, ADMIN)).items;
+      assert.equal(named[0].actorName, "名字" + STAFF_N);
+      assert.equal(named[2].actorName, "名字" + ADMIN);
+      assert.ok(named.every((r: Row) => !("afterJson" in r || "beforeJson" in r || "remark" in r)));
+      assert.ok(!(await must("GET", "/staff/sourcing-products/history?id="+pA, ADMIN)).items.some((r: Row) => r.action === "VIEW"));
+      const deleted = F+"history?id="+deletedFactory;
+      assert.deepEqual((await must("GET", deleted, STAFF_N)).items.map((r: Row) => r.action), ["DELETE", "CREATE"]);
+      assert.deepEqual((await must("GET", F+"history?id="+factoryId, ADMIN)).items.map((r: Row) => r.action), ["UPDATE", "CREATE"]);
+      const archived = (await must("GET", F+"list?deleted=1", STAFF_N)).items[0];
+      assert.equal(archived.id, deletedFactory);
+      for (const key of ["phone", "contactName", "wechat", "address", "internalNote"]) assert.equal(archived[key], null);
+      assert.equal((await must("GET", F+"list", STAFF_N)).items[0].phone, factory.phone);
+      for (const path of [history, deleted]) {
+        for (const who of [ADMIN_X, STAFF_X]) await expectFail("GET", path, who, undefined, 404);
+        for (const who of [C1, AGENT]) await expectFail("GET", path, who, undefined, 403);
+      }
+    });
+
+    await test("P 旧开关仍记录 GRANT / REVOKE，不影响员工权限", async () => {
+      await must("POST", P.set, ADMIN, { userId: STAFF_N, permission: "sourcing_publish", enabled: true });
+      const made = (await must("POST", P.create, STAFF_N, goodBody({ nameTh: "test r84 ทดสอบ เปิดปิดสิทธิ์" }))).item;
+      assert.equal((await db.sourcingProduct.findUniqueOrThrow({ where: { id: made.id } })).createdBy, STAFF_N);
+      await must("POST", P.set, ADMIN, { userId: STAFF_N, permission: "sourcing_publish", enabled: false });
+      await must("GET", P.detail + `?id=${made.id}`, STAFF_N);
+      assert.deepEqual((await must("GET", P.mine, STAFF_N)).permissions, ["sourcing_publish", "sourcing_review"]);
+      const rows = await audits({ resourceType: "StaffPermission", resourceId: STAFF_N });
+      assert.deepEqual(rows.map((r: Row) => r.action), ["GRANT", "REVOKE"]);
+      assert.equal(rows[0].actorId, ADMIN);
+      assert.equal(rows[0].companyId, CO);
+      assert.deepEqual(JSON.parse(rows[0].afterJson!).permission, "sourcing_publish");
+      assert.equal(JSON.parse(rows[1].afterJson!).enabled, false);
+      assert.equal(await db.staffPermission.count({ where: { userId: STAFF_N } }), 1);
     });
 
     await test("服务器没出过 500（日志里没有 unhandled error）", async () => {

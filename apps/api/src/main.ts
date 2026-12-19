@@ -22,6 +22,7 @@ import { registerCustomsSheetRoutes } from "./modules/customs-sheets/routes";
 import { registerFinanceRoutes } from "./modules/finance/routes";
 import { registerShippingConfigRoutes } from "./modules/shipping-config/routes";
 import { registerOrderRoutes } from "./modules/orders/routes";
+import { registerOriginTransferRoutes } from "./modules/origin-transfer/routes";
 import { registerShipmentRoutes } from "./modules/shipments/routes";
 import { registerFclInquiryRoutes } from "./modules/fcl-inquiries/routes";
 import { registerCsChatRoutes } from "./modules/cs-chat/routes";
@@ -43,6 +44,7 @@ import { registerAgentPortalRoutes } from "./modules/agent-portal/routes";
 import { registerBrandingRoutes } from "./modules/branding/routes";
 import { registerFinance2HoldRoutes } from "./modules/finance2-holds/routes";
 import { registerFinance2WalletRoutes } from "./modules/finance2-wallet/routes";
+import { registerFinance2BillsRoutes } from "./modules/finance2-bills/routes";
 import { startFinance2HoldScheduler } from "./modules/finance2-holds/sync";
 import { createApp } from "./server";
 import { startDailyExchangeRateScheduler } from "./modules/exchange-rate/rate-sync";
@@ -71,6 +73,7 @@ prisma
 registerAuthRoutes(app);
 registerOrderRoutes(app);
 registerShipmentRoutes(app);
+registerOriginTransferRoutes(app);
 registerClientAddressRoutes(app);
 registerClientNotificationRoutes(app);
 // Double H App 手机推送（2026-12-12）：登记 / 注销手机的推送地址、读改通知开关
@@ -129,6 +132,8 @@ registerAgentApplicationAdminRoutes(app);
 registerAgentPortalRoutes(app);
 // 代理端「我的钱包」（2026-11-19，财务系统2 第 13 期）：只读，从财务系统2 现取
 registerFinance2WalletRoutes(app);
+// 湘泰客户端和 Double H 共用；只读财务系统2 的已发账单，不走物流余额。
+registerFinance2BillsRoutes(app);
 registerBrandingRoutes(app);
 startAgentRebateScheduler();
 // 财务系统2 扣货名单（2026-11-19，第 9 期）：放货页那一块的接口 + 每 15 分钟取名单（取不到 / 恢复了报给财务）。

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { useLanguage } from "../../../language-provider";
 import { MobileApiError } from "../../../mobile-api";
 import {
-  CLEARANCE_INQUIRIES_PATH, CLEARANCE_PATH, clearanceQtyIssue, clearanceQtyLocked, clearanceSubmitFailure, clearanceUnitKey, clearanceWarehouseKey, defaultClearanceQty,
+  CLEARANCE_INQUIRIES_PATH, CLEARANCE_PATH, clearanceProvinceText, clearanceQtyIssue, clearanceQtyLocked, clearanceSubmitFailure, clearanceUnitKey, clearanceWarehouseKey, defaultClearanceQty,
   fetchClearanceDetail, fill, formatBaht, formatQty, stepClearanceQty, submitClearanceInquiry, type ClearanceDetail, type QtyIssue, type SubmitFailure,
 } from "../../../clearance-data";
 import { clearanceInquiryPath } from "../../../clearance-orders-data";
@@ -13,6 +13,7 @@ import { useClearanceState } from "../../clearance-state";
 import { ClearanceDialog, showIfLoaded, showLoaded } from "../../clearance-ui";
 import { navigateWithTransition } from "../../../mobile-shell";
 import { Gallery } from "../../product-gallery";
+import { ReportLink } from "../../report-sheet";
 import s from "../../clearance.module.css";
 
 type Loaded = { id: string; data?: ClearanceDetail; error?: "offline" | "failed" };
@@ -20,7 +21,7 @@ type Loaded = { id: string; data?: ClearanceDetail; error?: "offline" | "failed"
 /** Product detail and "Submit inquiry" (round 75). Sign-in is required (the shell sends signed-out visitors to the login page). */
 export default function ClearanceProductPage() {
   const { id } = useParams<{ id: string }>();
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const router = useRouter();
   const { openedFromList, cache, setCache } = useClearanceState();
   const [attempt, setAttempt] = useState(0);
@@ -83,6 +84,8 @@ export default function ClearanceProductPage() {
   const issueText = (value: NonNullable<QtyIssue> | Extract<SubmitFailure, { kind: "reason" }>) =>
     value.qty === undefined ? t(value.key) : fill(t(value.key), { qty: formatQty(value.qty), unit: unitFor(value.qty) });
   const warehouseKey = clearanceWarehouseKey(product.warehouse);
+  // Round 102: customer-uploaded products are in Thailand: "Located in: Chonburi, Thailand" instead of the China warehouse.
+  const province = clearanceProvinceText(product.locationProvince, language);
 
   function changeQty(event: ChangeEvent<HTMLInputElement>) {
     setFailure(null);
@@ -122,11 +125,13 @@ export default function ClearanceProductPage() {
     <dl className={s.facts}>
       <div><dt>{t("clearanceMinOrderLabel")}</dt><dd>{formatQty(product.minOrderQty)} {unitFor(product.minOrderQty)}</dd></div>
       <div><dt>{t("clearanceAvailableLabel")}</dt><dd>{formatQty(product.availableQty)} {unitFor(product.availableQty)}</dd></div>
-      {warehouseKey && <div><dt>{t("clearanceWarehouseLabel")}</dt><dd>{t(warehouseKey)}</dd></div>}
+      {province ? <div><dt>{t("clearanceLocatedInLabel")}</dt><dd>{province}</dd></div>
+        : warehouseKey && <div><dt>{t("clearanceWarehouseLabel")}</dt><dd>{t(warehouseKey)}</dd></div>}
       {product.categoryName && <div><dt>{t("clearanceCategoryLabel")}</dt><dd>{product.categoryName}</dd></div>}
     </dl>
     {product.specText && <section className={s.spec}><h3>{t("clearanceSpec")}</h3><p>{product.specText}</p></section>}
     <p className={s.notice}>{t("clearanceNotice")}</p>
+    <ReportLink productId={product.id} />
 
     <div className={s.buyBar}>
       {submitted ? <div className={s.buyDone}>

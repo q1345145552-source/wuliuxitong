@@ -1,3 +1,4 @@
+import { isOriginTransferStatus } from "../../../../../packages/shared-types/shipment-status";
 import type { Prisma } from "@prisma/client";
 import { noteChaipaiRelease } from "../finance2-holds/gate";
 import { prisma } from "../../db/prisma";
@@ -158,6 +159,11 @@ async function applyEvent(
     });
     if (!shipment) return { result: "IGNORED_OLDER" as const, changed: false, clientId: null };
 
+    if (isOriginTransferStatus(shipment.currentStatus)) {
+      // 国内仓转出不再进入泰国派送，晚到的回传只入事件账，不覆盖该票或追加签收。
+      await ledger("IGNORED_OLDER");
+      return { result: "IGNORED_OLDER" as const, changed: false, clientId: null };
+    }
     if (followUp) {
       /* 补送签收 / 确认丢失（2026-11-09 老板第 54、56 条）：只记一条轨迹（客户看得到），运单状态不改、
          派送单不建也不动、签收图不换 —— 这票当时就算不是「已签收」（员工手工改过）也一样。

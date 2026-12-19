@@ -1,10 +1,13 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import type { AuthRole } from "../../auth/auth-session";
 import RoleShell from "./RoleShell";
 import { useClearanceLang, type ClearanceMsgKey } from "../clearance-admin/i18n";
+import { useMyClearanceLang } from "../client-clearance/i18n";
+import { billMenu, billTitles, type BillLanguage } from "../customer-bills/navigation";
+import { WebBillLanguage } from "../customer-bills/web-language";
 
 /**
  * 工作台外壳挂在根布局上（2026-09-16 导航根治）。
@@ -57,6 +60,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/staff/sourcing/factories": "货源工厂",
   "/staff/sourcing/products": "货源产品",
   "/staff/sourcing/review": "货源审核",
+  "/staff/sourcing/freight": "估算运价表",
   "/staff/sourcing/categories": "货源分类",
   "/staff/clearance/products": "尾货商品",
   "/staff/clearance/review": "尾货审核",
@@ -64,6 +68,8 @@ const PAGE_TITLES: Record<string, string> = {
   "/staff/clearance/inquiries": "尾货询单工作台",
   "/staff/clearance/bills": "尾货账单",
   "/staff/clearance/payment-account": "尾货收款账户",
+  "/staff/clearance/settlements": "尾货卖家结算",
+  "/staff/clearance/reports": "尾货举报",
   "/client": "客户端工作台",
   "/client/imports": "客户端批量下单",
   "/client/consolidation": "集货拼柜",
@@ -72,6 +78,8 @@ const PAGE_TITLES: Record<string, string> = {
   "/client/chat": "在线客服",
   "/client/wallet": "余额",
   "/client/address-book": "常用地址库",
+  // 第 101 轮：兜底（中文）；实际显示跟着页面右上角的「ไทย / 中文」切换（这一页自己的语言，默认中文），见 CLIENT_CLEARANCE_TITLE_KEYS
+  "/client/my-clearance": "我的尾货",
   "/agent": "代理工作台",
 };
 
@@ -82,6 +90,7 @@ const CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
   "/staff/sourcing/factories": "src_factories",
   "/staff/sourcing/products": "src_products",
   "/staff/sourcing/review": "src_review",
+  "/staff/sourcing/freight": "src_freight",
   "/staff/sourcing/categories": "src_categories",
   "/staff/clearance/products": "productsTitle",
   "/staff/clearance/review": "reviewTitle",
@@ -89,28 +98,40 @@ const CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
   "/staff/clearance/inquiries": "inquiriesTitle",
   "/staff/clearance/bills": "billsTitle",
   "/staff/clearance/payment-account": "accountTitle",
+  "/staff/clearance/settlements": "settlementsTitle",
+  "/staff/clearance/reports": "reportsTitle",
 };
 
-export function resolveWorkbench(pathname: string): { allowedRole: AuthRole[]; title: string } | null {
+/** 网站客户后台「我的尾货」（第 101 轮）：顶栏标题跟着这一页自己的语言（默认中文，跟后台那组分开记） */
+const CLIENT_CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
+  "/client/my-clearance": "myTitle",
+};
+
+export function resolveWorkbench(pathname: string, billLanguage: BillLanguage = "zh"): { allowedRole: AuthRole[]; title: string } | null {
   const segments = pathname.split("/").filter(Boolean);
   const allowedRole = segments[0] ? SHELL_ROLES[segments[0]] : undefined;
   if (!allowedRole) return null;
   const normalized = `/${segments.join("/")}`;
   // 查不到（例如打错地址落到 404）就拿最后一段兜底，外壳照样在
-  const title = PAGE_TITLES[normalized] ?? segments[segments.length - 1];
+  const title = normalized === billMenu.href ? billTitles[billLanguage] : PAGE_TITLES[normalized] ?? segments[segments.length - 1];
   return { allowedRole, title };
 }
 
 export default function WorkbenchFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "";
-  const workbench = resolveWorkbench(pathname);
+  const [language, setLanguage] = useState<BillLanguage>("zh");
   const { t: clearanceT } = useClearanceLang();
+  const { t: myClearanceT } = useMyClearanceLang();
+  const resolved = resolveWorkbench(pathname, language);
+  const myClearanceKey = CLIENT_CLEARANCE_TITLE_KEYS[`/${pathname.split("/").filter(Boolean).join("/")}`];
+  const workbench = resolved && myClearanceKey ? { ...resolved, title: myClearanceT(myClearanceKey) } : resolved;
   if (!workbench) return <>{children}</>;
   const clearanceKey = CLEARANCE_TITLE_KEYS[`/${pathname.split("/").filter(Boolean).join("/")}`];
   const title = clearanceKey ? clearanceT(clearanceKey) : workbench.title;
   return (
-    <RoleShell allowedRole={workbench.allowedRole} title={title} variant="a3">
-      {children}
+    <RoleShell allowedRole={workbench.allowedRole} title={title} variant="a3"
+      menuLabels={{ [billMenu.id]: billTitles[language] }}>
+      <WebBillLanguage.Provider value={{ language, setLanguage }}>{children}</WebBillLanguage.Provider>
     </RoleShell>
   );
 }

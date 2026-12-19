@@ -1,3 +1,4 @@
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../../../../../packages/shared-types/shipment-status";
 import * as crypto from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prisma";
@@ -843,7 +844,7 @@ async function readConvertedTruth(tx: Tx | typeof prisma, companyId: string, shi
       products,
     },
     productIds: rows.map((p) => p.id),
-    blockedReason: fcl ? FCL_EDIT_ELSEWHERE_MESSAGE : ship.currentStatus === PENDING_INBOUND ? PENDING_INBOUND_HERE_MESSAGE : null,
+    blockedReason: fcl ? FCL_EDIT_ELSEWHERE_MESSAGE : isOriginTransferStatus(ship.currentStatus) ? TRANSFER_LOCKED_MESSAGE : ship.currentStatus === PENDING_INBOUND ? PENDING_INBOUND_HERE_MESSAGE : null,
   };
 }
 

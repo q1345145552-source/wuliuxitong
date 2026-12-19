@@ -29,6 +29,8 @@ export type ClearanceUnit = (typeof CLEARANCE_UNITS)[number];
 /** 跟 /m 中国仓库地址（apps/web/src/app/m/china-warehouses.ts 的 id）同样的键 */
 export const CLEARANCE_WAREHOUSES = ["yiwu", "guangzhou"] as const;
 export type ClearanceWarehouse = (typeof CLEARANCE_WAREHOUSES)[number];
+/** 客户上传的商品（第 99 轮）warehouse 固定这个键：货在泰国，具体哪个府看 location_province（packages/shared-types/thai-provinces.ts） */
+export const SELLER_WAREHOUSE = "th";
 export const CLEARANCE_STATUSES = ["draft", "pending", "listed", "offline"] as const;
 export type ClearanceStatus = (typeof CLEARANCE_STATUSES)[number];
 export const CLEARANCE_OFFLINE_REASONS = ["manual", "sold_out", "review_rejected"] as const;
@@ -43,6 +45,15 @@ export const INQUIRY_STATUSES = ["open", "following", "billed", "done", "cancell
 export type InquiryStatus = (typeof INQUIRY_STATUSES)[number];
 /** 进行中（冻结没到期时算冻结）的三种 */
 export const INQUIRY_ACTIVE_STATUSES = ["open", "following", "billed"] as const satisfies readonly InquiryStatus[];
+
+/** 第 99 轮：待审改动状态、卖家结算状态、举报原因和状态 */
+export const REVISION_STATUSES = ["pending", "approved", "rejected"] as const;
+export const SETTLEMENT_STATUSES = ["pending", "transferred", "voided"] as const;
+export type SettlementStatus = (typeof SETTLEMENT_STATUSES)[number];
+export const REPORT_REASONS = ["prohibited", "counterfeit", "misleading", "offensive", "other"] as const;
+export type ReportReason = (typeof REPORT_REASONS)[number];
+export const REPORT_STATUSES = ["open", "dismissed", "actioned"] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
 
 export function isOneOf<T extends string>(list: readonly T[], v: unknown): v is T {
   return typeof v === "string" && (list as readonly string[]).includes(v);
@@ -62,6 +73,11 @@ export const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 export const IMAGE_MIMES = ["image/jpeg", "image/png", "image/webp"] as const;
 export const CATEGORY_NAME_MAX = 60;
 export const REJECT_COMMENT_MAX = 500;
+/** 第 99 轮：取货地址、联系人、电话、举报说明、处理备注的上限 */
+export const PICKUP_ADDRESS_MAX = 300;
+export const PICKUP_NAME_MAX = 60;
+export const PICKUP_PHONE_MAX = 30;
+export const REPORT_NOTE_MAX = 500;
 /** 编号最长多少字（cuid 是 25 个，迁移放的默认分类是 28 个） */
 export const ID_MAX = 64;
 /** 图片地址只认本系统落盘的 /images/<文件名>，别的一律不给出去 */
@@ -89,6 +105,13 @@ export const MSG = {
   imagesFull: `每件商品最多 ${IMAGES_MAX} 张图片`,
   lastImage: "上架中的商品至少要留 1 张图片",
   categoryDuplicate: "已经有同名的分类",
+  // ↓ 第 99 轮 尾货客户上传
+  sellerProductLocked: "客户上传的商品不能在后台改内容，可以退回让卖家改",
+  listPriceRequired: "客户上传的商品审核通过时要填对外价",
+  listPriceBelowSeller: "对外价不能低于卖家价",
+  submitSellerInfo: "请填好卖家价、所在府、取货地址、联系人和电话再提交审核",
+  offlineFrozen: "有客户正在询价，暂时不能下架",
+  selfInquiry: "不能给自己上传的商品提交询单",
 } as const;
 
 export const frozenMessage = (frozen: number) => `已有 ${frozen} 件被冻结`;
@@ -174,6 +197,9 @@ export const AUDIT_PERMISSION = "StaffPermission";
 export const AUDIT_INQUIRY = "ClearanceInquiry";
 export const AUDIT_BILL = "ClearanceBill";
 export const AUDIT_PAYMENT_ACCOUNT = "ClearancePaymentAccount";
+export const AUDIT_REVISION = "ClearanceProductRevision";
+export const AUDIT_SETTLEMENT = "ClearanceSellerSettlement";
+export const AUDIT_REPORT = "ClearanceReport";
 
 export async function writeClearanceAudit(
   tx: Tx, actor: ClearanceActor,

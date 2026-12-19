@@ -8,11 +8,14 @@
  *   · 登录客户的详情：全部图片、品名、单价、单位、起批量、可选数量、规格说明、仓库键、分类。下架、删除、别家公司的一律「找不到」。
  *     打开一次浏览次数加 1，同一个客户 10 分钟内重复打开不重复加（记在进程内存里，重启清空 —— 最多多算一次，不影响别的）。
  * 只给本公司「上架中、没删」的；最新上架的在前；分页，每页最多 30 件。
+ * 第 99 轮 客户上传：客户上传的商品对买家跟员工发的一模一样（价格就是对外价），详情多一个 locationProvince（货在泰国哪个府；员工发的是 null）；
+ *   卖家是谁、卖家价、取货信息、待审改动一律不读不给。卖家账号停用的，他的商品在这里都当没有（visibility.ts）。
  */
 import { prisma } from "../../db/prisma";
 import { BusinessError } from "../core/business-error";
 import { MSG, parseId, parsePaging, safeImageUrl } from "./common";
 import { getFrozenQuantities, getFrozenQuantity } from "./products";
+import { sellerVisibilityWhere } from "./visibility";
 
 export const CLIENT_PAGE_MAX = 30;
 export const CLIENT_PAGE_DEFAULT = 20;
@@ -56,7 +59,7 @@ const listedWhere = (companyId: string, categoryId: string | null) => ({
 });
 
 async function listListed(companyId: string, q: ClientListQuery) {
-  const where = listedWhere(companyId, q.categoryId);
+  const where = { ...listedWhere(companyId, q.categoryId), ...(await sellerVisibilityWhere(prisma, companyId)) };
   const [total, rows] = await Promise.all([
     prisma.clearanceProduct.count({ where }),
     prisma.clearanceProduct.findMany({
@@ -118,6 +121,8 @@ export interface ClientClearanceDetail {
   warehouse: string;
   categoryId: string;
   categoryName: string;
+  /** 第 99 轮：货在泰国哪个府（packages/shared-types/thai-provinces.ts 的键）；员工发的是 null */
+  locationProvince: string | null;
 }
 
 /* 浏览次数去重：公司 + 客户 + 商品 → 这一刻之前不再加。超过 5 万条先扔掉过期的，还多就整个清空（最多多算一次） */
@@ -142,9 +147,10 @@ export function __resetClearanceViewDedupeForTest(): void {
 
 export async function getClientClearanceDetail(companyId: string, clientId: string, id: string, now: number = Date.now()): Promise<ClientClearanceDetail> {
   const row = await prisma.clearanceProduct.findFirst({
-    where: { id, companyId, status: "listed", deletedAt: null },
+    where: { id, companyId, status: "listed", deletedAt: null, ...(await sellerVisibilityWhere(prisma, companyId)) },
     select: {
       id: true, name: true, unitPriceSatang: true, unit: true, minOrderQty: true, stock: true, specText: true, warehouse: true, categoryId: true,
+      locationProvince: true,
       category: { select: { name: true } },
       images: { select: { imagePath: true }, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }] },
     },
@@ -167,5 +173,6 @@ export async function getClientClearanceDetail(companyId: string, clientId: stri
     warehouse: row.warehouse,
     categoryId: row.categoryId,
     categoryName: row.category.name,
+    locationProvince: row.locationProvince,
   };
 }

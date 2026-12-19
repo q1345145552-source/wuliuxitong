@@ -4507,6 +4507,9 @@ table.a3-table.shipment-product-table > tbody > tr > td {
     display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; width: 100%;
   }
   :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-results-actions, .shipment-results-actions) > button { flex: 0 0 auto; }
+  /* 「导出核对表」（2026-12-19）：这一排原来正好一行，再加一个按钮就挤成两行、把单子往下推一截 —— 手机上藏掉外面那个，
+     改在「导出 Excel」弹窗里多一个（.shipment-export-dims-phone，电脑上那个藏着，见文件末尾）。只藏不改尺寸。 */
+  :is(.staff-shipment-workbench, .admin-shipment-workbench) .shipment-export-dims-trigger { display: none !important; }
   :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-pagination, .shipment-pagination) { flex: 1 1 auto; width: auto; gap: 6px; }
   :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-results-actions, .shipment-results-actions) :is(.staff-workbench-button, .workbench-button),
   :is(.staff-shipment-workbench, .admin-shipment-workbench) :is(.staff-shipment-page-size, .shipment-page-size) select {
@@ -4803,4 +4806,12 @@ table.a3-table.shipment-product-table > tbody > tr > td {
   textarea {
     font-size: 16px !important;
   }
+}
+
+/* 运单管理「导出核对表」（2026-12-19）：电脑上是「导出 Excel」旁边单独一个按钮（.shipment-export-dims-trigger）；
+   手机上（≤640）藏掉它、改在「导出 Excel」弹窗里多一个按钮（.shipment-export-dims-phone）—— 手机那半在上面「手机『运单管理』」那段里。
+   这里只管电脑上把弹窗里那个手机用的按钮藏起来。
+   ⚠️ 别在文件末尾再加「@media (max-width: 640px)」：最后那个 640 段要留给「打字的框 16 号字」（test-list-loading S4）。 */
+@media (min-width: 641px) {
+  .shipment-export-dims-phone { display: none !important; }
 }

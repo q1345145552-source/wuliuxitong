@@ -11,6 +11,7 @@ import { INTEGRATION_PATHS } from "./modules/chaipai/paths";
 import { FINANCE_LINK_PATHS } from "./modules/finance-link/paths";
 import { FINANCE2_WAYBILL_ITEM_ROUTE, finance2WaybillNoFromPath, isFinance2Path } from "./modules/finance2/paths";
 import { isFinance2BalancePath } from "./modules/finance2-balance/paths";
+import { CLIENT_FINANCE2_BILLS_PATH } from "./modules/finance2-bills/paths";
 import { openEventStream, REALTIME_STREAM_PATH } from "./realtime-stream";
 import { publishAfterWrite } from "./modules/realtime/publish";
 import type { UserRole } from "../../../packages/shared-types/role";
@@ -63,7 +64,7 @@ type RouteTable = Record<string, Handler>;
  * 2026-08-07：认证失败原来一声不吭，前端拿到 401 就把用户踢回登录页，
  * 排查时完全没有线索。这里补上日志（只记原因和路径，绝不记令牌内容）。
  */
-async function parseAuth(headers: IncomingMessage["headers"], path?: string): Promise<HttpRequest["auth"]> {
+export async function parseAuth(headers: IncomingMessage["headers"], path?: string): Promise<HttpRequest["auth"]> {
   // 财务系统对接那几条（2026-11-04，精确路径）带的 Bearer 是对接密钥、不是登录令牌，接口自己核对，这里不解析
   if (path && FINANCE_LINK_PATHS.has(path)) return undefined;
   // 财务系统2 那几条（2026-11-19，精确路径 + 「取一票」那一种）同理：Bearer 是专用密钥，接口自己核对
@@ -228,6 +229,8 @@ export function createApp(): MinimalHttpApp {
         const method = rawReq.method?.toUpperCase() ?? "GET";
         const requestUrl = new URL(rawReq.url ?? "/", "http://localhost");
         const path = requestUrl.pathname;
+        // 账单 URL 对每位客户都相同，公用设备换号时不能复用上个客户的响应。
+        if (path === CLIENT_FINANCE2_BILLS_PATH || path.startsWith("/staff/origin-transfer/")) rawRes.setHeader("Cache-Control", "private, no-store");
         const query: Record<string, string | undefined> = {};
         requestUrl.searchParams.forEach((value, key) => {
           query[key] = value;

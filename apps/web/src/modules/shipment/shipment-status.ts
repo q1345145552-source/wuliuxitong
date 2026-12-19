@@ -57,6 +57,8 @@ export const SHIPMENT_STATUS_ZH: Record<string, string> = {
   delivered: "派送完成",
   exception: "异常",
   returned: "已退回",
+  origintransferpending: "国内仓待转出",
+  origintransferred: "国内仓已转出",
   cancelled: "已取消",
   // 柜子状态（老轨迹里混进过柜子的状态值，一并认掉，免得漏出英文）
   customs: "清关中",
@@ -119,7 +121,7 @@ export const SHIPMENT_STATUS_FILTER_OPTIONS: string[] = (() => {
   // 2026-08-31（复查条目25）：异常 / 已退回 / 已取消 三个终态不在任何流程表里，
   // 列表那一列能显示出来（SHIPMENT_STATUS_ZH 里有），下拉里却一直选不到。
   // 追加到末尾，三端（员工/管理员/客户端）共用这份清单，改这一处一起补齐。
-  ["exception", "returned", "cancelled"].forEach((s) => push(shipmentStatusZh(s)));
+  ["exception", "returned", "cancelled", "originTransferPending", "originTransferred"].forEach((s) => push(shipmentStatusZh(s)));
   return out;
 })();
 

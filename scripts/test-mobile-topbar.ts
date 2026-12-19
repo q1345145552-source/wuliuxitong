@@ -8,6 +8,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import messages from "../apps/web/src/app/m/messages.json";
 import { mobileServices } from "../apps/web/src/app/m/services";
+import * as requestDeadline from "../apps/web/src/modules/shared/request-deadline";
 
 type Language = "th" | "en";
 type Row = Record<string, any>;
@@ -72,10 +73,11 @@ for (const lang of ["th", "en"] as const) {
     ["/m/addresses", "addresses"], ["/m/china-warehouse", "chinaWarehouseTitle"], ["/m/account/password", "security"],
     ["/m/clearance", "clearance"], ["/m/clearance/products/p1", "clearanceProductTitle"], ["/m/clearance/inquiries", "clearance"],
     ["/m/clearance/inquiries/i1", "clearanceChatTitle"], ["/m/clearance/bills", "clearance"], ["/m/clearance/bills/b1", "clearanceBillTitle"],
-    ["/m/privacy", "privacyTitle"], ["/m/ledger", "ledger"],
+    ["/m/privacy", "privacyTitle"], ["/m/ledger", "ledger"], ["/m/bills", "bills"],
   ];
   for (const [path, key] of deeper) {
     const bar = headers(renderShell(path));
+    if (path === "/m/bills") assert.ok(!renderShell(path).includes(words.demo));
     assert.equal(bar.length, 1, path);
     assert.match(bar[0], new RegExp(`^<header class="bar"><button type="button" disabled="" aria-label="${words.back}"><svg[\\s\\S]*</svg></button><h1>${words[key].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</h1></header>$`), path);
   }
@@ -95,6 +97,8 @@ assert.doesNotMatch(style, /\.header \{|\.brandDot|\.subHeader/);
 
 // Login page: its own language switch next to the mark (the real LanguageSwitch), both languages.
 const login = load("login/page.tsx", {
+  "../../../auth/auth-session": { getOptionalSession: () => null, AUTH_SESSION_STORAGE_KEY: "auth_session_v1" },
+  "../../../modules/shared/request-deadline": requestDeadline,
   "next/navigation": { useRouter: () => router, useSearchParams: () => new URLSearchParams() },
   "../language-provider": { useLanguage },
   "../mobile-shell": { LanguageSwitch: shell.LanguageSwitch },

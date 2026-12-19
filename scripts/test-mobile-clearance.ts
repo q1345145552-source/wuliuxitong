@@ -1,10 +1,12 @@
 /**
  * 第 75 轮（2026-12-15）App 尾货栏目：宫格入口、商品列表和详情、没登录只能看列表、提交询单、轮播图跳转。
+ * 第 102 轮（2026-12-18）：详情页「货在哪个府」、「举报这件商品」（规则、请求、真弹层组件）。
  *
  * 不连库、不连后台：规则函数直接跑；请求用假 fetch 看发了什么；登录拦截用真 hook + 假 React 跑（照 test-mobile-session.ts 的做法）。
  * 页面上真的点一遍（滑图、全屏、数量、提交、未登录提示）由总控在模拟器 / 浏览器里验收。
  */
 import assert from "node:assert/strict";
+import { checkGuestCatalog } from "./mobile-guest-catalog-check";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -142,6 +144,10 @@ async function main() {
     assert.equal((await data.fetchClearancePage(false, "", 1, controller.signal)).items[0].mainImageUrl, null);
   });
 
+  await check("旧浏览器游客可读清仓列表和分类，切换分类时能中止响应体", () =>
+    checkGuestCatalog("clearance", signal => data.fetchClearancePage(false, "c1", 1, signal),
+      signal => data.fetchClearanceCategories(false, signal)));
+
   await check("登录后：列表、分类、详情、提交询单都走统一入口（带令牌）；详情从 { item } 取；提交只带商品和数量", async () => {
     signIn(); sent = [];
     reply = (url) => url.includes("/detail") ? Response.json({ code: "OK", data: { item: { id: "p1", images: ["/images/a.png", "javascript:x", "/images/b.png"], name: "ทดสอบ", unitPriceSatang: 3500, unit: "piece", minOrderQty: 500, availableQty: 2400, specText: "  ", warehouse: "yiwu", categoryId: "c1", categoryName: "อื่นๆ" } } })
@@ -255,7 +261,201 @@ async function main() {
     assert.equal(APP_BANNER_LINK_LABELS.clearance, "尾货清仓");
   });
 
+  /* ─────────── Round 102: where the goods are, and "Report this item" ─────────── */
+  await check("第 102 轮 府：详情多收 locationProvince（只认 77 个府的键）；泰语「จ.府名」（曼谷不加 จ.）、英文「Name, Thailand」；员工发的（null）照旧显示中国仓", async () => {
+    signIn(); sent = [];
+    const item = { id: "p9", images: [], name: "ทดสอบ", unitPriceSatang: 3500, unit: "piece", minOrderQty: 1, availableQty: 5, specText: null, warehouse: "th", categoryId: "c1", categoryName: "x" };
+    reply = () => Response.json({ code: "OK", data: { item: { ...item, locationProvince: "chonburi" } } });
+    assert.equal((await data.fetchClearanceDetail("p9")).locationProvince, "chonburi");
+    for (const bad of ["atlantis", "", 5, null, undefined, "CHONBURI"]) {
+      reply = () => Response.json({ code: "OK", data: { item: { ...item, locationProvince: bad } } });
+      assert.equal((await data.fetchClearanceDetail("p9")).locationProvince, null, String(bad));
+    }
+    assert.equal(data.clearanceProvinceText("chonburi", "th"), "จ.ชลบุรี");
+    assert.equal(data.clearanceProvinceText("chonburi", "en"), "Chonburi, Thailand");
+    assert.equal(data.clearanceProvinceText("bangkok", "th"), "กรุงเทพมหานคร");
+    assert.equal(data.clearanceProvinceText("bangkok", "en"), "Bangkok, Thailand");
+    assert.equal(data.clearanceProvinceText("chiang_mai", "th"), "จ.เชียงใหม่");
+    assert.equal(data.clearanceProvinceText(null, "th"), null);
+    assert.equal(data.clearanceProvinceText("nowhere", "en"), null);
+    assert.equal(messages.th.clearanceLocatedInLabel, "สินค้าอยู่ที่"); assert.equal(messages.en.clearanceLocatedInLabel, "Located in");
+    const detail = read("clearance/products/[id]/page.tsx");
+    assert.match(detail, /const province = clearanceProvinceText\(product\.locationProvince, language\);/);
+    assert.match(detail, /\{province \? <div><dt>\{t\("clearanceLocatedInLabel"\)\}<\/dt><dd>\{province\}<\/dd><\/div>\n\s+: warehouseKey && <div><dt>\{t\("clearanceWarehouseLabel"\)\}<\/dt><dd>\{t\(warehouseKey\)\}<\/dd><\/div>\}/);
+    clearAuthSession();
+  });
+
+  await check("第 102 轮 举报规则：五个原因（跟后台一样、泰英都有）；说明按字数（跟后台一样去掉首尾空白、\\r\\n 算一个）最多 500；后台拒绝的原因换成客户语言，原文都还在后台代码里", () => {
+    const backend = readFileSync("apps/api/src/modules/clearance/common.ts", "utf8");
+    assert.match(backend, /export const REPORT_REASONS = \["prohibited", "counterfeit", "misleading", "offensive", "other"\] as const;/);
+    assert.deepEqual([...data.CLEARANCE_REPORT_REASONS], ["prohibited", "counterfeit", "misleading", "offensive", "other"]);
+    assert.match(backend, /export const REPORT_NOTE_MAX = 500;/);
+    assert.equal(data.CLEARANCE_REPORT_NOTE_MAX, 500);
+    for (const r of data.CLEARANCE_REPORT_REASONS) for (const lang of ["th", "en"] as const) assert.ok((messages[lang] as Record<string, string>)[data.clearanceReportReasonKey(r)], `${lang} ${r}`);
+    assert.equal(data.clearanceReportIssue(null, ""), "clearanceReportChooseReason");
+    assert.equal(data.clearanceReportIssue("other", ""), null);
+    assert.equal(data.clearanceReportIssue("other", "ก".repeat(500)), null);
+    assert.equal(data.clearanceReportIssue("other", "ก".repeat(501)), "clearanceReportNoteTooLong");
+    assert.equal(data.clearanceReportIssue("other", `  ${"a".repeat(500)}  \n`), null, "trimmed like the backend");
+    assert.equal(data.clearanceReportNoteLength("😀".repeat(3)), 3, "counted in characters like the backend");
+    assert.equal(data.clearanceReportNoteLength("a\r\nb"), 3);
+    const fail = (message: string, status = 400) => data.clearanceReportFailure(new MobileApiError("response", status, message));
+    assert.equal(fail("你已经举报过这件商品，我们正在处理"), "clearanceReportDuplicate");
+    assert.equal(fail("说明最多 500 个字"), "clearanceReportNoteTooLong");
+    assert.equal(fail("请选择举报原因"), "clearanceReportChooseReason");
+    assert.equal(fail("举报得太快了，请稍后再试", 429), "clearanceErrorTooFast");
+    assert.equal(fail("找不到这件商品", 404), "clearanceOffline");
+    assert.equal(fail("别的原因"), "clearanceReportFailed");
+    assert.equal(data.clearanceReportFailure(new MobileApiError("connection")), "clearanceErrorNetwork");
+    assert.equal(data.clearanceReportFailure(new Error("x")), "clearanceReportFailed");
+    const reports = readFileSync("apps/api/src/modules/clearance/reports.ts", "utf8");
+    const produced = ["你已经举报过这件商品，我们正在处理", "说明最多 ${REPORT_NOTE_MAX} 个字", "请选择举报原因", "举报得太快了，请稍后再试"];
+    for (const sentence of produced) assert.ok(reports.includes(sentence), `backend still says: ${sentence}`);
+    for (const [pattern] of data.CLEARANCE_REPORT_SERVER_REASONS) assert.ok(produced.some(sentence => pattern.test(sentence.replace("${REPORT_NOTE_MAX}", "500"))), String(pattern));
+    assert.equal(messages.th.clearanceReportDone, "ได้รับรายงานแล้ว ทีมงานจะตรวจสอบ");
+    assert.equal(messages.en.clearanceReportDone, "Thanks, our team will review it");
+    assert.equal(messages.th.clearanceReportLink, "รายงานสินค้านี้"); assert.equal(messages.en.clearanceReportLink, "Report this item");
+  });
+
+  await check("第 102 轮 举报请求：走统一入口（带令牌）POST /client/clearance-reports/create，只带商品、原因、说明（空说明不带，首尾空白去掉）", async () => {
+    signIn(); sent = [];
+    reply = () => Response.json({ code: "OK", data: { item: { id: "r1", status: "open", createdAt: "2026-12-18T00:00:00.000Z" } } });
+    await data.reportClearanceProduct("p1", "counterfeit", "  ของปลอม  ");
+    await data.reportClearanceProduct("p1", "other", "   ");
+    assert.deepEqual(sent.map(x => new URL(x.url).pathname), ["/client/clearance-reports/create", "/client/clearance-reports/create"]);
+    assert.ok(sent.every(x => x.init.method === "POST" && new Headers(x.init.headers).get("Authorization") === `Bearer ${token}`));
+    assert.deepEqual(JSON.parse(String(sent[0].init.body)), { productId: "p1", reason: "counterfeit", note: "ของปลอม" });
+    assert.deepEqual(JSON.parse(String(sent[1].init.body)), { productId: "p1", reason: "other" });
+    reply = () => Response.json({ code: "BAD_REQUEST", message: "你已经举报过这件商品，我们正在处理" }, { status: 400 });
+    await assert.rejects(data.reportClearanceProduct("p1", "other", ""), (error: unknown) => data.clearanceReportFailure(error) === "clearanceReportDuplicate");
+    clearAuthSession();
+  });
+
+  for (const language of ["th", "en"] as const) {
+    await check(`第 102 轮 举报弹层（${language}，真组件 + 假 React）：没选原因点提交只提示不发请求；说明超长提交按钮变灰并提示；提交成功显示「已收到」；重复举报显示对应提示`, async () => {
+      signIn();
+      const t = (key: string) => (messages[language] as Record<string, string>)[key];
+      // 1) no reason → only the hint
+      sent = [];
+      let sheet = mountSheet(language);
+      sheet.button(t("clearanceReportSubmit")).props.onClick();
+      await sheet.flush();
+      assert.equal(sent.length, 0);
+      assert.ok(sheet.text().includes(t("clearanceReportChooseReason")));
+      // five radio choices with the translated words, in a fieldset; a textarea with the counter
+      const radios = sheet.all().filter(e => e.type === "input" && e.props.type === "radio");
+      assert.equal(radios.length, 5);
+      for (const r of data.CLEARANCE_REPORT_REASONS) assert.ok(sheet.text().includes(t(data.clearanceReportReasonKey(r))));
+      assert.ok(sheet.text().includes("0/500"));
+      // 2) too long → Send greyed out + hint
+      radios[1].props.onChange();
+      sheet.all().find(e => e.type === "textarea")!.props.onChange({ target: { value: "ก".repeat(501) } });
+      await sheet.flush();
+      assert.equal(sheet.button(t("clearanceReportSubmit")).props.disabled, true);
+      assert.ok(sheet.text().includes(t("clearanceReportNoteTooLong")));
+      assert.ok(sheet.text().includes("501/500"));
+      // 3) shorter → sent, "Thanks" shown
+      reply = () => Response.json({ code: "OK", data: { item: { id: "r1", status: "open", createdAt: "x" } } });
+      sheet.all().find(e => e.type === "textarea")!.props.onChange({ target: { value: "ของปลอม" } });
+      await sheet.flush();
+      sheet.button(t("clearanceReportSubmit")).props.onClick();
+      await sheet.flush();
+      assert.equal(sent.length, 1);
+      assert.deepEqual(JSON.parse(String(sent[0].init.body)), { productId: "p1", reason: "counterfeit", note: "ของปลอม" });
+      assert.ok(sheet.text().includes(t("clearanceReportDone")));
+      assert.equal(sheet.all().filter(e => e.type === "textarea").length, 0, "the form is gone");
+      // 4) duplicate → its own hint, the form stays
+      sent = [];
+      reply = () => Response.json({ code: "BAD_REQUEST", message: "你已经举报过这件商品，我们正在处理" }, { status: 400 });
+      sheet = mountSheet(language);
+      sheet.all().filter(e => e.type === "input" && e.props.type === "radio")[0].props.onChange();
+      await sheet.flush();
+      sheet.button(t("clearanceReportSubmit")).props.onClick();
+      await sheet.flush();
+      assert.equal(sent.length, 1);
+      assert.ok(sheet.text().includes(t("clearanceReportDuplicate")));
+      assert.ok(!sheet.text().includes(t("clearanceReportDone")));
+      clearAuthSession();
+    });
+  }
+
+  await check("第 102 轮 页面写法：举报入口是详情页底部的小字按钮（不显眼），弹层是 <dialog> 底部弹层（安全区留白、不横向溢出、输入框 16px 防 iPhone 放大）；词条泰英齐全", () => {
+    const detail = read("clearance/products/[id]/page.tsx");
+    assert.match(detail, /<p className=\{s\.notice\}>\{t\("clearanceNotice"\)\}<\/p>\n\s+<ReportLink productId=\{product\.id\} \/>/);
+    const sheet = read("clearance/report-sheet.tsx");
+    assert.match(sheet, /<button type="button" className=\{s\.reportLink\} aria-haspopup="dialog"/);
+    assert.match(sheet, /<ClearanceDialog labelId="clearance-report-title" describedBy="clearance-report-intro" className=\{s\.sheet\}/);
+    assert.match(sheet, /if \(sending\.current \|\| issue \|\| !reason\) return;\n\s+sending\.current = true;/, "double taps send once");
+    const css = read("clearance/clearance.module.css");
+    const rule = css.match(/\.sheet \{[^}]*\}/)![0];
+    assert.match(rule, /margin: auto auto 0/);
+    assert.match(rule, /max-width: 480px/);
+    assert.match(rule, /width: 100%/);
+    assert.match(rule, /box-sizing: border-box/);
+    assert.match(rule, /env\(safe-area-inset-bottom, 0px\)/);
+    assert.match(rule, /env\(safe-area-inset-left\)/);
+    assert.match(css, /\.reportNote textarea \{[^}]*font-size: 16px/);
+    assert.match(css, /\.content \.reportLink \{[^}]*font-size: 12px/);
+  });
+
   console.log(`\n✅ 全部通过（${passed} 项）`);
+}
+
+/** Round 102: the real ReportSheet with a tiny fake React (only useState / useRef; ClearanceDialog just shows its children). */
+type El = { type: unknown; props: Record<string, any> };
+function mountSheet(language: "th" | "en") {
+  const code = ts.transpileModule(readFileSync(root + "clearance/report-sheet.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const slots: any[] = [];
+  let idx = 0;
+  let dirty = false;
+  const react = {
+    useState(init: unknown) {
+      const i = idx++;
+      if (!(i in slots)) slots[i] = init;
+      return [slots[i], (v: unknown) => { const next = typeof v === "function" ? (v as (x: unknown) => unknown)(slots[i]) : v; if (!Object.is(next, slots[i])) { slots[i] = next; dirty = true; } }];
+    },
+    useRef(init: unknown) { const i = idx++; if (!(i in slots)) slots[i] = { current: init }; return slots[i]; },
+  };
+  const jsx = (type: unknown, p: Record<string, any> | null) => ({ type, props: p ?? {} });
+  const exportsObj: Record<string, any> = {};
+  const t = (key: string) => (messages[language] as Record<string, string>)[key] ?? key;
+  runInNewContext(code, {
+    exports: exportsObj, Promise,
+    require: (id: string) => {
+      if (id === "react") return react;
+      if (id === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" };
+      if (id === "./clearance.module.css") return { default: new Proxy({}, { get: (_, key) => String(key) }) };
+      if (id === "../language-provider") return { useLanguage: () => ({ language, t }) };
+      if (id === "../clearance-data") return data;
+      if (id === "./clearance-ui") return { ClearanceDialog: (p: { children: unknown }) => ({ type: "dialog", props: { children: p.children } }) };
+      throw new Error(`没给这个模块：${id}`);
+    },
+  });
+  let tree: unknown = null;
+  const expand = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(expand);
+    if (node && typeof node === "object" && "type" in (node as El)) {
+      const el = node as El;
+      if (typeof el.type === "function") return expand((el.type as (p: unknown) => unknown)(el.props));
+      return { type: el.type, props: { ...el.props, children: expand(el.props.children) } };
+    }
+    return node;
+  };
+  const render = () => { for (let n = 0; n < 20; n++) { idx = 0; dirty = false; tree = expand(exportsObj.ReportSheet({ productId: "p1", close: () => undefined })); if (!dirty) return; } throw new Error("一直在重新渲染"); };
+  render();
+  const all = (node: unknown, out: El[] = []): El[] => {
+    if (Array.isArray(node)) node.forEach(n => all(n, out));
+    else if (node && typeof node === "object" && "type" in (node as El)) { out.push(node as El); all((node as El).props.children, out); }
+    return out;
+  };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(n => text(n)).join("")
+    : node && typeof node === "object" && "type" in (node as El) ? text((node as El).props.children)
+    : typeof node === "string" || typeof node === "number" ? String(node) : "";
+  return {
+    all: () => all(tree), text: () => text(tree),
+    button: (label: string) => all(tree).find(e => e.type === "button" && text(e) === label) ?? assert.fail(`没有按钮：${label}`),
+    async flush() { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); render(); },
+  };
 }
 
 function walk(dir: string): string[] {

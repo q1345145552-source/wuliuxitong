@@ -39,13 +39,14 @@ export default function Products() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A failed request leaves categories null, so refresh must also trigger this effect via reload.
   useEffect(() => {
     if (categories) return;
     const controller = new AbortController();
     fetchCategories(signedIn, controller.signal).then(items => { if (!controller.signal.aborted) setCategories(items); })
       .catch(() => undefined); // Without categories the list still works under "All".
     return () => controller.abort();
-  }, [categories, signedIn, setCategories]);
+  }, [categories, signedIn, setCategories, reload]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -110,7 +111,7 @@ export default function Products() {
       <ClearanceThumb className={s.thumb} src={item.mainImageUrl} />
       <span className={s.cardText}>
         <strong className={s.cardName}>{item.productName}</strong>
-        <span className={s.price}>{yuan(item.unitPriceFen)} <small>/ {unit}</small></span>
+        <span className={`${s.price} ${s.priceLine}`}><span className={s.priceTag}>{t("sourceExFactory")}</span><span className={s.priceAmount}>{yuan(item.unitPriceFen)}</span><small>/ {unit}</small></span>
         <span className={s.meta}>{fill(t("sourceMin"), { qty: formatQty(item.minOrderQty), unit: t(unitKey(item.unit, item.minOrderQty)) })}</span>
       </span>
     </>;

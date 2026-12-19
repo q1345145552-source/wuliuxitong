@@ -104,6 +104,6 @@ export const SKIP_ON_ADVANCE_STATUSES = new Set([...DELAY_STATUSES, "inWarehouse
 
 export const EXCEPTION_STATUSES = new Set(["exception", "returned", "cancelled"]);
 
-export const COMPLETED_STATUSES = new Set(["delivered", "returned", "cancelled"]);
+export const COMPLETED_STATUSES = new Set(["delivered", "returned", "cancelled", "originTransferred"]);
 
 export type ShipmentStatus = (typeof STATUS_FLOW)[number];

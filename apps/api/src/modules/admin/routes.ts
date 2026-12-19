@@ -1,3 +1,4 @@
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../../../../../packages/shared-types/shipment-status";
 import { guardLoadedModeEdit } from "../containers/loading-mode";
 // B-6: 已从 node:sqlite 迁移到 Prisma + PostgreSQL（2026-05-20）
 import { lockShipmentsChildrenFirst } from "../shipments/lock-shipments";
@@ -630,7 +631,7 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
       packageUnit: ((r.order?.packageUnit === "bag" ? "bag" : "box") as "bag" | "box"),
       cargoType: r.order?.cargoType ?? "normal",
       // 待入库的单改不了（/admin/orders/update 会挡，底稿在到货通知）：前端据此不给「编辑」（F08）
-      canEdit: r.currentStatus !== PENDING_INBOUND,
+      canEdit: r.currentStatus !== PENDING_INBOUND && !isOriginTransferStatus(r.currentStatus),
       approvalStatus: r.order?.approvalStatus ?? undefined,
       remark: r.remark ?? undefined,
       /* 2026-09-03 修：原来直接发数据库 orders.status_group 那一列，
@@ -975,6 +976,12 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
       if (lockedOrder.length === 0) {
         throw new BusinessError("这张订单刚刚已经被删掉了，请刷新后再看", 409, "VALIDATION_ERROR");
       }
+      // 转出也先锁订单，同事在打开编辑页后点了转出，旧页面不能再改号、改归属或改件数。
+      const lockedTransfer = await tx.shipment.findFirst({
+        where: { orderId, companyId: auth.companyId, currentStatus: { in: ["originTransferPending", "originTransferred"] } },
+        select: { id: true },
+      });
+      if (lockedTransfer) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
       /* 到货通知里改已转正式运单（2026-10-16 Codex 审查）、2026-10-18 起「运单管理」改产品行 / 合计也带（两个页面的按钮一个叫「修改」一个叫「编辑」，提示里只说「重新打开」）：
          页面先重读比对、再发这个请求，两次请求之间同事在「运单管理」存了一次的话，
          页面那次比对照不出来 —— 所以锁住订单以后再按打开时的 updatedAt 核一遍，对不上就不存（CLAUDE.md 第 28 条：锁完重读）。 */
@@ -1956,6 +1963,7 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
       const freshShipments = await tx.shipment.findMany({
         where: { orderId, companyId: auth.companyId },
         select: {
+          currentStatus: true,
           id: true,
           parentTrackingNo: true,
           containerItems: { select: { container: { select: { isFcl: true } } } },
@@ -1966,6 +1974,7 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
          而柜子状态已经不是「装柜中」、删柜又只允许「装柜中」，
          于是留下一个永远删不掉的空壳柜，还一直占着柜号。
          锁内重读判断（CLAUDE.md 第 28 条）。 */
+      if (freshShipments.some((s) => isOriginTransferStatus(s.currentStatus))) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
       if (freshShipments.some((s) => s.containerItems.some((it) => it.container?.isFcl))) {
         throw new BusinessError(FCL_BLOCKED_MESSAGE, 400, "VALIDATION_ERROR");
       }

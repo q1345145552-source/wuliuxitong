@@ -1,5 +1,7 @@
+import { createRequestDeadline, discardResponseBody } from "../../modules/shared/request-deadline";
 import type { MessageKey } from "./i18n";
 import { MobileApiError, requestMobileApi } from "./mobile-api";
+import { thaiProvinceOf } from "../../../../../packages/shared-types/thai-provinces";
 
 /**
  * App clearance section (round 75, 2026-12-15): product list, product detail and submitting an inquiry.
@@ -12,6 +14,7 @@ import { MobileApiError, requestMobileApi } from "./mobile-api";
  *   GET  /client/clearance-products/detail    client; ?id= → { item }  (404 when offline, deleted or another company's)
  *   GET  /client/clearance-categories/list    client
  *   POST /client/clearance-inquiries/create   client; { productId, qty }
+ *   POST /client/clearance-reports/create     client; { productId, reason, note? }   (round 102: "Report this item")
  * Product text is Thai only and is never translated.
  */
 
@@ -31,6 +34,8 @@ export type ClearanceItem = PublicClearanceItem & Partial<Pick<ClientClearanceIt
 export type ClearanceDetail = {
   id: string; images: string[]; name: string; unitPriceSatang: number; unit: string; minOrderQty: number; availableQty: number;
   specText: string | null; warehouse: string; categoryId: string; categoryName: string;
+  /** Round 102: products uploaded by customers are in Thailand: the province key (packages/shared-types/thai-provinces.ts). null = posted by staff. */
+  locationProvince: string | null;
 };
 export type ClearancePage = { items: ClearanceItem[]; page: number; pageSize: number; total: number };
 
@@ -49,6 +54,17 @@ export function clearanceUnitKey(unit: string, qty?: number): MessageKey {
 const warehouseKeys: Record<string, MessageKey> = { yiwu: "warehouseYiwu", guangzhou: "warehouseGuangzhou" };
 export const clearanceWarehouseKey = (warehouse: string): MessageKey | null =>
   Object.prototype.hasOwnProperty.call(warehouseKeys, warehouse) ? warehouseKeys[warehouse] : null;
+
+/**
+ * Round 102: where a customer-uploaded product is. Thai "จ.ชลบุรี" (Bangkok is not a จังหวัด: "กรุงเทพมหานคร" without จ.),
+ * English "Chonburi, Thailand". Unknown or empty key → null (the page then shows the old warehouse row).
+ */
+export function clearanceProvinceText(key: string | null | undefined, language: "th" | "en"): string | null {
+  const province = thaiProvinceOf(key);
+  if (!province) return null;
+  if (language === "en") return `${province.en}, Thailand`;
+  return province.key === "bangkok" ? province.th : `จ.${province.th}`;
+}
 
 /** Prices are stored in satang (1 baht = 100 satang): ฿35, ฿1,250, ฿12.50 */
 export function formatBaht(satang: number): string {
@@ -162,24 +178,33 @@ export function parseClearanceDetail(data: unknown): ClearanceDetail {
     unit: text(r.unit), minOrderQty: Math.max(1, count(r.minOrderQty)), availableQty: count(r.availableQty),
     specText: typeof r.specText === "string" && r.specText.trim() ? r.specText : null, warehouse: text(r.warehouse),
     categoryId: text(r.categoryId), categoryName: text(r.categoryName),
+    locationProvince: typeof r.locationProvince === "string" && thaiProvinceOf(r.locationProvince) ? r.locationProvince : null,
   };
 }
 
 /** The two public requests: no token is ever attached, only these two addresses. */
 async function requestPublic(path: "/client/clearance-products/public" | "/client/clearance-categories/public", query: string, signal: AbortSignal): Promise<unknown> {
-  let response: Response;
+  const request = createRequestDeadline(signal, 15_000);
   try {
-    response = await fetch(`${path}${query}`, { cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
-  } catch {
-    throw new MobileApiError("connection");
-  }
-  if (!response.ok) throw new MobileApiError("response", response.status);
-  try {
-    const body = await response.json();
-    if (body?.code !== "OK" || !("data" in body)) throw new Error();
-    return body.data;
-  } catch {
-    throw new MobileApiError("response");
+    let response: Response;
+    try {
+      response = await fetch(`${path}${query}`, { cache: "no-store", redirect: "error", signal: request.signal });
+    } catch {
+      throw new MobileApiError("connection");
+    }
+    if (!response.ok) {
+      void discardResponseBody(response);
+      throw new MobileApiError("response", response.status);
+    }
+    try {
+      const body = await response.json();
+      if (body?.code !== "OK" || !("data" in body)) throw new Error();
+      return body.data;
+    } catch {
+      throw new MobileApiError("response");
+    }
+  } finally {
+    request.dispose();
   }
 }
 
@@ -206,4 +231,51 @@ export async function fetchClearanceDetail(id: string, signal?: AbortSignal): Pr
 export async function submitClearanceInquiry(productId: string, qty: number): Promise<string | null> {
   const data = await requestMobileApi<{ item?: { id?: unknown } }>("/client/clearance-inquiries/create", { method: "POST", body: JSON.stringify({ productId, qty }) });
   return typeof data?.item?.id === "string" && data.item.id ? data.item.id : null;
+}
+
+/* ─────────── Round 102: "Report this item" ─────────── */
+
+/** The backend's fixed reasons (apps/api/src/modules/clearance/common.ts REPORT_REASONS), in the order the sheet lists them. */
+export const CLEARANCE_REPORT_REASONS = ["prohibited", "counterfeit", "misleading", "offensive", "other"] as const;
+export type ClearanceReportReason = (typeof CLEARANCE_REPORT_REASONS)[number];
+export const clearanceReportReasonKey = (reason: ClearanceReportReason): MessageKey => ({
+  prohibited: "clearanceReportReasonProhibited", counterfeit: "clearanceReportReasonCounterfeit", misleading: "clearanceReportReasonMisleading",
+  offensive: "clearanceReportReasonOffensive", other: "clearanceReportReasonOther",
+} as const)[reason];
+/** Same limit and counting as the backend (REPORT_NOTE_MAX; Windows line ends folded, trimmed, counted in characters). */
+export const CLEARANCE_REPORT_NOTE_MAX = 500;
+export const clearanceReportNoteLength = (note: string) => [...note.replace(/\r\n/g, "\n").trim()].length;
+
+/** Why the report cannot be sent yet (null = fine). */
+export function clearanceReportIssue(reason: ClearanceReportReason | null, note: string): MessageKey | null {
+  if (!reason) return "clearanceReportChooseReason";
+  if (clearanceReportNoteLength(note) > CLEARANCE_REPORT_NOTE_MAX) return "clearanceReportNoteTooLong";
+  return null;
+}
+
+/**
+ * The backend's Chinese reasons for a refused report (reports.ts REPORT_MSG), shown in the customer's language.
+ * scripts/test-mobile-clearance.ts checks every sentence here still exists in the backend source.
+ */
+export const CLEARANCE_REPORT_SERVER_REASONS: ReadonlyArray<readonly [RegExp, MessageKey]> = [
+  [/^你已经举报过这件商品/, "clearanceReportDuplicate"],
+  [/^说明最多 \d+ 个字$/, "clearanceReportNoteTooLong"],
+  [/^请选择举报原因$/, "clearanceReportChooseReason"],
+  [/^举报得太快了/, "clearanceErrorTooFast"],
+];
+
+export function clearanceReportFailure(error: unknown): MessageKey {
+  if (!(error instanceof MobileApiError)) return "clearanceReportFailed";
+  if (error.kind === "connection") return "clearanceErrorNetwork";
+  if (error.status === 404) return "clearanceOffline";
+  const message = error.serverMessage?.trim() ?? "";
+  for (const [pattern, key] of CLEARANCE_REPORT_SERVER_REASONS) if (pattern.test(message)) return key;
+  if (error.status === 429) return "clearanceErrorTooFast";
+  return "clearanceReportFailed";
+}
+
+/** Sends the report: only the product, the reason and the note (empty note left out). */
+export async function reportClearanceProduct(productId: string, reason: ClearanceReportReason, note: string): Promise<void> {
+  const trimmed = note.replace(/\r\n/g, "\n").trim();
+  await requestMobileApi<unknown>("/client/clearance-reports/create", { method: "POST", body: JSON.stringify({ productId, reason, ...(trimmed ? { note: trimmed } : {}) }) });
 }

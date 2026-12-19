@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
-import { matchesShipmentListFilter } from "../../../../../packages/shared-types/shipment-status";
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE, matchesShipmentListFilter } from "../../../../../packages/shared-types/shipment-status";
 import { domesticNosLabel, productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import ExportConditionFields, { type ExportFieldDef } from "../../modules/shipment/ExportConditionFields";
 import { EMPTY_SHIPMENT_FILTER, adminArrivedDate, adminOrderFilterRow, matchesShipmentFilter, mergeDateFrom, mergeDateTo, shipmentFilterDateInvalid, type ShipmentFilterValue } from "../../modules/shipment/export-filter";
@@ -20,11 +20,13 @@ import { openShipmentTrack } from "../../modules/shipment/ShipmentTrackModal";
 import LastmileDispatchWorkspace from "../../modules/lastmile/LastmileDispatchWorkspace";
 import type { LastmileOrderItem, LastmileShipmentOption } from "../../modules/lastmile/types";
 import ShipmentExportPanel from "../../modules/shipment/ShipmentExportPanel";
+import { downloadDimsCheckWorkbook } from "../../modules/shipment/dims-check-export";
 import ShipmentStatusGroups, { SHIPMENT_GROUP_OPTIONS, type ShipmentGroupFilter } from "../../modules/shipment/ShipmentStatusGroups";
 import { ShipmentOverviewStrip } from "../../modules/shipment/ShipmentOverviewStrip";
 import LastmileAddressPanel from "../../components/lastmile/LastmileAddressPanel";
 import StaffOrderPrealertDialog from "../../modules/orders/StaffOrderPrealertDialog";
 import { staffOrderBatchFailureReason } from "../../modules/orders/staff-order-prealert-message";
+import OriginTransferPanel from "../../modules/shipment/OriginTransferPanel";
 import DetailModal from "../../modules/layout/DetailModal";
 import MarkPicker from "../../modules/layout/MarkPicker";
 import { activeMarkOptions, bannedChangeHint, bannedClientIds } from "../../modules/shared/client-ban";
@@ -109,8 +111,7 @@ import {
 } from "../../services/business-api";
 import { beijingDate, beijingToday } from "../../modules/shared/beijing-date";
 import { waybillArrivalComparator } from "../../modules/shipment/waybill-sort";
-// 员工管理里每个员工的两个尾货勾选（2026-12-14，Double H App 尾货清仓第 71 轮）
-import { StaffClearancePermissionChecks, useStaffClearancePermissions, useStaffSourcingPermissions } from "../../components/admin/StaffClearancePermissions";
+// 员工管理里原来每个员工下面的两个尾货权限勾选：第 100 轮起所有员工都有尾货权限（照工厂货源第 93 轮），不再显示
 import {
   createKnowledgeItem,
   deleteKnowledgeItem,
@@ -340,6 +341,9 @@ export default function AdminHomePage() {
   const [orderCopyNotice, setOrderCopyNotice] = useState("");
   const [orderExporting, setOrderExporting] = useState(false);
   const orderExportInFlight = useRef(false);
+  // 「导出核对表」（2026-12-19）：跟「导出 Excel」共用弹窗条件，按钮忙碌状态分开
+  const [dimsExporting, setDimsExporting] = useState(false);
+  const dimsExportInFlight = useRef(false);
   const [orderRefreshing, setOrderRefreshing] = useState(false);
   const orderRefreshInFlight = useRef(false);
   const [editingOrderId, setEditingOrderId] = useState("");
@@ -565,9 +569,6 @@ export default function AdminHomePage() {
     return (SECTION_IDS as readonly string[]).includes(hashId) ? (hashId as (typeof SECTION_IDS)[number]) : "overview";
   });
 
-  // 员工管理：「尾货发布」「尾货审核」两个勾选（打开这一栏、员工名单变了时拉一次）
-  const clearancePerms = useStaffClearancePermissions(staffList.map((u) => u.id).join(","), activeSection === "staff");
-  const sourcingPerms = useStaffSourcingPermissions(staffList.map((u) => u.id).join(","), activeSection === "staff");
 
   // 复用 staff/utils 中的状态/运输方式/仓库标签函数
   const shipmentStatusLabel = shipmentStatusZh;
@@ -849,6 +850,7 @@ export default function AdminHomePage() {
   const startEditOrder = (order: AdminOrderItem) => {
     /* 待入库的货资料以「到货通知」为准，这里改了后端也会整单拒（admin/routes.ts 的待入库拦截，文案同 PENDING_INBOUND_EDIT_ELSEWHERE_MESSAGE）。
        电脑那一行和手机那一块都走这里，先在这里拦住，别让超管白填（2026-10-08 审查 F08） */
+    if (isOriginTransferStatus(order.currentStatus)) { setToast(TRANSFER_LOCKED_MESSAGE); return; }
     if (order.currentStatus === "pendingInbound") {
       setToast("这票货还是「待入库」，资料请到「到货通知」里补，补全后点「转正式运单」");
       return;
@@ -1413,6 +1415,7 @@ export default function AdminHomePage() {
 
   /** 运单行的「删除」「打印」：电脑宽表和手机一单一块共用 */
   const deleteOrderRow = async (o: (typeof filteredOrderList)[number]) => {
+    if (isOriginTransferStatus(o.currentStatus)) { setToast(TRANSFER_LOCKED_MESSAGE); return; }
     if (!confirm(`确定删除运单 ${o.trackingNo ?? "—"}（${o.itemName ?? ""}）？\n\n此操作不可撤销，将级联删除运单、状态日志、产品行等所有关联数据。`)) return;
     try {
       await deleteAdminOrder(o.orderId ?? o.id);
@@ -1482,16 +1485,23 @@ export default function AdminHomePage() {
     { key: "statusRaw", label: "状态关键词", type: "text" },
   ];
 
-  const exportOrdersToExcel = () => {
-    /* 按**弹窗里的条件**筛（不是列表的条件，2026-09-23）。勾了单子就只导勾的那些（仍要符合条件）。
-       跟列表用同一份判断（matchesShipmentFilter），口径不会跑偏。 */
+  /* 导出要哪些单：按**弹窗里的条件**筛（不是列表的条件，2026-09-23）。勾了单子就只导勾的那些（仍要符合条件）。
+     跟列表用同一份判断（matchesShipmentFilter），口径不会跑偏。「导出 Excel」「导出核对表」都走这里（2026-12-19）。
+     一张都没有时直接把原因写出来、返回 null。 */
+  const pickOrdersForExport = (): AdminOrderItem[] | null => {
     const matched = orderList.filter((item) =>
       matchesShipmentListFilter(item.currentStatus, exportGroup) && matchesShipmentFilter(adminOrderFilterRow(item), exportFilter));
     const source = selectedOrders.size > 0 ? matched.filter((o) => selectedOrders.has(o.id)) : matched;
     if (source.length === 0) {
       const why = selectedOrders.size > 0 ? "勾选的运单里没有符合这些条件的。" : "没有符合这些条件的运单。";
-      setMessage(why); setOrderExportFeedback(why); return;
+      setMessage(why); setOrderExportFeedback(why); return null;
     }
+    return source;
+  };
+
+  const exportOrdersToExcel = () => {
+    const source = pickOrdersForExport();
+    if (!source) return;
     const rows = source.map((o) => ({
       // 导出的品名带全部产品名（2026-09-11，同员工端导出口径）
       运单号: o.trackingNo ?? "-", 客户: o.clientId ?? "-", 品名: productNamesLabel(o.products, o.itemName) || "-",
@@ -1540,6 +1550,29 @@ export default function AdminHomePage() {
     } finally {
       orderExportInFlight.current = false;
       setOrderExporting(false);
+    }
+  };
+
+  /* 「导出核对表」（2026-12-19 老板选 A）：发给客户核对长宽高、重量，一种尺寸一行，样子照同事手做的那张表。
+     挑哪些单跟「导出 Excel」完全一样（pickOrdersForExport）；表怎么排、怎么合并格子在 modules/shipment/dims-check-export.ts。 */
+  const handleDimsCheckExport = async () => {
+    if (dimsExportInFlight.current || orderExportDateInvalid) return;
+    dimsExportInFlight.current = true;
+    setDimsExporting(true);
+    setOrderExportFeedback("");
+    try {
+      const source = pickOrdersForExport();
+      if (!source) return;
+      const done = await downloadDimsCheckWorkbook(source, beijingToday());
+      const text = `已导出核对表：${done.shipments} 张运单，${done.lines} 行（${done.fileName}）`;
+      setToast(text);
+      setOrderExportFeedback(text);
+    } catch (error) {
+      setMessage(`导出核对表失败：${error instanceof Error ? error.message : "请稍后重试"}`);
+      setOrderExportFeedback(`导出核对表失败：${error instanceof Error ? error.message : "请稍后重试"}`);
+    } finally {
+      dimsExportInFlight.current = false;
+      setDimsExporting(false);
     }
   };
 
@@ -1763,10 +1796,6 @@ export default function AdminHomePage() {
           </button>
           <span style={{ marginLeft: 8, fontSize: 12, color: "var(--t-strong)" }}>需使用管理员身份登录</span>
         </div>
-        {sourcingPerms.loadError ? <div role="alert" style={{ color: "var(--c-red-deep)" }}>{sourcingPerms.loadError}</div> : null}
-        {clearancePerms.loadError ? (
-          <div role="alert" style={{ marginBottom: 8, padding: "6px 10px", background: "var(--c-red-bg)", color: "var(--c-red-deep)", borderRadius: 8, fontSize: 13 }}>{clearancePerms.loadError}</div>
-        ) : null}
         {staffList.length === 0 ? (
           <EmptyStateCard title="暂无员工" description="请在上方添加员工账号。" />
         ) : (
@@ -1817,8 +1846,6 @@ export default function AdminHomePage() {
                     </button>
                   </div>
                 </div>
-                <StaffClearancePermissionChecks userId={u.id} state={clearancePerms} />
-                <StaffClearancePermissionChecks userId={u.id} state={sourcingPerms} />
                 {convertError?.id === u.id ? (
                   <div role="alert" style={{ marginTop: 10, padding: "6px 10px", background: "var(--c-red-bg)", color: "var(--c-red-deep)", borderRadius: 8, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{convertError.text}</div>
                 ) : null}
@@ -2189,7 +2216,34 @@ export default function AdminHomePage() {
                       : "按上面的条件导出（打开弹窗时从列表带过来的，可以改）；勾了单子就只导勾的那些。"}
                   />
                   <button type="button" className="workbench-button" disabled={orderExporting || orderExportDateInvalid} aria-describedby="admin-export-note" onClick={() => void handleOrderExport()}>{orderExporting ? "导出中…" : "导出 Excel"}</button>
+                  {/* 手机上外面那排放不下第二个按钮（会挤成两行、把单子往下推），「导出核对表」改放在这个弹窗里；电脑上这个按钮藏着（globals.css） */}
+                  <button type="button" className="workbench-button shipment-export-dims-phone" disabled={dimsExporting || orderExportDateInvalid} onClick={() => void handleDimsCheckExport()}>{dimsExporting ? "导出中…" : "导出核对表"}</button>
                   <span className="shipment-export-note" id="admin-export-note">共 {filteredOrderList.length} 条在列表里；导出按弹窗条件另算</span>
+                </div>
+                {orderExportDateInvalid && <p className="shipment-export-error" role="alert">起始日期晚于截止日期，请调整日期范围。</p>}
+                <p role="status" aria-live="polite" aria-atomic="true" style={{ margin: orderExportFeedback ? "12px 0 0" : 0, fontSize: 13 }}>{orderExportFeedback}</p>
+              </ShipmentExportPanel>
+              {/* 「导出核对表」（2026-12-19）：发给客户核对长宽高重量。条件跟「导出 Excel」是同一套（同一份状态、同一个挑单函数） */}
+              <ShipmentExportPanel
+                onOpen={prefillExportFilter}
+                buttonLabel="导出核对表"
+                buttonClassName="shipment-export-dims-trigger"
+                title="导出核对表"
+                intro="发给客户核对长宽高、重量：一种箱子尺寸一行，同一张单的单号、唛头、总件数合并成一格。按唛头筛就是一个客户的表。条件是打开时从列表带过来的，可以改、可以清空，留空就是不限制。"
+              >
+                <div className="shipment-export" role="group" aria-label="导出核对表">
+                  <ExportConditionFields
+                    value={exportFieldValues}
+                    onChange={onExportFieldChange}
+                    common={exportCommonFields}
+                    more={exportMoreFields}
+                    onClear={() => { setOrderExportFeedback(""); setExportGroup("all"); setExportFilter(EMPTY_SHIPMENT_FILTER); }}
+                    hint={selectedOrders.size > 0
+                      ? `只导出已勾选的 ${selectedOrders.size} 条里符合这些条件的；条件是打开弹窗时从列表带过来的，可以改。`
+                      : "按上面的条件导出（打开弹窗时从列表带过来的，可以改）；勾了单子就只导勾的那些。"}
+                  />
+                  <button type="button" className="workbench-button" disabled={dimsExporting || orderExportDateInvalid} aria-describedby="admin-dims-export-note" onClick={() => void handleDimsCheckExport()}>{dimsExporting ? "导出中…" : "导出核对表"}</button>
+                  <span className="shipment-export-note" id="admin-dims-export-note">每种尺寸一行：件数、长宽高、单件体积和重量</span>
                 </div>
                 {orderExportDateInvalid && <p className="shipment-export-error" role="alert">起始日期晚于截止日期，请调整日期范围。</p>}
                 <p role="status" aria-live="polite" aria-atomic="true" style={{ margin: orderExportFeedback ? "12px 0 0" : 0, fontSize: 13 }}>{orderExportFeedback}</p>
@@ -2332,6 +2386,7 @@ export default function AdminHomePage() {
                       >
                         详情
                       </button>
+                      {!isOriginTransferStatus(o.currentStatus) && <>
                       <button
                         type="button"
                         onClick={() => {
@@ -2352,6 +2407,7 @@ export default function AdminHomePage() {
                       >
                         删除
                       </button>
+                      </>}
                       <button
                         type="button"
                         onClick={() => openShipmentTrack(o.trackingNo ? { trackingNo: o.trackingNo } : { shipmentId: o.id })}
@@ -2415,6 +2471,8 @@ export default function AdminHomePage() {
               onClose={() => setExpandedOrderId("")}
             >
             <div>
+              <OriginTransferPanel key={o.id} shipmentId={o.id} status={o.currentStatus} trackingNo={o.trackingNo}
+                onChanged={async (notice) => { setToast(notice); void loadShipmentOverview(); await loadOrders(); }} />
               <AdminShipmentDetail
                 order={o}
                 warehouseLabel={warehouseOptions.find(w => w.id === o.warehouseId)?.label ?? warehouseLabelFromId(o.warehouseId)}

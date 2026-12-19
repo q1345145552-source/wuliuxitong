@@ -6,7 +6,7 @@ const SELECT = {
   id: true, factoryName: true, city: true, foundedYear: true, contactName: true, phone: true, wechat: true,
   address: true, internalNote: true, createdAt: true, updatedAt: true,
 } as const;
-const resourceType = "SourcingFactory";
+export const AUDIT_FACTORY = "SourcingFactory";
 
 function requiredText(value: unknown, label: string, max: number) {
   if (typeof value !== "string" || !value.trim() || hasControlChar(value) || charCount(value.trim()) > max) {
@@ -38,18 +38,24 @@ export async function listFactories(actor: SourcingActor, query: Record<string, 
   const { page, pageSize } = parsePaging(query, 50, 100);
   const contains = query.q?.trim();
   const search = { contains, mode: "insensitive" as const };
-  const where = { companyId: actor.companyId, deletedAt: null, ...(contains ? { OR: [{ factoryName: search }, { city: search }] } : {}) };
+  const deleted = query.deleted === "1";
+  const where = {
+    companyId: actor.companyId, deletedAt: deleted ? { not: null } : null,
+    ...(contains ? { OR: [{ factoryName: search }, { city: search }] } : {}),
+  };
   const [items, total] = await Promise.all([
     prisma.sourcingFactory.findMany({ where, select: {
-      ...SELECT, _count: { select: { products: { where: { companyId: actor.companyId, deletedAt: null } } } },
+      // 已删除列表只用于定位操作记录，不再读取联系方式和内部备注。
+      ...SELECT, contactName: !deleted, phone: !deleted, wechat: !deleted, address: !deleted, internalNote: !deleted,
+      _count: { select: { products: { where: { companyId: actor.companyId, deletedAt: null } } } },
     }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
     prisma.sourcingFactory.count({ where }),
   ]);
   return {
     items: items.map(row => ({
       id: row.id, factoryName: row.factoryName, city: row.city, foundedYear: row.foundedYear,
-      contactName: row.contactName, phone: row.phone, wechat: row.wechat, address: row.address,
-      internalNote: row.internalNote, createdAt: row.createdAt, updatedAt: row.updatedAt,
+      contactName: row.contactName ?? null, phone: row.phone ?? null, wechat: row.wechat ?? null, address: row.address ?? null,
+      internalNote: row.internalNote ?? null, createdAt: row.createdAt, updatedAt: row.updatedAt,
       productCount: row._count.products,
     })),
     total, page, pageSize,
@@ -73,7 +79,7 @@ export async function createFactory(actor: SourcingActor, body: unknown) {
   return prisma.$transaction(async (tx) => {
     await lockSourcingCatalog(tx, actor.companyId);
     const after = await tx.sourcingFactory.create({ data, select: SELECT });
-    await writeSourcingAudit(tx, actor, { resourceType, resourceId: after.id, action: "CREATE", before: null, after, remark: "新建工厂" });
+    await writeSourcingAudit(tx, actor, { resourceType: AUDIT_FACTORY, resourceId: after.id, action: "CREATE", before: null, after, remark: "新建工厂" });
     return after;
   });
 }
@@ -85,7 +91,7 @@ export async function updateFactory(actor: SourcingActor, body: unknown) {
     const data = factoryFields(body, before);
     if (Object.entries(data).every(([k, v]) => before[k as keyof typeof before] === v)) return before;
     const after = await tx.sourcingFactory.update({ where: { id: before.id }, data, select: SELECT });
-    await writeSourcingAudit(tx, actor, { resourceType, resourceId: before.id, action: "UPDATE", before, after, remark: "修改工厂" });
+    await writeSourcingAudit(tx, actor, { resourceType: AUDIT_FACTORY, resourceId: before.id, action: "UPDATE", before, after, remark: "修改工厂" });
     return after;
   });
 }
@@ -97,7 +103,7 @@ export async function deleteFactory(actor: SourcingActor, body: unknown) {
     const count = await tx.sourcingProduct.count({ where: { companyId: actor.companyId, manufacturerId: before.id, deletedAt: null } });
     if (count) throw new BusinessError(`还有 ${count} 件产品属于这个工厂`);
     const after = await tx.sourcingFactory.update({ where: { id: before.id }, data: { deletedAt: new Date() }, select: { deletedAt: true } });
-    await writeSourcingAudit(tx, actor, { resourceType, resourceId: before.id, action: "DELETE", before, after, remark: "删除工厂" });
+    await writeSourcingAudit(tx, actor, { resourceType: AUDIT_FACTORY, resourceId: before.id, action: "DELETE", before, after, remark: "删除工厂" });
     return { id: before.id, deleted: true };
   });
 }

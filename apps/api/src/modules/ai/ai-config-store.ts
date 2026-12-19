@@ -44,6 +44,8 @@ export const DEFAULT_STATUS_LABELS: StatusLabelConfig[] = [
   { status: "customsInspect", labelZh: "海关查验" },
   { status: "exception", labelZh: "异常" },
   { status: "returned", labelZh: "已退回" },
+  { status: "originTransferPending", labelZh: "国内仓待转出" },
+  { status: "originTransferred", labelZh: "国内仓已转出" },
   { status: "cancelled", labelZh: "已取消" },
 ];
 

@@ -1,8 +1,9 @@
 /**
  * 员工功能权限（2026-12-14，尾货清仓第 70 轮）：clearance_publish 尾货发布、clearance_review 尾货审核。
  *
- *   · admin 默认两个都有，不用勾；staff 只有被勾了才有；别的角色一律没有（路由那一步就拒了）。
- *   · 每次调用现读 staff_permissions（不放进令牌、不缓存）：管理员一关，这个员工下一次调用就被拒，不用重新登录。
+ *   · 第 100 轮（老板 12-18 定，照工厂货源第 93 轮）：admin、staff 一律两个都有，不再读 staff_permissions；别的角色一律没有（路由那一步就拒了）。
+ *     staff_permissions 表和已有的勾选数据不删不改；下面 /admin/clearance-permissions/{list,set} 的读写照旧保留（以后可能别的功能用），
+ *     只是已经不决定尾货权限了（员工管理页面也不再显示这两个勾）。
  *   · 只有 admin 能开关；只能开关本公司 role=staff 的账号（别家公司的、客户、代理、管理员的编号一律「找不到这个员工」）。
  *   · 开 = 插一行；关 = 删掉那一行。每次真的改了都在 audit_logs 写一条（resourceType = StaffPermission，resourceId = 员工编号）。
  */
@@ -15,15 +16,9 @@ import {
 
 type Auth = { companyId: string; userId: string; role: string };
 
-/** 这个人现在有哪几项（admin 全有；staff 现读；别的角色空） */
-export async function loadClearancePermissions(auth: Auth, db: Pick<Tx, "staffPermission"> = prisma): Promise<Set<ClearancePermission>> {
-  if (auth.role === "admin") return new Set(CLEARANCE_PERMISSIONS);
-  if (auth.role !== "staff") return new Set();
-  const rows = await db.staffPermission.findMany({
-    where: { userId: auth.userId, companyId: auth.companyId },
-    select: { permission: true },
-  });
-  return new Set(rows.map((r) => r.permission).filter((p): p is ClearancePermission => isOneOf(CLEARANCE_PERMISSIONS, p)));
+/** 这个人现在有哪几项（第 100 轮起 admin、staff 都全有，不读表；别的角色空） */
+export async function loadClearancePermissions(auth: Auth): Promise<Set<ClearancePermission>> {
+  return new Set(auth.role === "admin" || auth.role === "staff" ? CLEARANCE_PERMISSIONS : []);
 }
 
 /** 自己查自己：按固定顺序列出有的几项 */

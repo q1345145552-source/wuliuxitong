@@ -266,6 +266,11 @@ jobs:
       - name: Test shipment export
         run: npm run test:shipment-export
 
+      # 运单管理「导出核对表」（2026-12-19）：发给客户核对长宽高重量，一种尺寸一行、整票的格子合并，样子照同事手做的那张表。
+      # 盯：合并哪几列、单项体积公式、整票件数体积跟「导出 Excel」同口径、国内单号存文字、员工 / 超管两端挑单共用一个函数。不连库。
+      - name: Test dims check export
+        run: npm run test:dims-check-export
+
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
         run: npm run test:container-customer-export
@@ -409,6 +414,10 @@ jobs:
       # 财务多给的字段不往下传、金额照字符串显示、只用登录代理的编号、密钥不进前端、页面只能看
       - name: Test finance2 agent wallet (source)
         run: npm run test:finance2-wallet-source
+      - name: Test finance2 customer bills (contract and field filtering)
+        run: npm run test:finance2-bills
+      - name: Test customer statements (website and Double H)
+        run: npm run test:finance2-bills-page
       # 财务系统2 客户余额（2026-11-27，ADR 0191）不连库那一半：开关 / 单独一把钥匙、四条精确路径跳过登录解析、
       # 金额只认两位小数字符串、同号内容指纹、流水 11 个字段和操作人规则、游标；钱包先锁后读、扣款不建钱包行、
       # 退回先建行再锁再算能退多少、关联类型不跟集货共用、推送只推那一个客户、客户页每种流水都有中文名
@@ -507,6 +516,8 @@ jobs:
         run: npm run test:sourcing-workbench
       - name: Test sourcing admin pages
         run: npm run test:sourcing-admin-pages
+      - name: Test sourcing freight estimate
+        run: npm run test:sourcing-freight
       # Double H App 尾货清仓第 72 轮（2026-12-14）不连库那一半：询单数量只收正整数、不够起批量只能一次买走全部、到期即超时、取消必须写原因、
       # 发消息照客服对话的规矩且不能关联运单；13 个入口（客户只给 client、客服只给 admin / staff 不看尾货权限）、改数据的归 clearance；
       # 迁移 / 设计图 / 体检清单逐列一致、询单锁登记；客户拿不到员工名字；提交先拿商品锁再数冻结；不碰原来的客服对话表；每分钟扫描接上、能关
@@ -527,6 +538,10 @@ jobs:
       # 菜单管理员六项、员工四项（询单工作台和账单对所有员工显示、挂「待接单 + 有未读」数字）；接口都在后端、页面里没有浏览器自带弹窗
       - name: Test Double H clearance workbench pages
         run: npm run test:clearance-workbench-pages
+      # 第 101 轮（2026-12-18）网站客户后台「我的尾货」：词条泰中两份、卖家会碰到的后端提示都有泰语；存草稿格式检查、提交缺项一次列全、
+      # 改库存不能低于冻结、有冻结下架灰掉、改动审核中 / 被退回；菜单只给客户、页面再核 client；接口都在后端；不出现对外价 / 买家 / 账单号；App 里没有上传入口
+      - name: Test Double H client clearance pages
+        run: npm run test:client-clearance-pages
       - name: Test Double H China warehouse address
         run: npm run test:mobile-china-warehouse
       # Double H 首页宫格（第38轮）：没开放的五个入口变灰、带「Coming soon」、点不了；开放哪个只改 services.ts 的标记
@@ -556,6 +571,11 @@ jobs:
       # 账户页第三个开关「上新通知」默认关；尾货列表引导条（能推送且上新关才出现、先问系统再开开关、已拒绝说明去设置、关闭后这台手机不再出现）
       - name: Test Double H clearance push
         run: npm run test:clearance-push
+      # 第 99 轮（2026-12-18）尾货客户上传不连库那一半：77 个府跟迁移 CHECK 一致；卖家新建 / 改 / 改库存、对外价、改动审核、举报、结算标记的读请求；
+      # 20 个入口（卖家只给 client、员工要审核权限、标已转只给 admin）、改数据的归 clearance；卖家输出不读对外价 / 账单 / 买家，买家这边不读卖家的列；
+      # 迁移 / 设计图 / 体检清单逐列一致、只加不删；五处给第 102 轮留的挂钩都在提交以后
+      - name: Test Double H clearance seller upload (source)
+        run: npm run test:clearance-seller
       # 第 67 轮（2026-12-14）App 消息页：只有消息页去掉品牌栏和语言切换、换成细顶栏；输入框一行起、最多 5 行、框里提示字；
       # 关联运单 / 拍照 / 相册三个图标一点就开；有内容才出纸飞机发送、点了不收键盘；只有消息页让键盘压缩页面，iPhone 退回按可见区域摆
       - name: Test Double H chat input bar and keyboard layout
@@ -829,6 +849,10 @@ jobs:
       # 客户员工管理员 403、没配 / 404 / 500 / 超时 / 格式不对都回好懂的状态、翻页游标原样转、多给的字段不往下传
       - name: Test finance2 agent wallet (real DB)
         run: bash .github/scripts/run-db-test.sh test:finance2-wallet-db
+      - name: Test finance2 customer bills (real login, isolated mock finance)
+        run: bash .github/scripts/run-db-test.sh test:finance2-bills-db
+      - name: Test origin warehouse transfers (real DB and mock finance)
+        run: bash .github/scripts/run-db-test.sh test:origin-transfer-db
       # 财务系统2 客户余额（2026-11-27，ADR 0191，第一组会动钱的对接接口）：自己临时建库、迁移连跑两遍（零差异、体检不报、老流水 tx_id=0）、
       # 真 HTTP —— 扣满 / 扣一部分 / 余额 0 或负数扣 0、同号重复只扣一次、8 个一模一样的请求真并发只扣一次、同号不同内容 409、
       # 扣款和客户付集货拼柜真并发余额流水都对、退回超额 409、两个编号同时退加起来超了只成一个、流水翻页不漏（后写先提交的那笔不被跳过）、推送
@@ -883,6 +907,8 @@ jobs:
         run: bash .github/scripts/run-db-test.sh test:sourcing-quotes-db
       - name: Test sourcing push notifications
         run: bash .github/scripts/run-db-test.sh test:sourcing-push-db
+      - name: Test sourcing freight estimate
+        run: bash .github/scripts/run-db-test.sh test:sourcing-freight-db
       # Double H App 尾货清仓第 72 轮（2026-12-14）：迁移连跑两遍零差异、体检不报；提交询单数量反面全拒、下架 / 别家公司的拒、成功后可选数量马上少、冻结 24 小时；
       # 起批量 500 可选 300 只收 300；同一件第二张拒；10 个客户真并发抢最后一批只成一个；到期不等扫描就解冻、扫描只写一条提示连扫不重复；「已有 X 件被冻结」真测；
       # 延长只一次、到期的不能延长；取消必须写原因、马上解冻；A 接 B 再接；互发文字图片、客户拿不到员工名字、别的客户读不到、已取消的只能看；未读和菜单数字；
@@ -900,6 +926,11 @@ jobs:
       # 询单和账单提醒（客服消息 60 秒窗口、出账单、剩 2 小时只一次、超时、取消、作废）走客服回复开关、跳转地址对、不带原文和原因
       - name: Test Double H clearance push (real DB)
         run: bash .github/scripts/run-db-test.sh test:clearance-push-db
+      # 第 99 轮（2026-12-18）尾货客户上传：迁移跑在第 70/72/73 轮之后连两遍零差异、体检不报、老商品一字不动、库这一层也挡乱填；
+      # 隐私（卖家看不到对外价 / 买家 / 账单，买家看不到卖家 / 卖家价 / 取货信息 / 待审改动，审核前买家根本看不到）；
+      # 上传 → 审核填对外价 → 询单 → 出账单 → 确认生成结算 → 标已转 → 作废被拒 → 撤销后作废；改动重审；改库存 / 下架和冻结；卖家停用；举报
+      - name: Test Double H clearance seller upload (real DB)
+        run: bash .github/scripts/run-db-test.sh test:clearance-seller-db
       # 存原样那份迁移：上线前的库上连跑两遍、跟 schema 零差异、体检清单对上、不回填老数据、删到货通知跟着删 / 删运单不动
       - name: Test arrival notice snapshots migration file (real DB)
         run: bash .github/scripts/run-db-test.sh test:migration-arrival-notice-snapshots-db

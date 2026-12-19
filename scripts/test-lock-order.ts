@@ -183,6 +183,8 @@ const LOCK_HELPERS: Record<string, string[]> = {
   // 产品 → 客户提交额度（83122）。已有询价的写操作只锁询价（83123）。
   lockSourcingSubmissions: ["advisory_sourcing_submissions"],
   lockSourcingInquiry: ["advisory_sourcing_inquiry"],
+  // 第 95 轮运费估算运价表（83124 + 公司）：只有 admin 改整张表时拿，事务第一句、自己一个事务。
+  lockSourcingFreight: ["advisory_sourcing_freight"],
   lockClearanceCategories: ["advisory_clearance_categories"],
   lockClearanceProduct: ["advisory_clearance_product"],
   lockStaffPermission: ["advisory_staff_permission"],

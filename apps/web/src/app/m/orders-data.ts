@@ -72,7 +72,7 @@ const statusMessages: Record<string, MessageKey> = {
   invietnam: "statusInVietnam", laoscleared: "statusLaosCleared", borderdelay: "statusBorderDelay",
   customsinspect: "statusCustomsInspect", customsth: "statusCustomsTH", customscleared: "statusCustomsCleared",
   inwarehouseth: "arrived", warehouseth: "arrived", outfordelivery: "statusOutForDelivery",
-  delivered: "delivered", exception: "statusException", returned: "statusReturned", cancelled: "statusCancelled",
+  delivered: "delivered", exception: "statusException", returned: "statusReturned", origintransferpending: "statusOriginTransferPending", origintransferred: "statusOriginTransferred", cancelled: "statusCancelled",
   customs: "statusCustomsTH", loading: "statusLoading", sealed: "statusSealed", arrived: "statusArrivedPort",
   unloading: "statusUnloading", signed: "delivered",
 };

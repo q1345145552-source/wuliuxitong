@@ -28,6 +28,9 @@
  *   收款账户 = ClearancePaymentAccount）。被拒的、没改动的不写。
  * 跟钱包、余额、充值、财务、bills 这些表没有任何关系，一行都不碰，也不扣客户余额。不做账单图片（第 76 轮）。
  * 手机推送（第 77 轮，push.ts）：出账单、作废账单、账单失效连带询单超时，改动提交以后各推一条给客户（分类 chatReply）。
+ * 第 99 轮 尾货客户上传（settlements.ts）：客户确认时，同一个事务里给每一行「商品有卖家」的明细建一条卖家结算记录（按那一刻的卖家价）；
+ *   作废已确认的账单：有「已转卖家」的结算记录就拒（先撤销），否则这张账单的结算记录一起作废。账单本身的字段、接口返回一样不变。
+ *   卖完下架的客户上传商品因作废要重新上架时，对外价低于卖家价（下架期间卖家改高了卖家价）的不重新上架（保持下架，等卖家重新提交审核）。
  */
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prisma";
@@ -42,6 +45,8 @@ import {
 import { INQUIRY_MSG, checkInquiryQty, effectiveInquiryStatus, expireInquiryLocked, publishInquiryChange, type InquiryActor } from "./inquiries";
 import { getFrozenQuantity, offlineIfSoldOut } from "./products";
 import { notifyBillCreated, notifyBillVoided, notifyInquiriesExpired } from "./push";
+import { notifySeller } from "./seller-notify";
+import { assertNoTransferredLocked, createSettlementsLocked, voidSettlementsLocked, type CreatedSettlements } from "./settlements";
 
 /* ══════════════════════════ 常量和提示 ══════════════════════════ */
 
@@ -258,7 +263,11 @@ function inquirySnapshot(r: InqSnapRow): Record<string, unknown> {
   };
 }
 
-const PRODUCT_STOCK_SELECT = { id: true, name: true, stock: true, status: true, offlineReason: true, deletedAt: true } as const;
+const PRODUCT_STOCK_SELECT = {
+  id: true, name: true, stock: true, status: true, offlineReason: true, deletedAt: true,
+  // 第 99 轮：作废重新上架前核「对外价不低于卖家价」（快照照旧只记库存、状态、下架原因）
+  sellerId: true, sellerPriceSatang: true, unitPriceSatang: true,
+} as const;
 type ProductStockRow = Prisma.ClearanceProductGetPayload<{ select: typeof PRODUCT_STOCK_SELECT }>;
 const productStockSnapshot = (p: ProductStockRow) => ({ stock: p.stock, status: p.status, offlineReason: p.offlineReason });
 
@@ -685,6 +694,8 @@ export async function confirmBill(actor: ClearanceActor, id: string): Promise<Cl
   const head = await prisma.clearanceBill.findFirst({ where: { id, companyId: actor.companyId, clientId: actor.userId }, select: HEAD_SELECT });
   if (!head) throw new BusinessError(BILL_MSG.notFound, 404, "NOT_FOUND");
   const plan = billLockPlan(head);
+  // 第 99 轮：这次确认新建的卖家结算记录（按卖家分好，提交以后给挂钩）
+  let settlements: CreatedSettlements = [];
   await prisma.$transaction(async (tx: Tx) => {
     for (const productId of plan.productIds.sort(byId)) {
       await lockClearanceProduct(tx, productId);
@@ -696,7 +707,7 @@ export async function confirmBill(actor: ClearanceActor, id: string): Promise<Cl
     const now = new Date();
     const bill = await tx.clearanceBill.findFirst({
       where: { id, companyId: actor.companyId, clientId: actor.userId },
-      select: { ...BILL_SNAP_SELECT, items: { select: { inquiryId: true, productId: true, qty: true } } },
+      select: { ...BILL_SNAP_SELECT, items: { select: { id: true, inquiryId: true, productId: true, qty: true } } },
     });
     if (!bill) throw new BusinessError(BILL_MSG.notFound, 404, "NOT_FOUND");
     if (bill.status === "confirmed") return;
@@ -743,11 +754,15 @@ export async function confirmBill(actor: ClearanceActor, id: string): Promise<Cl
       action: "CONFIRM", resourceType: AUDIT_BILL, resourceId: bill.id, before: billSnapshot(bill), after: billSnapshot(after),
       remark: `客户确认采购账单 ${bill.billNo}`,
     });
+    // 第 99 轮：每一行「商品有卖家」的明细建一条卖家结算记录（卖家价取这一刻商品的卖家价；扣库存、下架都不改卖家价，先后不影响）
+    settlements = await createSettlementsLocked(tx, actor, { id: bill.id, billNo: bill.billNo, companyId: actor.companyId }, bill.items, now);
     // 库存变成 0 的上架商品：卖完自动下架（第 70 轮留下的函数，自己写 SOLD_OUT 审计）
     for (const productId of [...need.keys()].sort(byId)) {
       await offlineIfSoldOut(tx, actor, productId);
     }
   }, { timeout: 30000, maxWait: 10000 });
+  // 第 99 轮：给第 102 轮留的挂钩（有成交推给卖家，每位卖家一条）
+  for (const s of settlements) notifySeller({ kind: "settlements_created", companyId: actor.companyId, sellerId: s.sellerId, settlementIds: s.ids });
   return getClientBill(actor, id);
 }
 
@@ -776,6 +791,11 @@ export async function voidBill(actor: InquiryActor, id: string, reason: string):
     if (bill.status === "voided" || bill.status === "expired") return null;
     if (effectiveBillStatus(bill, now) === "expired") return { expired: await expireBillLocked(tx, bill.id, now) };
     if (bill.paid) throw new BusinessError(BILL_MSG.voidPaid);
+    // 第 99 轮：有「已转卖家」的结算记录就不许作废（先撤销）；没有的话，这张账单的结算记录跟着作废（在下面账单改成作废之前）
+    if (bill.status === "confirmed") {
+      await assertNoTransferredLocked(tx, bill.id);
+      await voidSettlementsLocked(tx, actor, bill.id, reason, now);
+    }
 
     const inquiries = await tx.clearanceInquiry.findMany({ where: { id: { in: bill.items.map((i) => i.inquiryId) } }, select: INQ_SNAP_SELECT });
     if (bill.status === "confirmed") {
@@ -783,7 +803,9 @@ export async function voidBill(actor: InquiryActor, id: string, reason: string):
       for (const [productId, qty] of back) {
         const before = await tx.clearanceProduct.findUnique({ where: { id: productId }, select: PRODUCT_STOCK_SELECT });
         if (!before) continue;
-        const relist = !before.deletedAt && before.status === "offline" && before.offlineReason === "sold_out" && before.stock + qty > 0;
+        const relist = !before.deletedAt && before.status === "offline" && before.offlineReason === "sold_out" && before.stock + qty > 0
+          // 第 99 轮：客户上传的，对外价不能低于现在的卖家价才重新上架
+          && (before.sellerId === null || (before.sellerPriceSatang !== null && before.unitPriceSatang >= before.sellerPriceSatang));
         const after = await tx.clearanceProduct.update({
           where: { id: productId },
           data: { stock: { increment: qty }, ...(relist ? { status: "listed", offlineReason: null } : {}) },

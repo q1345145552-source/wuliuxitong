@@ -117,6 +117,9 @@ const WEB_NOT_CLIENT: NotClient[] = [
   // 2026-12-14 第 74 轮询单工作台：handler = 跟进这张询单的员工（「跟进人：xx」「接手 xx 的询单」），不是客户；客户在这里只显示唛头 clientMark
   { file: /\/app\/m\/(?:clearance\/|clearance-data\.ts$)/, recv: /^(?:item|product|category|c|r)$/, why: "第 75 轮 App 尾货栏目：尾货品名 / 分类名（商品内容，不是客户名字）" },
   { file: /\/modules\/clearance-admin\//, recv: /^handler$/, why: "询单跟进人（员工名字，只在后台尾货清仓页面）" },
+  // 2026-12-18 第 100 轮商品改动对照：product = 商品现在的样子、fields = 卖家改后的内容，.name 都是品名
+  { file: /\/modules\/client-clearance\//, recv: /^(?:p|c|form|detail|offlineFor|product|content)$/, why: "第 101 轮 网站客户后台「我的尾货」：卖家自己上传的尾货品名 / 分类名（商品内容，不是客户名字）" },
+  { file: /\/modules\/clearance-admin\/RevisionsPanel\.tsx$/, recv: /^(?:product|fields)$/, why: "尾货品名（商品改动对照，不是客户名字）" },
 ];
 
 const WEB_GENERIC: Array<{ re: RegExp; why: string }> = [
@@ -169,6 +172,9 @@ const WEB_ALLOW: Allow[] = [
   { file: "apps/web/src/app/admin/page.tsx", re: /^name: u\.name,$/, why: "客户管理「编辑」带出原名字" },
   { file: "apps/web/src/app/admin/page.tsx", re: /^<span><strong>姓名<\/strong> \{u\.name\}<\/span>$|^onClick=\{\(\) => void confirmToggleBan\(u\.id, u\.name, u\.status, loadStaff, "员工"\)\}$/, why: "员工管理（员工不是客户）" },
 
+  // ── 尾货客户上传（第 100 轮任务书）：员工端尾货页面显示卖家「唛头 + 名字 + 电话」，只从这一个函数读（接口第 99 轮只在员工端给）──
+  { file: "apps/web/src/modules/clearance-admin/ProductDetails.tsx", re: exactLine('return s?.name ?? "";'), why: "尾货卖家名字（员工端商品详情、改动、结算、举报共用，第 100 轮）" },
+
   // ── 不是客户名字 ──
   { file: "apps/web/src/app/admin/page.tsx", re: /^<Cell key=\{item\.name\} fill=\{item\.color\} \/>$/, why: "图表色块" },
   { file: "apps/web/src/app/client/page.tsx", re: /^<Cell key=\{item\.name\} fill=\{item\.color\} \/>$/, why: "图表色块" },
@@ -193,17 +199,26 @@ const API_NOT_CLIENT: NotClient[] = [
   { file: /\/modules\/admin\/routes\.ts$/, recv: /^(?:agent|body|updateData|created|updated|reviewer)$/, why: "客户管理 / 员工管理的增改、代理名、审核人" },
   { file: /\/modules\/shipments\/routes\.ts$/, recv: /^u$/, why: "轨迹操作人名字表" },
   { file: /\/modules\/shipments\/unload-item\.ts$/, recv: /^operator$/, why: "卸柜操作人（员工）" },
+  // 国内仓整票转出（2026-12-18）：actor 是办转出的员工 / 管理员（客户调这些接口会 403），写轨迹「操作人」用
+  { file: /\/modules\/origin-transfer\/routes\.ts$/, recv: /^actor$/, why: "办转出的员工 / 管理员（轨迹操作人）" },
   // 2026-10-06 从 /staff/orders 抽出来的建单拼装：operator 是调用方传进来的当前登录员工（auth），写轨迹「操作人」用
   { file: /\/modules\/orders\/new-order-rows\.ts$/, recv: /^operator$/, why: "建单 / 到货通知转运单的员工（轨迹操作人）" },
   // 2026-12-14 Double H App 尾货清仓（第 70 轮）：品名、分类名（商品 / 分类那一行、读请求的 body），
   // 以及员工权限列表 / 发布人的员工名字（u = 员工账号，只给后台）。客户的名字这个模块一处都不读
   { file: /\/modules\/clearance\//, recv: /^(?:r|row|p|s|b|u|out|before|after|category)$/, why: "尾货品名 / 分类名、员工名（发布人、权限列表，只给后台）" },
+  // 2026-12-18 尾货客户上传（第 99 轮）：卖家填的商品内容（f = 读好的栏目、base = 借员工那套校验的结果、o = 待审改动里存的 JSON），都是品名，不是客户名字
+  { file: /\/modules\/clearance\/(?:seller|revisions|revision-view)\.ts$/, recv: /^(?:f|base|o)$/, why: "卖家填的品名（商品内容，不是客户名字）" },
 ];
 /**
  * 接口里允许出现客户名字的只有这些：都是**员工 / 超管**的列表接口，给上面那些「按名字也能搜」和老板保留的两处用。
  * ⚠️ 往外发的（派送签收单、客户自己的接口、财务 / 柜子收款的显示值）一处都不许有。
  */
 const API_ALLOW: Allow[] = [
+  // 2026-12-18 尾货客户上传（第 99 轮任务书第 2 条）：员工 / 超管的尾货商品、结算、举报列表要给「卖家名字和电话」，好联系卖家取货、转账。
+  // 只在要尾货审核权限（或超管）的后台接口里出；买家接口、卖家自己的接口一律不带（test-clearance-seller-db 盯着）
+  { file: "apps/api/src/modules/clearance/products.ts", re: exactLine("seller: row.sellerId ? { id: row.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,"), why: "尾货商品员工端：卖家名字电话（第 99 轮）" },
+  { file: "apps/api/src/modules/clearance/settlements.ts", re: exactLine("seller: { id: r.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null },"), why: "卖家结算列表：卖家名字电话（第 99 轮）" },
+  { file: "apps/api/src/modules/clearance/reports.ts", re: exactLine("seller: p?.sellerId ? { id: p.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,"), why: "举报列表：卖家名字电话（第 99 轮）" },
   { file: "apps/api/src/modules/shipments/routes.ts", re: /^clientName: r\.order\?\.client\?\.name \?\? undefined,$/, why: "员工运单列表（运单所属用户 / 归属用户 / 搜索）" },
   { file: "apps/api/src/modules/admin/routes.ts", re: /^clientName: r\.order\?\.client\?\.name \?\? undefined,$/, why: "超管运单列表（搜索）" },
   { file: "apps/api/src/modules/admin/routes.ts", re: /^name: r\.name,$/, why: "客户管理 / 员工管理列表（/admin/users）" },
@@ -228,6 +243,9 @@ const API_MAX_PER_FILE: Record<string, number> = {
   "apps/api/src/modules/shipping-config/routes.ts": 1,
   "apps/api/src/modules/finance-link/views.ts": 2,
   "apps/api/src/modules/finance2/views.ts": 2,
+  "apps/api/src/modules/clearance/products.ts": 1,
+  "apps/api/src/modules/clearance/settlements.ts": 1,
+  "apps/api/src/modules/clearance/reports.ts": 1,
 };
 
 console.log("唛头显示（唛头=账号，客户名字只给内部看）");

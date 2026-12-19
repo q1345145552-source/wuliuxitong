@@ -19,6 +19,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import ts from "typescript";
+import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../packages/shared-types/shipment-status";
 
 type Row = Record<string, any>;
 const ROOT = path.resolve(__dirname, "..");
@@ -275,14 +276,14 @@ async function main(): Promise<void> {
     assert.equal(remark().props.value, "填到一半");
   });
 
-  await check("E3 员工页：「运单详情」给「编辑运单」（有订单、不是待入库）→ 关详情、开编辑框；开 / 关 / ✕ / 离开运单管理都 +1（真跑）；编辑框拿员工页那份客户名单和忙 / 提示条 / 刷新", () => {
+  await check("E3 员工页：「运单详情」给「编辑运单」（有订单、不是待入库、不在转出中）→ 关详情、开编辑框；开 / 关 / ✕ / 离开运单管理都 +1（真跑）；编辑框拿员工页那份客户名单和忙 / 提示条 / 刷新", () => {
     const staffFile = "apps/web/src/app/staff/page.tsx";
     const src = read(staffFile);
-    assert.match(src, /\{item\.orderId && item\.currentStatus !== "pendingInbound" \? \(\s*<button[\s\S]{0,200}?onClick=\{\(\) => \{ setShipmentTableExpandedId\(null\); startWaybillEdit\(item\); \}\}[\s\S]{0,300}?编辑运单\s*<\/button>/, "详情里「编辑运单」的条件 / 动作不对");
+    assert.match(src, /\{item\.orderId && item\.currentStatus !== "pendingInbound" && !isOriginTransferStatus\(item\.currentStatus\) \? \(\s*<button[\s\S]{0,200}?onClick=\{\(\) => \{ setShipmentTableExpandedId\(null\); startWaybillEdit\(item\); \}\}[\s\S]{0,300}?编辑运单\s*<\/button>/, "详情里「编辑运单」的条件 / 动作不对");
     // 详情不再写「只读」；「可编辑」按能不能开编辑运单（原来按只给超管的 canEdit，员工一律「否」，审查第 1 轮两家）
     assert.ok(!src.includes("运单详情（只读）"), "员工能改运单了，详情还写着「只读」");
-    assert.match(src, /<InfoItem label="可编辑" value=\{item\.orderId && item\.currentStatus !== "pendingInbound" \? "是" : "否"\} \/>/);
-    assert.match(src, /可编辑: item\.orderId && item\.currentStatus !== "pendingInbound" \? "是" : "否",/, "导出的「可编辑」列也要跟着");
+    assert.match(src, /<InfoItem label="可编辑" value=\{item\.orderId && item\.currentStatus !== "pendingInbound" && !isOriginTransferStatus\(item\.currentStatus\) \? "是" : "否"\} \/>/);
+    assert.match(src, /可编辑: item\.orderId && item\.currentStatus !== "pendingInbound" && !isOriginTransferStatus\(item\.currentStatus\) \? "是" : "否",/, "导出的「可编辑」列也要跟着");
     assert.match(src, /<WaybillEditDialog\s*key=\{`waybill-\$\{waybillEditId\}`\}\s*initial=\{waybillEditMeta\}\s*current=\{waybillEditRow\}\s*visible=\{activeSection === "staff-order-shipment"\}\s*clientList=\{staffClients\}\s*sessionRef=\{waybillEditSessionRef\}\s*busy=\{loading\}\s*setBusy=\{setLoading\}\s*onClose=\{closeWaybillEdit\}\s*confirmClose=\{beginCloseWaybillEdit\}\s*onToast=\{setToast\}\s*reloadList=\{loadPageData\}/, "员工页交给编辑框的东西不对");
     // 真跑开 / 关 / ✕
     const fn = (name: string) => {
@@ -297,6 +298,8 @@ async function main(): Promise<void> {
     const log: Row[] = [];
     const ctx: Row = {
       waybillEditSessionRef: session, waybillEditCloseRequestedRef: closeReq,
+      // 国内仓整票转出（2026-12-18）：转出中的票不开编辑框，用共享里的真判断和提示语
+      isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE,
       setWaybillEditId: (v: string) => log.push({ id: v }), setWaybillEditMeta: (v: Row) => log.push({ meta: v?.id }), setToast: (t: string) => log.push({ toast: t }),
     };
     const run = (name: string) => { const sandbox: Row = { module: { exports: {} }, ...ctx }; vm.runInNewContext(ts.transpileModule(`module.exports = ${fn(name)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, sandbox); return sandbox.module.exports; };
@@ -305,6 +308,12 @@ async function main(): Promise<void> {
     assert.deepEqual(log, [{ toast: "这票货还是「待入库」，资料请到「到货通知」里补，补全后点「转正式运单」" }], "待入库的不开");
     assert.equal(session.current, 0);
     log.length = 0;
+    for (const currentStatus of ["originTransferPending", "originTransferred"]) {
+      start({ id: "s8", orderId: "o8", currentStatus });
+      assert.deepEqual(log, [{ toast: TRANSFER_LOCKED_MESSAGE }], `转出中的不开（${currentStatus}）`);
+      assert.equal(session.current, 0);
+      log.length = 0;
+    }
     closeReq.current = true;
     start({ id: "s1", orderId: "o1", currentStatus: "inWarehouseCN" });
     assert.deepEqual(log, [{ id: "o1" }, { meta: "s1" }]);

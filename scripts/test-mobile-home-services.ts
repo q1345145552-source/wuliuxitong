@@ -9,9 +9,9 @@ import { mobileServices } from "../apps/web/src/app/m/services";
 
 // Double H home grid: services that are not open yet are grey, carry "Coming soon" and cannot be tapped.
 const root = "apps/web/src/app/m/";
-const closed = ["bills", "recharge", "consolidation", "containers"];
+const closed = ["recharge", "consolidation", "containers"];
 const placeholders = [...closed, "ledger"];
-const open = ["orders", "china-warehouse", "clearance", "sourcing", "addresses", "prealert"];
+const open = ["orders", "china-warehouse", "clearance", "sourcing", "bills", "addresses", "prealert"];
 
 // Ten services: insert the warehouse second, clearance third (round 75), remove ledger, preserve every other entry.
 assert.deepEqual(mobileServices.map(service => service.path), ["orders", "china-warehouse", "clearance", "sourcing", "bills", "addresses", "prealert", "recharge", "consolidation", "containers"]);
