@@ -266,6 +266,11 @@ jobs:
       - name: Test shipment export
         run: npm run test:shipment-export
 
+      # 运单管理「导出核对表」（2026-12-19）：发给客户核对长宽高重量，一种尺寸一行、整票的格子合并，样子照同事手做的那张表。
+      # 盯：合并哪几列、单项体积公式、整票件数体积跟「导出 Excel」同口径、国内单号存文字、员工 / 超管两端挑单共用一个函数。不连库。
+      - name: Test dims check export
+        run: npm run test:dims-check-export
+
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
         run: npm run test:container-customer-export
