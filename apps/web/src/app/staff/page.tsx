@@ -1568,7 +1568,7 @@ export default function StaffHomePage() {
       const source = pickShipmentsForExport();
       if (!source) return;
       const done = await downloadDimsCheckWorkbook(source, beijingToday());
-      const text = `已导出核对表：${done.shipments} 张运单，${done.lines} 行（${done.fileName}）`;
+      const text = `已导出核对表：${done.shipments} 张运单，${done.lines} 行（${done.fileName}）${done.skipped ? `；待转出 / 已转出的 ${done.skipped} 张不进核对表，没放进去` : ""}`;
       setToast(text);
       setShipmentExportFeedback(text);
     } catch (error) {
