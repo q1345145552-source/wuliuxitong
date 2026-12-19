@@ -12,6 +12,7 @@ import ShipmentSearch from "../../modules/shipment/ShipmentSearch";
 import { openPrintLabel } from "../../modules/shipment/ShipmentPrintLabel";
 import { openShipmentTrack } from "../../modules/shipment/ShipmentTrackModal";
 import ShipmentExportPanel from "../../modules/shipment/ShipmentExportPanel";
+import { downloadDimsCheckWorkbook } from "../../modules/shipment/dims-check-export";
 import ShipmentStatusGroups, { SHIPMENT_GROUP_OPTIONS, type ShipmentGroupFilter } from "../../modules/shipment/ShipmentStatusGroups";
 import { ShipmentOverviewStrip } from "../../modules/shipment/ShipmentOverviewStrip";
 import {
@@ -256,6 +257,9 @@ export default function StaffHomePage() {
   const [copyNotice, setCopyNotice] = useState("");
   const [exporting, setExporting] = useState(false);
   const exportInFlight = useRef(false);
+  // 「导出核对表」（2026-12-19）：跟「导出 Excel」共用弹窗条件，按钮忙碌状态分开
+  const [dimsExporting, setDimsExporting] = useState(false);
+  const dimsExportInFlight = useRef(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showBatchImport, setShowBatchImport] = useState(false);
   // 读 Excel 的门闩：换文件 / 关弹窗 / 卸载后，慢文件晚到的结果不许回填（2026-09-05 复查：原来手写序号，改用统一门闩）
@@ -1465,16 +1469,23 @@ export default function StaffHomePage() {
     { key: "statusRaw", label: "状态关键词", type: "text" },
   ];
 
-  const exportShipmentsToExcel = async () => {
-    /* 按**弹窗里的条件**筛（不是列表的条件，2026-09-23）。勾了单子就只导勾的那些（仍要符合条件）。
-       跟列表用同一份判断（matchesShipmentFilter），口径不会跑偏。 */
+  /* 导出要哪些单：按**弹窗里的条件**筛（不是列表的条件，2026-09-23）。勾了单子就只导勾的那些（仍要符合条件）。
+     跟列表用同一份判断（matchesShipmentFilter），口径不会跑偏。「导出 Excel」「导出核对表」都走这里（2026-12-19）。
+     一张都没有时直接把原因写出来、返回 null。 */
+  const pickShipmentsForExport = (): ShipmentItem[] | null => {
     const matched = shipments.filter((item) =>
       matchesShipmentListFilter(item.currentStatus, exportGroup) && matchesShipmentFilter(staffShipmentFilterRow(item), exportFilter));
     const source = selectedForExport.size > 0 ? matched.filter((item) => selectedForExport.has(item.trackingNo)) : matched;
     if (source.length === 0) {
       const why = selectedForExport.size > 0 ? "勾选的运单里没有符合这些条件的。" : "没有符合这些条件的运单。";
-      setMessage(why); setShipmentExportFeedback(why); return;
+      setMessage(why); setShipmentExportFeedback(why); return null;
     }
+    return source;
+  };
+
+  const exportShipmentsToExcel = async () => {
+    const source = pickShipmentsForExport();
+    if (!source) return;
     /* 2026-08-31（排查报告 24）：「计费体积」的低消原来写死海运 0.5 / 陆运 0.2，
        跟管理员「运费配置」里填的数对不上（配置默认陆运就是 0.3，改过就差更多）。
        改成导出前读一次配置（/admin/shipping/config，staff 也有权限）；
@@ -1543,6 +1554,29 @@ export default function StaffHomePage() {
     } finally {
       exportInFlight.current = false;
       setExporting(false);
+    }
+  };
+
+  /* 「导出核对表」（2026-12-19 老板选 A）：发给客户核对长宽高、重量，一种尺寸一行，样子照同事手做的那张表。
+     挑哪些单跟「导出 Excel」完全一样（pickShipmentsForExport）；表怎么排、怎么合并格子在 modules/shipment/dims-check-export.ts。 */
+  const handleDimsCheckExport = async () => {
+    if (dimsExportInFlight.current || exportDateInvalid) return;
+    dimsExportInFlight.current = true;
+    setDimsExporting(true);
+    setShipmentExportFeedback("");
+    try {
+      const source = pickShipmentsForExport();
+      if (!source) return;
+      const done = await downloadDimsCheckWorkbook(source, beijingToday());
+      const text = `已导出核对表：${done.shipments} 张运单，${done.lines} 行（${done.fileName}）`;
+      setToast(text);
+      setShipmentExportFeedback(text);
+    } catch (error) {
+      setMessage(`导出核对表失败：${error instanceof Error ? error.message : "请稍后重试"}`);
+      setShipmentExportFeedback(`导出核对表失败：${error instanceof Error ? error.message : "请稍后重试"}`);
+    } finally {
+      dimsExportInFlight.current = false;
+      setDimsExporting(false);
     }
   };
 
@@ -2019,7 +2053,34 @@ export default function StaffHomePage() {
                     : "按上面的条件导出（打开弹窗时从列表带过来的，可以改）；勾了单子就只导勾的那些。"}
                 />
                 <button type="button" className="staff-workbench-button" disabled={exporting || exportDateInvalid} aria-describedby="staff-export-note" onClick={() => void handleShipmentExport()}>{exporting ? "导出中…" : "导出 Excel"}</button>
+                {/* 手机上外面那排放不下第二个按钮（会挤成两行、把单子往下推），「导出核对表」改放在这个弹窗里；电脑上这个按钮藏着（globals.css） */}
+                <button type="button" className="staff-workbench-button shipment-export-dims-phone" disabled={dimsExporting || exportDateInvalid} onClick={() => void handleDimsCheckExport()}>{dimsExporting ? "导出中…" : "导出核对表"}</button>
                 <span className="staff-shipment-export-note" id="staff-export-note">共 {filteredShipmentList.length} 条在列表里；导出按弹窗条件另算</span>
+              </div>
+              {exportDateInvalid && <p className="staff-shipment-export-error" role="alert">起始日期晚于截止日期，请调整日期范围。</p>}
+              <p role="status" aria-live="polite" aria-atomic="true" style={{ margin: shipmentExportFeedback ? "12px 0 0" : 0, fontSize: 13 }}>{shipmentExportFeedback}</p>
+            </ShipmentExportPanel>
+            {/* 「导出核对表」（2026-12-19）：发给客户核对长宽高重量。条件跟「导出 Excel」是同一套（同一份状态、同一个挑单函数） */}
+            <ShipmentExportPanel
+              onOpen={prefillExportFilter}
+              buttonLabel="导出核对表"
+              buttonClassName="shipment-export-dims-trigger"
+              title="导出核对表"
+              intro="发给客户核对长宽高、重量：一种箱子尺寸一行，同一张单的单号、唛头、总件数合并成一格。按唛头筛就是一个客户的表。条件是打开时从列表带过来的，可以改、可以清空，留空就是不限制。"
+            >
+              <div className="staff-shipment-export" role="group" aria-label="导出核对表">
+                <ExportConditionFields
+                  value={exportFieldValues}
+                  onChange={onExportFieldChange}
+                  common={exportCommonFields}
+                  more={exportMoreFields}
+                  onClear={() => { setShipmentExportFeedback(""); setExportGroup("all"); setExportFilter(EMPTY_SHIPMENT_FILTER); }}
+                  hint={selectedForExport.size > 0
+                    ? `只导出已勾选的 ${selectedForExport.size} 条里符合这些条件的；条件是打开弹窗时从列表带过来的，可以改。`
+                    : "按上面的条件导出（打开弹窗时从列表带过来的，可以改）；勾了单子就只导勾的那些。"}
+                />
+                <button type="button" className="staff-workbench-button" disabled={dimsExporting || exportDateInvalid} aria-describedby="staff-dims-export-note" onClick={() => void handleDimsCheckExport()}>{dimsExporting ? "导出中…" : "导出核对表"}</button>
+                <span className="staff-shipment-export-note" id="staff-dims-export-note">每种尺寸一行：件数、长宽高、单件体积和重量</span>
               </div>
               {exportDateInvalid && <p className="staff-shipment-export-error" role="alert">起始日期晚于截止日期，请调整日期范围。</p>}
               <p role="status" aria-live="polite" aria-atomic="true" style={{ margin: shipmentExportFeedback ? "12px 0 0" : 0, fontSize: 13 }}>{shipmentExportFeedback}</p>
