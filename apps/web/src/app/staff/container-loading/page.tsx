@@ -1026,6 +1026,14 @@ export default function StaffContainerLoadingPage() {
                     >
                       按客户导出派送单
                     </button>
+                    {!detail.isFcl && detail.id === selectedId && (
+                      <a
+                        href={`/staff/container-loading/declaration?id=${encodeURIComponent(detail.id)}`}
+                        target="_blank" rel="noopener noreferrer"
+                        title="独立编辑报关清单、查看历史版本，不改变物流数据"
+                        style={{ border: "1px solid var(--c-navy)", borderRadius: 6, padding: "8px 16px", color: "var(--c-navy)", fontWeight: 600, fontSize: 13, textDecoration: "none", whiteSpace: "nowrap" }}
+                      >报关资料 ↗</a>
+                    )}
                     {wrongBills.length > 0 && (
                       <div role="alert" style={{ width: "100%", color: "var(--c-red-deep)", fontSize: 13, overflowWrap: "anywhere" }}>
                         本柜为{MODE_ZH(detail.transportMode)}，{wrongBills.length} 票运输方式不符：

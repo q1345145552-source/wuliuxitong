@@ -622,6 +622,33 @@ model Container {
   @@map("containers")
 }
 
+/// 普通装柜的内部申报底稿。只增不改，按柜 ID 而非可重用的柜号隔离。
+model CustomsSheetRevision {
+  companyId   String   @map("company_id")
+  containerId String   @map("container_id")
+  version     Int
+  authorId    String   @map("author_id")
+  authorName  String   @map("author_name")
+  createdAt   DateTime @default(now()) @map("created_at")
+  note        String
+  sourceHash  String   @map("source_hash")
+  snapshot    Json     @db.JsonB
+
+  @@id([companyId, containerId, version])
+  @@map("customs_sheet_revisions")
+}
+
+/// 每个柜只归档一次选中的原商品图，不放进版本列表或物流响应。
+model CustomsSheetPhoto {
+  companyId   String @map("company_id")
+  containerId String @map("container_id")
+  imageId     String @map("image_id")
+  content     Bytes
+
+  @@id([companyId, containerId, imageId])
+  @@map("customs_sheet_photos")
+}
+
 model ShipmentContainerItem {
   id               String   @id @default(cuid())
   shipmentId       String   @map("shipment_id")

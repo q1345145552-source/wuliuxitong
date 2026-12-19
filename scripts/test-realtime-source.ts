@@ -57,7 +57,7 @@ async function main(): Promise<void> {
   });
   // 2026-10-19 加第 8 个：员工给客户重置密码（名单、运单都没变）
   // 2026-12-12 加第 9～11 个：Double H App 手机推送的登记 / 注销这台手机、改自己的通知开关（别的页面都看不到变化）
-  await check("R1 只有写明的 11 个不推，其余全部归了类", () => {
+  await check("R1 只有列明的非业务广播接口不推，其余全部归了类", () => {
     const skipped = [...writeRoutes].filter((p) => topicForWrite(p) === null).sort();
     assert.deepEqual(skipped, [
       "/auth/change-password",
@@ -71,6 +71,7 @@ async function main(): Promise<void> {
       "/staff/chat/push/subscribe",
       "/staff/chat/push/unsubscribe",
       "/staff/clients/set-password",
+      "/staff/customs-sheets/save", // 只有内部报关底稿留版，客户运单未变化
     ]);
     for (const p of writeRoutes) {
       const t = topicForWrite(p);

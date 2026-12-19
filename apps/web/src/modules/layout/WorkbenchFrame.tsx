@@ -46,6 +46,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/staff/consolidation": "集货拼柜管理",
   "/staff/whr-consolidation": "集货拼柜（仓库版）",
   "/staff/container-loading": "装柜管理",
+  "/staff/container-loading/declaration": "报关资料",
   "/staff/chat": "客户消息",
   "/staff/arrival-notices": "到货通知",
   "/staff/client-accounts": "客户账号",

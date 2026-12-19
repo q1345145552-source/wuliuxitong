@@ -18,6 +18,7 @@ import { registerClientComplianceRoutes } from "./modules/client-compliance/rout
 import { registerWalletAdjustRoutes } from "./modules/wallet/admin-adjust-routes";
 import { registerContainerRoutes } from "./modules/containers/routes";
 import { registerLoadingManifestRoutes } from "./modules/loading-manifests/routes";
+import { registerCustomsSheetRoutes } from "./modules/customs-sheets/routes";
 import { registerFinanceRoutes } from "./modules/finance/routes";
 import { registerShippingConfigRoutes } from "./modules/shipping-config/routes";
 import { registerOrderRoutes } from "./modules/orders/routes";
@@ -95,6 +96,7 @@ registerAdminRoutes(app);
 registerAdminOpsRoutes(app);
 registerContainerRoutes(app);
 registerLoadingManifestRoutes(app);
+registerCustomsSheetRoutes(app);
 registerFinanceRoutes(app);
 registerShippingConfigRoutes(app);
 registerFclInquiryRoutes(app);

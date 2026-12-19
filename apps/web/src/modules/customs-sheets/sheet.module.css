@@ -1,0 +1,89 @@
+.page {
+  --ink: #182e49;
+  --line: #dce4ed;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--ink);
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.page * { box-sizing: border-box; }
+.page h2 { font-size: 23px; margin: 0; letter-spacing: .02em; }
+.page p { color: #52657c; margin: 5px 0 0; }
+.page button, .page input, .page select {
+  font: inherit; color: inherit; border: 1px solid #c4d1df; border-radius: 6px;
+  background: white; padding: 8px 10px; min-width: 0;
+}
+.page select { max-width: 245px; }
+.page button { font-weight: 600; cursor: pointer; white-space: nowrap; }
+.page button:hover:not(:disabled), .page button[aria-pressed="true"] { border-color: #2865ad; box-shadow: 0 0 0 1px #2865ad; }
+.page button:disabled { opacity: .56; cursor: not-allowed; }
+.page input:disabled, .page select:disabled { background: transparent; border-color: transparent; opacity: 1; }
+.page :focus-visible { outline: 2px solid #2c75c5; outline-offset: 1px; }
+.page input[type=checkbox] { accent-color: #184680; margin: 0; }
+.page label, .between, .tools, .actions, .group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.between { justify-content: space-between; }
+/* 本页三类操作需要和全局 button:not(...) 的统一实体按钮区分。 */
+.page button { color: var(--ink) !important; background: white !important; }
+.page .primary { color: white !important; background: #194579 !important; border-color: #194579; }
+.page .download { color: #096254 !important; background: #eefaf6 !important; border-color: #9dcdbf; }
+.pill { font-size: 12px; font-weight: 600; background: #e9f1fa; color: #1e538c; padding: 4px 9px; border-radius: 15px; vertical-align: middle; }
+.metrics, .tools, .scroll { background: white; border-radius: 10px; border: 1px solid var(--line); }
+.metrics { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); overflow: hidden; }
+.metrics > div { padding: 12px 18px; color: #5a7088; font-size: 12px; border-right: 1px solid var(--line); }
+.metrics > div:last-child { border: 0; }
+.metrics strong { display: block; margin-top: 4px; font-size: 19px; color: #152e51; overflow-wrap: anywhere; }
+.tools { padding: 12px; gap: 14px; }
+.reason { flex: 1; min-width: min(295px,100%); }
+.reason input { flex: 1; }
+.sub, .log { color: #536880; font-size: 12px; }
+.log summary { cursor: pointer; overflow-wrap: anywhere; }
+.log ul { max-height: 150px; overflow: auto; line-height: 1.7; }
+.notice, .attention { padding: 10px 14px; border-radius: 6px; overflow-wrap: anywhere; background: #e6f7f1; color: #095d49; }
+.attention { background: #fff3db; color: #884208; }
+.attention label { display: inline-flex; margin-left: 10px; font-weight: bold; }
+.scroll { overflow: auto; max-height: max(48vh, calc(100dvh - 420px)); position: relative; }
+.scroll table { border-spacing: 0; border-collapse: separate; table-layout: fixed; min-width: 1270px; width: 100%; }
+.scroll th, .scroll td { padding: 5px 4px; border-bottom: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; }
+.scroll th { font-size: 12px; color: #415771; background: #f1f5fa; padding: 10px 7px; position: sticky; top: 0; z-index: 2; }
+.scroll th:first-child { width: 78px; }
+.scroll th:nth-child(2) { width: 138px; }
+.scroll th:nth-child(3) { width: 67px; }
+.scroll th:nth-child(11), .scroll th:nth-child(12) { width: 115px; }
+.scroll .batch td { background: #edf3fb; padding: 6px 10px; }
+.group { position: sticky; left: 8px; width: fit-content; gap: 13px; color: #425e7c; font-size: 12px; }
+.group strong { color: #0e416f; font-size: 14px; }
+.group input { padding: 4px 7px; width: 155px; }
+.scroll td:not([colspan]) input { width: 100%; padding: 7px 5px; }
+.scroll td.changed input { background: #fff8e8; border-color: #ecc178; }
+.scroll td small { display: block; color: #8a5116; padding: 3px 0; }
+.scroll .number { color: #19466d; text-align: center; font-weight: 600; }
+.ok { color: #107254; }
+.warn { color: #924c0d; }
+.empty { background: #f7f9fc; }
+.scroll .thumb { border-style: dashed; color: #245c94; font-size: 12px; padding: 3px; width: 100%; min-height: 42px; }
+.picture { display: grid; place-items: center; height: 44px; }
+.picture img { display: block; width: 100%; height: 44px; object-fit: contain; }
+.dialog { background: white; margin: auto; padding: 20px; color: var(--ink); width: min(580px,94vw); border: 0; border-radius: 12px; }
+.dialog::backdrop { background: #0d1f395d; }
+.photos { margin: 12px 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); }
+.photos .picture, .photos .picture img { height: 165px; margin-bottom: 6px; }
+@media(max-width:800px) {
+  .page { gap: 9px; }
+  .page h2 { font-size: 18px; }
+  .metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .metrics > div { padding: 6px 9px; border: 0; }
+  .metrics > div:last-child { grid-column: 1/-1; }
+  .metrics strong { font-size: 16px; }
+  .tools { gap: 7px; padding: 8px; }
+  .tools label { width: 100%; flex-wrap: nowrap; }
+  .tools input, .tools select { flex: 1; width: 0; }
+  .actions { gap: 5px; }
+  .actions button { font-size: 12px; padding: 9px; }
+  .actions input[type=search] { width: 165px; }
+  .group { width: calc(100vw - 80px); gap: 6px; }
+  .scroll { max-height: 66dvh; }
+}
