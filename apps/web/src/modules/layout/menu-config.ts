@@ -98,6 +98,7 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
       // Double H App 尾货清仓（2026-12-14，第 71 轮）：页面借员工端的（/staff/clearance/…）。
       // 商品要「尾货发布」权限、审核要「尾货审核」权限（admin 两项都有）、分类只给 admin；按权限藏哪几项在 RoleShell（clearance-admin/rules.ts）
       // 第 74 轮加：询单工作台、账单（所有员工和管理员）、收款账户（只有 admin）
+      // 第 100 轮：所有员工都有发布、审核权限；加卖家结算、举报（所有员工和管理员）
       groupLabel: "尾货清仓",
       items: [
         { id: "admin-func-clearance-products", label: "商品", href: "/staff/clearance/products" },
@@ -106,6 +107,8 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
         { id: "admin-func-clearance-inquiries", label: "询单工作台", href: "/staff/clearance/inquiries" },
         { id: "admin-func-clearance-bills", label: "账单", href: "/staff/clearance/bills" },
         { id: "admin-func-clearance-payment-account", label: "收款账户", href: "/staff/clearance/payment-account" },
+        { id: "admin-func-clearance-settlements", label: "卖家结算", href: "/staff/clearance/settlements" },
+        { id: "admin-func-clearance-reports", label: "举报", href: "/staff/clearance/reports" },
       ],
     },
     {
@@ -194,12 +197,15 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
     {
       // Double H App 尾货清仓（2026-12-14，第 71 轮）：商品、审核按两项尾货权限藏（RoleShell）；
       // 第 74 轮起询单工作台、账单所有员工都有，这一组对所有员工显示（没权限的只看到这两项）
+      // 第 100 轮起所有员工都有发布、审核权限（不再看勾选）；加卖家结算、举报
       groupLabel: "尾货清仓",
       items: [
         { id: "staff-func-clearance-products", label: "商品", href: "/staff/clearance/products" },
         { id: "staff-func-clearance-review", label: "审核", href: "/staff/clearance/review" },
         { id: "staff-func-clearance-inquiries", label: "询单工作台", href: "/staff/clearance/inquiries" },
         { id: "staff-func-clearance-bills", label: "账单", href: "/staff/clearance/bills" },
+        { id: "staff-func-clearance-settlements", label: "卖家结算", href: "/staff/clearance/settlements" },
+        { id: "staff-func-clearance-reports", label: "举报", href: "/staff/clearance/reports" },
       ],
     },
     {
@@ -246,6 +252,14 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
       items: [
         { id: "client-func-fcl", label: "整柜询价", href: "/client#client-fcl" },
         { id: "client-func-fcl-containers", label: "我的整柜", href: "/client/fcl-containers" },
+      ],
+    },
+    {
+      // 第 101 轮（老板 12-18 定）：所有客户都能在网站客户后台上传尾货（App 里不放上传入口）。
+      // 网址 /client/my-clearance（接口在 /client/clearance-my-products/…，页面不能跟接口重名）
+      groupLabel: "尾货",
+      items: [
+        { id: "client-func-my-clearance", label: "我的尾货", href: "/client/my-clearance" },
       ],
     },
     {

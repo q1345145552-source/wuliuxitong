@@ -1082,6 +1082,17 @@ model ClearanceProduct {
   deletedAt       DateTime? @map("deleted_at")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
+  /// ↓ 第 99 轮 尾货客户上传（2026-12-18，modules/clearance/seller.ts）。员工发的商品这 6 列都是空。
+  /// 卖家（客户 users.id）；有值 = 客户上传的（created_by 也记这位客户），warehouse 固定 th（货在泰国，看 location_province）
+  sellerId           String? @map("seller_id")
+  /// 卖家价，萨当整数（> 0）。只给卖家自己和员工看，买家永远看不到；对外价是 unit_price_satang（审核通过时员工填，≥ 卖家价）
+  sellerPriceSatang  Int?    @map("seller_price_satang")
+  /// 货在泰国哪个府（packages/shared-types/thai-provinces.ts 的键）
+  locationProvince   String? @map("location_province")
+  /// 取货地址和联系人：只给卖家自己和员工看，买家永远看不到
+  pickupAddress      String? @map("pickup_address")
+  pickupContactName  String? @map("pickup_contact_name")
+  pickupContactPhone String? @map("pickup_contact_phone")
 
   category  ClearanceCategory       @relation(fields: [categoryId], references: [id])
   images    ClearanceProductImage[]
@@ -1093,6 +1104,7 @@ model ClearanceProduct {
   @@index([companyId, status, listedAt])
   @@index([companyId, createdBy])
   @@index([categoryId])
+  @@index([companyId, sellerId])
   @@map("clearance_products")
 }
 
@@ -1309,6 +1321,91 @@ model ClearancePaymentAccount {
   createdAt   DateTime @default(now()) @map("created_at")
 
   @@map("clearance_payment_accounts")
+}
+
+/// 尾货客户上传：已上架商品的待审改动（2026-12-18 第 99 轮，modules/clearance/seller.ts）。
+/// 卖家改已上架的商品不直接改商品，写进这里（一件商品同时最多一条 pending，迁移里另加了部分唯一索引）；员工通过时才套到商品上，审核前买家看到的还是旧版。
+/// fields_json = 改动后的整份内容（品名、说明、分类、单位、起批量、卖家价、府、取货信息）；images_json = 改动后的整组图片（按顺序，[{ id, path }]，新传的图先落盘）。
+/// 状态只认 pending | approved | rejected（迁移里另加了 CHECK）。跟商品表没有外键（照第 77 轮上新记录的做法，老测试拆商品表不受影响）。
+model ClearanceProductRevision {
+  id            String    @id @default(cuid())
+  companyId     String    @map("company_id")
+  productId     String    @map("product_id")
+  /// 谁提交的（卖家 = 客户账号）
+  submittedBy   String    @map("submitted_by")
+  fieldsJson    String    @map("fields_json")
+  imagesJson    String    @map("images_json")
+  /// pending | approved | rejected
+  status        String    @default("pending")
+  /// 退回意见（退回时必填；卖家下架后自动作废的写固定一句）
+  rejectComment String?   @map("reject_comment")
+  /// 谁审的（员工 / 管理员；自动作废的为空）
+  reviewedBy    String?   @map("reviewed_by")
+  reviewedAt    DateTime? @map("reviewed_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@index([companyId, status, createdAt])
+  @@index([productId, createdAt])
+  @@map("clearance_product_revisions")
+}
+
+/// 尾货客户上传：卖家结算记录（2026-12-18 第 99 轮，modules/clearance/settlements.ts）。
+/// 客户确认账单时，账单里每一行「商品有卖家」的明细建一条（bill_item_id 唯一）：应付卖家 = 数量 × 卖家价（卖家价是确认那一刻商品的卖家价快照）。
+/// 状态 pending 待结算 | transferred 已转卖家 | voided 作废（账单作废时）。系统只做记录，不碰钱。跟账单 / 商品表没有外键（同上）。
+model ClearanceSellerSettlement {
+  id                String    @id @default(cuid())
+  companyId         String    @map("company_id")
+  billId            String    @map("bill_id")
+  billItemId        String    @unique @map("bill_item_id")
+  /// 卖家（客户账号）
+  sellerId          String    @map("seller_id")
+  productId         String    @map("product_id")
+  qty               Int
+  /// 卖家价快照，萨当整数
+  sellerPriceSatang Int       @map("seller_price_satang")
+  /// 应付卖家 = qty × seller_price_satang，萨当整数
+  amountSatang      Int       @map("amount_satang")
+  /// pending | transferred | voided
+  status            String    @default("pending")
+  /// 谁标的「已转卖家」、什么时候（撤销后清空，审计里留着）
+  transferredBy     String?   @map("transferred_by")
+  transferredAt     DateTime? @map("transferred_at")
+  voidedAt          DateTime? @map("voided_at")
+  voidReason        String?   @map("void_reason")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@index([companyId, sellerId, createdAt])
+  @@index([companyId, status, createdAt])
+  @@index([billId])
+  @@map("clearance_seller_settlements")
+}
+
+/// 尾货举报（2026-12-18 第 99 轮，modules/clearance/reports.ts；App 举报按钮第 102 轮）。
+/// 客户举报一件上架中的商品：原因固定几类 + 可选说明（最多 500 字）。同一个客户对同一件商品同时只能有一条 open（迁移里另加了部分唯一索引）。
+/// 状态 open | dismissed 驳回 | actioned 已下架处理。跟商品表没有外键（同上）。
+model ClearanceReport {
+  id         String    @id @default(cuid())
+  companyId  String    @map("company_id")
+  productId  String    @map("product_id")
+  /// 举报人（客户账号）
+  reporterId String    @map("reporter_id")
+  /// prohibited | counterfeit | misleading | offensive | other
+  reason     String
+  note       String?
+  /// open | dismissed | actioned
+  status     String    @default("open")
+  /// 谁处理的、什么时候、处理备注
+  handledBy  String?   @map("handled_by")
+  handledAt  DateTime? @map("handled_at")
+  handleNote String?   @map("handle_note")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  @@index([companyId, status, createdAt])
+  @@index([productId])
+  @@map("clearance_reports")
 }
 
 /// Double H App 尾货「上新」推送：待推送的上新记录（2026-12-15 尾货清仓第 77 轮，modules/clearance/push.ts）。

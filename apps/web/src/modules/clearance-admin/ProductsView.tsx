@@ -7,6 +7,8 @@
  * 被退回的显示退回意见。员工只看到自己发的，有审核权限的人和 admin 看到全部（后端按权限给）；
  * 「是谁发的」只给 admin（后端只给 admin 发人名），有审核权限的员工只看到「我发的」标记。
  * 自己发的点「编辑」进表单（ProductEditor）；别人发的点「查看」看只读详情，有审核权限的人可以在详情里下架。
+ * 第 100 轮：所有员工都有发布和审核权限，都看得到全部商品、都能下架任何一件；admin 能编辑任何员工发的（员工只能编辑自己的）；
+ *   客户上传的谁都不能在后台改内容（只读详情）。列表多一个「来源」标签，可以按来源筛（员工发布 / 客户上传）。
  * 别人改了尾货数据（实时推送「clearance」）时列表自己重拉；晚回来的旧列表不盖新的。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,13 +19,13 @@ import {
 import { subscribeRealtime } from "../../services/realtime";
 import { Modal } from "../../components/admin/agents/agent-ui";
 import { createRequestGate } from "../shared/request-gate";
-import { CLEARANCE_STATUSES, formatSatang, type ClearanceStatus } from "./rules";
+import { CLEARANCE_STATUSES, type ClearanceStatus } from "./rules";
 import type { ClearanceMsgKey } from "./i18n";
 import { ProductEditor } from "./ProductEditor";
-import { ProductDetails, unitLabel } from "./ProductDetails";
+import { PriceCell, ProductDetails } from "./ProductDetails";
 import { notifyClearanceMenu } from "./useClearanceMenu";
 import {
-  ClearanceFrame, ConfirmDialog, ErrorLine, MineTag, StatusBadge, Thumb, ToastLine, btnDanger, btnGhost, btnPrimary, btnSmall, dim,
+  ClearanceFrame, ConfirmDialog, ErrorLine, MineTag, SourceTag, StatusBadge, Thumb, ToastLine, btnDanger, btnGhost, btnPrimary, btnSmall, dim,
   inputStyle, tdStyle, thStyle, type ClearanceCtx,
   note, noteErr, renderNote, type Note,
 } from "./ui";
@@ -44,6 +46,7 @@ function ProductsBody({ ctx }: { ctx: ClearanceCtx }) {
   const [status, setStatus] = useState<ClearanceStatus>("draft");
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
+  const [source, setSource] = useState<"" | "staff" | "seller">("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ClearanceProductList | null>(null);
   const [listError, setListError] = useState<unknown>(null);
@@ -62,14 +65,14 @@ function ProductsBody({ ctx }: { ctx: ClearanceCtx }) {
   const loadList = useCallback(async () => {
     const ticket = gate.begin();
     try {
-      const r = await fetchClearanceProducts({ status, q, page, pageSize: PAGE_SIZE });
+      const r = await fetchClearanceProducts({ status, q, page, pageSize: PAGE_SIZE, source });
       if (!gate.isCurrent(ticket)) return;
       setData(r);
       setListError(null);
     } catch (e) {
       if (gate.isCurrent(ticket)) setListError(e);
     }
-  }, [status, q, page, gate]);
+  }, [status, q, page, source, gate]);
   useEffect(() => { void loadList(); }, [loadList]);
 
   const loadCategories = useCallback(async () => {
@@ -89,9 +92,12 @@ function ProductsBody({ ctx }: { ctx: ClearanceCtx }) {
     try { await work(); } finally { busyRef.current = false; setBusy(""); }
   }, []);
 
-  function open(id: string, mine: boolean) {
+  /** 能进编辑表单：自己发的；admin 还能编辑别的员工发的（客户上传的谁都不行，第 100 轮） */
+  const canEdit = (p: { isMine: boolean; source: string }) => p.source !== "seller" && (p.isMine || isAdmin);
+
+  function open(id: string, editable: boolean) {
     if (busyRef.current) return;
-    if (mine) { setEditing({ id }); return; }
+    if (editable) { setEditing({ id }); return; }
     void run(`open:${id}`, async () => {
       try { setViewing(await fetchClearanceProduct(id)); } catch (e) { setError(note("failed", { action: note("actOpen"), reason: noteErr(e) })); }
     });
@@ -144,6 +150,17 @@ function ProductsBody({ ctx }: { ctx: ClearanceCtx }) {
           <button type="submit" style={btnGhost}>{t("search")}</button>
           {q ? <button type="button" onClick={() => { setQInput(""); setQ(""); setPage(1); }} style={btnGhost}>{t("clearSearch")}</button> : null}
         </form>
+        <select
+          data-source-filter
+          aria-label={t("colSource")}
+          value={source}
+          onChange={(e) => { const v = e.target.value; setSource(v === "staff" || v === "seller" ? v : ""); setPage(1); }}
+          style={{ ...inputStyle, width: "auto" }}
+        >
+          <option value="">{t("sourceAll")}</option>
+          <option value="staff">{t("source_staff")}</option>
+          <option value="seller">{t("source_seller")}</option>
+        </select>
         <button type="button" onClick={() => { void loadList(); void loadCategories(); }} style={btnGhost}>{t("refresh")}</button>
       </div>
 
@@ -204,20 +221,20 @@ function ProductsBody({ ctx }: { ctx: ClearanceCtx }) {
                       {p.name}
                       {isReviewer && !isAdmin && p.isMine ? <MineTag t={t} /> : null}
                     </div>
-                    <div style={{ fontSize: 12, color: "var(--t-muted)" }}>{p.categoryName}</div>
+                    <div style={{ fontSize: 12, color: "var(--t-muted)", display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>{p.categoryName}<SourceTag source={p.source} t={t} /></div>
                     {p.rejectComment ? (
                       <div data-row-reject style={{ marginTop: 4, fontSize: 12, color: "var(--c-red-deep)", whiteSpace: "pre-wrap" }}>{t("rejectComment")}{t("colon")}{p.rejectComment}</div>
                     ) : null}
                   </td>
-                  <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{t("pricePerUnit", { price: formatSatang(p.unitPriceSatang), unit: unitLabel(ctx, p.unit) })}</td>
+                  <td style={{ ...tdStyle, whiteSpace: "nowrap" }}><PriceCell ctx={ctx} p={p} /></td>
                   <td style={{ ...tdStyle, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{p.stock.toLocaleString("en-US")}</td>
                   <td style={{ ...tdStyle, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{p.frozenQty.toLocaleString("en-US")}</td>
                   <td style={{ ...tdStyle, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{p.viewCount.toLocaleString("en-US")}</td>
                   <td style={tdStyle}><StatusBadge status={p.status} t={t} /></td>
                   {isAdmin ? <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{p.createdByName ?? ""}<div style={{ fontSize: 11, color: "var(--t-muted)" }}>{p.createdBy}</div></td> : null}
                   <td style={tdStyle}>
-                    <button type="button" data-open={p.id} onClick={() => open(p.id, p.isMine)} disabled={isBusy} style={dim(btnSmall, isBusy)}>
-                      {busy === `open:${p.id}` ? t("loading") : p.isMine ? t("edit") : t("view")}
+                    <button type="button" data-open={p.id} onClick={() => open(p.id, canEdit(p))} disabled={isBusy} style={dim(btnSmall, isBusy)}>
+                      {busy === `open:${p.id}` ? t("loading") : canEdit(p) ? t("edit") : t("view")}
                     </button>
                   </td>
                 </tr>
@@ -245,6 +262,7 @@ function ProductsBody({ ctx }: { ctx: ClearanceCtx }) {
           </div>
           <ErrorLine text={show(error)} />
           <ToastLine text={show(toast)} onClose={() => setToast(null)} />
+          {viewing.source === "seller" ? <div data-seller-readonly style={{ marginBottom: 10, padding: "8px 12px", borderRadius: 8, background: "var(--s-alt)", color: "var(--t-muted)", fontSize: 13 }}>{t("sellerReadonly")}</div> : null}
           <ProductDetails ctx={ctx} item={viewing} />
         </Modal>
       ) : null}

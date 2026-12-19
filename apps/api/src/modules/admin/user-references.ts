@@ -127,6 +127,12 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   // 2026-12-16 工厂货源运费估算（第 95 轮）：估算运价表、时效最后谁改的（只有管理员号会有行）
   ["sourcing_freight_rates", "updated_by"],
   ["sourcing_freight_transit", "updated_by"],
+  // 2026-12-18 尾货客户上传（第 99 轮）：待审改动谁提交的（客户）/ 谁审的；卖家结算谁标的「已转卖家」；举报谁处理的
+  //   （商品的 seller_id、举报的 reporter_id 也记客户号，但名字不像记账号的列、schema 推不出来，而且只会是客户号，员工号改客户号的检查用不上）
+  ["clearance_product_revisions", "submitted_by"],
+  ["clearance_product_revisions", "reviewed_by"],
+  ["clearance_seller_settlements", "transferred_by"],
+  ["clearance_reports", "handled_by"],
 ];
 
 /** 大段文字 / JSON 里出现过 "号"（带双引号，跟 JSON.stringify 一样）就算用过 */

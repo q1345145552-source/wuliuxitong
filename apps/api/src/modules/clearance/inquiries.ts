@@ -32,6 +32,7 @@ import {
   parsePaging, safeImageUrl, writeClearanceAudit, type ClearanceActor, type InquiryStatus, type Parsed, type Tx,
 } from "./common";
 import { getFrozenQuantities, getFrozenQuantity } from "./products";
+import { sellerVisibilityWhere } from "./visibility";
 import { notifyInquiriesExpired, notifyInquiryCancelled, notifyInquiryReply } from "./push";
 
 /* ══════════════════════════ 常量和提示 ══════════════════════════ */
@@ -373,10 +374,13 @@ export async function createInquiry(actor: InquiryActor, input: { productId: str
     const now = new Date();
     const expired = await expireDueForProduct(tx, actor.companyId, input.productId, now);
     const p = await tx.clearanceProduct.findFirst({
-      where: { id: input.productId, companyId: actor.companyId, status: "listed", deletedAt: null },
-      select: { id: true, name: true, stock: true, minOrderQty: true },
+      // 第 99 轮：卖家账号停用的商品当没有
+      where: { id: input.productId, companyId: actor.companyId, status: "listed", deletedAt: null, ...(await sellerVisibilityWhere(tx, actor.companyId)) },
+      select: { id: true, name: true, stock: true, minOrderQty: true, sellerId: true },
     });
     if (!p) throw new BusinessError(MSG.productNotFound, 404, "NOT_FOUND");
+    // 第 99 轮：卖家不能给自己上传的商品提交询单
+    if (p.sellerId === actor.userId) throw new BusinessError(MSG.selfInquiry);
     const dup = await tx.clearanceInquiry.findFirst({
       where: { companyId: actor.companyId, clientId: actor.userId, productId: p.id, status: { in: [...INQUIRY_ACTIVE_STATUSES] }, frozenUntil: { gt: now } },
       select: { id: true },

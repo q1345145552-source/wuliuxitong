@@ -4,6 +4,7 @@
  * 上限和键跟后端 apps/api/src/modules/clearance/common.ts 一致（测试里逐个对）。
  */
 import type { ClearanceMsgKey } from "./messages";
+import { thaiProvinceOf } from "../../../../../packages/shared-types/thai-provinces";
 
 /* ────────────────────────── 跟后端一致的键和上限 ────────────────────────── */
 
@@ -39,6 +40,9 @@ export function isOneOf<T extends string>(list: readonly T[], v: unknown): v is 
  * 「尾货清仓」这一组每一项要什么（menu-config.ts 里的 id）：
  *   商品 = 发布权限；审核 = 审核权限；分类、收款账户 = 只有 admin（员工菜单里本来就没有这两项）；
  *   询单工作台、账单 = 所有员工和管理员（any，第 74 轮）—— 所以这一组从第 74 轮起对所有员工都显示。
+ *   卖家结算、举报 = 所有员工和管理员（第 100 轮；「已转卖家 / 撤销」按钮只给 admin，页面里判）。
+ * 第 100 轮（照工厂货源第 93 轮）：发布、审核权限所有员工都有，不再看勾选 —— canUseClearancePage 里 publish / review 按角色判，
+ * 菜单不用等权限接口回来就直接给（admin、staff 都一样）。
  */
 export type ClearancePageNeed = "publish" | "review" | "admin" | "any";
 export const CLEARANCE_MENU_NEEDS: Readonly<Record<string, ClearancePageNeed>> = {
@@ -48,32 +52,34 @@ export const CLEARANCE_MENU_NEEDS: Readonly<Record<string, ClearancePageNeed>> =
   "admin-func-clearance-inquiries": "any",
   "admin-func-clearance-bills": "any",
   "admin-func-clearance-payment-account": "admin",
+  "admin-func-clearance-settlements": "any",
+  "admin-func-clearance-reports": "any",
   "staff-func-clearance-products": "publish",
   "staff-func-clearance-review": "review",
   "staff-func-clearance-inquiries": "any",
   "staff-func-clearance-bills": "any",
+  "staff-func-clearance-settlements": "any",
+  "staff-func-clearance-reports": "any",
 };
 /** 挂待审核数量小数字的那两项 */
 export const CLEARANCE_REVIEW_MENU_IDS: readonly string[] = ["admin-func-clearance-review", "staff-func-clearance-review"];
 /** 挂「待接单 + 有未读」数量的那两项（第 74 轮） */
 export const CLEARANCE_INQUIRY_MENU_IDS: readonly string[] = ["admin-func-clearance-inquiries", "staff-func-clearance-inquiries"];
+/** 挂「未处理举报」数量的那两项（第 100 轮） */
+export const CLEARANCE_REPORT_MENU_IDS: readonly string[] = ["admin-func-clearance-reports", "staff-func-clearance-reports"];
 
 export type ClearanceAccess = { role: string; perms: ReadonlySet<ClearancePermission> };
 
-export function canUseClearancePage(need: ClearancePageNeed, access: ClearanceAccess): boolean {
+/** 第 100 轮：publish / review 跟 any 一样按角色判（所有员工都有），perms 留着不读 —— 后端每个接口照样再核一次 */
+export function canUseClearancePage(need: ClearancePageNeed, access: Pick<ClearanceAccess, "role"> & Partial<ClearanceAccess>): boolean {
   if (need === "admin") return access.role === "admin";
-  if (need === "any") return access.role === "admin" || access.role === "staff";
-  return access.perms.has(need === "publish" ? "clearance_publish" : "clearance_review");
+  return access.role === "admin" || access.role === "staff";
 }
 
-/**
- * 菜单里要藏掉的尾货项。perms 还没取到（null）：员工先藏掉要权限的几项（询单工作台、账单不用等，直接给）；
- * admin 两项权限本来就全有，不等接口直接全给。
- */
-export function clearanceHiddenMenuIds(role: string | undefined, perms: ReadonlySet<ClearancePermission> | null): string[] {
-  if (role === "admin") return [];
+/** 菜单里要藏掉的尾货项：只按角色（第 100 轮起不用等权限接口）；员工藏分类、收款账户，别的角色全藏 */
+export function clearanceHiddenMenuIds(role: string | undefined): string[] {
   return Object.entries(CLEARANCE_MENU_NEEDS)
-    .filter(([, need]) => need !== "any" ? !perms || !canUseClearancePage(need, { role: role ?? "", perms }) : !canUseClearancePage(need, { role: role ?? "", perms: perms ?? new Set() }))
+    .filter(([, need]) => !canUseClearancePage(need, { role: role ?? "" }))
     .map(([id]) => id);
 }
 
@@ -275,4 +281,92 @@ export function dragItem<T>(list: readonly T[], from: number, to: number): T[] |
   const [it] = next.splice(from, 1);
   next.splice(to, 0, it);
   return next;
+}
+
+/* ────────────────────────── 第 100 轮：对外价、改动对照、结算、举报 ────────────────────────── */
+
+/**
+ * 审核客户上传的商品 / 改动时填的对外价：格式对、大于 0、不超过上限、不低于卖家价（后端也挡）。
+ * 错了返回词条键和占位值；对了返回萨当整数。
+ */
+export function checkListPrice(input: string, sellerPriceSatang: number | null):
+  { ok: true; satang: number } | { ok: false; error: ClearanceMsgKey; vars?: Record<string, string> } {
+  const satang = parseBahtToSatang(input);
+  if (satang === null || satang <= 0) return { ok: false, error: "vListPrice" };
+  if (satang > PRICE_MAX_SATANG) return { ok: false, error: "vListPriceMax" };
+  if (sellerPriceSatang !== null && satang < sellerPriceSatang) return { ok: false, error: "vListPriceBelow", vars: { price: formatSatang(sellerPriceSatang) } };
+  return { ok: true, satang };
+}
+
+/** 差价：对外价 − 卖家价（萨当）和加价百分比（保留一位小数；卖家价没有或 ≤ 0 时百分比是 null）。输入不对返回 null */
+export function priceMarkup(listSatang: number | null, sellerSatang: number | null): { diffSatang: number; pct: string | null } | null {
+  if (listSatang === null || sellerSatang === null) return null;
+  const diff = listSatang - sellerSatang;
+  if (sellerSatang <= 0) return { diffSatang: diff, pct: null };
+  // 整数运算再四舍五入到一位小数，免得 0.1 + 0.2 那种尾巴
+  const tenths = Math.round((diff * 1000) / sellerSatang);
+  const sign = tenths < 0 ? "-" : "";
+  const abs = Math.abs(tenths);
+  return { diffSatang: diff, pct: `${sign}${Math.floor(abs / 10)}.${abs % 10}` };
+}
+
+/** 改动对照里逐栏比的那几项（跟后端 revision-view.ts REVISION_CONTENT_KEYS 一致；测试里对） */
+export const REVISION_FIELD_KEYS = [
+  "name", "specText", "categoryId", "unit", "minOrderQty",
+  "sellerPriceSatang", "locationProvince", "pickupAddress", "pickupContactName", "pickupContactPhone",
+] as const;
+export type RevisionFieldKey = (typeof REVISION_FIELD_KEYS)[number];
+
+/** 两份内容逐栏比：哪几栏不一样（页面高亮用；图片另比） */
+export function revisionDiffKeys(oldF: Partial<Record<RevisionFieldKey, unknown>>, newF: Partial<Record<RevisionFieldKey, unknown>>): RevisionFieldKey[] {
+  const norm = (v: unknown) => (v === undefined || v === "" ? null : v);
+  return REVISION_FIELD_KEYS.filter((k) => norm(oldF[k]) !== norm(newF[k]));
+}
+
+/** 两组图片是不是一样（按地址和顺序） */
+export function sameImageList(a: ReadonlyArray<string | null>, b: ReadonlyArray<string | null>): boolean {
+  return a.length === b.length && a.every((u, i) => u === b[i]);
+}
+
+/**
+ * 改动审核时对外价输入框的默认值和是否必填：
+ *   卖家价变了 → 必须重新填，默认空；没变 → 默认填现在的对外价，可改可不改（不改就不带给后端，沿用原价）。
+ */
+export function revisionListPriceInit(currentListSatang: number, oldSellerSatang: number | null, newSellerSatang: number | null): { required: boolean; initial: string } {
+  const changed = oldSellerSatang !== newSellerSatang;
+  return changed ? { required: true, initial: "" } : { required: false, initial: satangToInput(currentListSatang) };
+}
+
+export const SETTLEMENT_STATUSES = ["pending", "transferred", "voided"] as const;
+export type SettlementStatus = (typeof SETTLEMENT_STATUSES)[number];
+export const SETTLEMENT_MARK_MAX = 100;
+
+/** 勾了哪几条（只算待结算的）、合计多少萨当 —— 确认框里列合计金额 */
+export function settlementSelection(items: ReadonlyArray<{ id: string; status: string; amountSatang: number }>, picked: ReadonlySet<string>): { ids: string[]; totalSatang: number } {
+  const rows = items.filter((r) => picked.has(r.id) && r.status === "pending");
+  return { ids: rows.map((r) => r.id), totalSatang: rows.reduce((sum, r) => sum + r.amountSatang, 0) };
+}
+
+export const REPORT_STATUSES = ["open", "dismissed", "actioned"] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+export const REPORT_REASONS = ["prohibited", "counterfeit", "misleading", "offensive", "other"] as const;
+export const REPORT_HANDLE_NOTE_MAX = 500;
+
+/** 处理举报的备注：必填、最多 500 字（后端也挡） */
+export function checkHandleNote(raw: string): { ok: true; note: string } | { ok: false; error: ClearanceMsgKey } {
+  const note = raw.replace(/\r\n/g, "\n").trim();
+  if (!note) return { ok: false, error: "vHandleNote" };
+  if (charCount(note) > REPORT_HANDLE_NOTE_MAX) return { ok: false, error: "vHandleNoteLong" };
+  return { ok: true, note };
+}
+
+/**
+ * 货在泰国哪个府（packages/shared-types/thai-provinces.ts）：泰语界面显示泰文府名；中文界面显示「泰文府名（英文名）」——
+ * 那份清单只有泰文、英文名，没有中文名，不自己编中文译名免得写错。认不出的键原样显示。
+ */
+export function provinceLabel(lang: "th" | "zh", key: string | null | undefined): string {
+  if (!key) return "";
+  const p = thaiProvinceOf(key);
+  if (!p) return key;
+  return lang === "th" ? p.th : `${p.th}（${p.en}）`;
 }

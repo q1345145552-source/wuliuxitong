@@ -163,6 +163,16 @@ export function MineTag({ t }: { t: ClearanceT }) {
   return <span data-mine style={{ display: "inline-block", marginLeft: 6, padding: "1px 6px", borderRadius: 8, fontSize: 11, background: "var(--c-blue-bg, #e8f0fe)", color: "var(--c-blue)", whiteSpace: "nowrap" }}>{t("mine")}</span>;
 }
 
+/** 来源标签：员工发布 / 客户上传（第 100 轮） */
+export function SourceTag({ source, t }: { source: string; t: ClearanceT }) {
+  const seller = source === "seller";
+  return (
+    <span data-source={source} style={{ display: "inline-block", padding: "1px 6px", borderRadius: 8, fontSize: 11, whiteSpace: "nowrap", background: seller ? "var(--c-amber-bg)" : "var(--s-sunken)", color: seller ? "var(--c-amber-deep)" : "var(--t-muted)" }}>
+      {t(seller ? "source_seller" : "source_staff")}
+    </span>
+  );
+}
+
 export function Thumb({ url, size = 56, alt, onClick }: { url: string | null; size?: number; alt: string; onClick?: () => void }) {
   const box: CSSProperties = { width: size, height: size, borderRadius: 6, overflow: "hidden", background: "var(--s-sunken)", border: "1px solid var(--l-soft)", display: "flex", alignItems: "center", justifyContent: "center", flex: "none", cursor: onClick ? "zoom-in" : undefined, padding: 0 };
   const inner = url
