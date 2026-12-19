@@ -128,8 +128,10 @@ export const SHIPMENT_EXCEPTION_STATUSES: ShipmentStatus[] = [
 ];
 // 转出是独立分支，不能放进柜子推进流程或允许任意跳转的异常名单。
 export const TRANSFER_LOCKED_MESSAGE = "国内仓待转出或已转出的运单不能修改、删除或装柜。仍在仓需继续运输的，请先撤回待转出申请。";
+/** 国内仓待转出 / 已转出（2026-12-20 抽成名单：预装清单候选的查询条件也用它，跟 isOriginTransferStatus 一份口径） */
+export const ORIGIN_TRANSFER_STATUSES = ["originTransferPending", "originTransferred"] as const;
 export function isOriginTransferStatus(status: string | null | undefined): boolean {
-  return status === "originTransferPending" || status === "originTransferred";
+  return (ORIGIN_TRANSFER_STATUSES as readonly string[]).includes(status ?? "");
 }
 
 export const COMPLETED_STATUSES: ShipmentStatus[] = [

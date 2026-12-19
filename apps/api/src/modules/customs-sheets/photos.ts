@@ -66,11 +66,9 @@ export async function copyArchivedPhotos(tx: Tx, from: Scope, to: Scope, imageId
   if (!ids.length) return;
   const have = await tx.customsSheetPhoto.findMany({ where: { ...to, imageId: { in: ids } }, select: { imageId: true } });
   const skip = new Set(have.map(h => h.imageId));
-  for (const imageId of ids) {
-    if (skip.has(imageId)) continue;
-    const row = await tx.customsSheetPhoto.findUnique({
-      where: { companyId_sheetKind_sheetId_imageId: { ...from, imageId } }, select: { content: true },
-    });
-    if (row) await tx.customsSheetPhoto.create({ data: { ...to, imageId, content: row.content }, select: { imageId: true } });
-  }
+  const need = ids.filter(id => !skip.has(id));
+  if (!need.length) return;
+  // 一次读出、一次写入（确认装柜的事务里跑，逐张查写会拖长事务）
+  const rows = await tx.customsSheetPhoto.findMany({ where: { ...from, imageId: { in: need } }, select: { imageId: true, content: true } });
+  if (rows.length) await tx.customsSheetPhoto.createMany({ data: rows.map(r => ({ ...to, imageId: r.imageId, content: r.content })) });
 }

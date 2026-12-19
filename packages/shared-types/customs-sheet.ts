@@ -17,7 +17,11 @@ export const fields = Object.keys(labels) as Field[];
 export type CustomsLine = { id: string } & Record<Field, string>;
 export type BillForm = { id: string; reference: string; lines: CustomsLine[] };
 export type CustomsForm = { date: string; bills: BillForm[] };
-export type Snapshot = { source: CustomsSource; form: CustomsForm };
+/**
+ * omitted：确认装柜时从预装清单带过来、只存了一部分票的那一版（2026-12-20），记下柜里哪几票没带过来（物流子单号）。
+ * 这一版只覆盖柜里的一部分货：查看时要提示、不许导出（dsh 第 2 轮：导出的 Excel 会悄悄少几票）。员工核对后存的新版本没有这个字段。
+ */
+export type Snapshot = { source: CustomsSource; form: CustomsForm; omitted?: string[] };
 /** 一版的抬头。authorName（谁存的）只有超级管理员拿得到（老板 2026-09-15：操作人只给超管看），员工那边接口里就没有这个字段 */
 export type Revision = { version: number; authorName?: string; createdAt: string; note: string };
 /**

@@ -120,6 +120,8 @@ export default function Editor({ kind, id }: { kind: SheetScope["kind"]; id: str
     const stored = await fetchSheet(scope, selected, signal);
     guard();
     if (stored.version !== version || !version || stored.stale) throw Error(goods + "已更新，请重新读取或从历史版本导出");
+    // 从预装清单带过来、只存了一部分票的那一版：导出会少几票，不许导（2026-12-20，dsh 第 2 轮）
+    if (stored.omitted?.length) throw Error("这一版是确认装柜时从预装清单带过来的，缺 " + stored.omitted.length + " 票（" + stored.omitted.join("、") + "），请回到当前资料核对补齐、存成新版本再导出");
     const { buildCustomsWorkbook, toSheetPhoto, templatePath } = await import("./workbook");
     const response = await fetch(templatePath, { signal, cache: "no-store" });
     if (!response.ok) throw Error("报关模板加载失败，请稍后重试");
@@ -151,8 +153,8 @@ export default function Editor({ kind, id }: { kind: SheetScope["kind"]; id: str
         <button disabled={!!busy} onClick={() => navigate(0)}>{readOnly && sheet.editable ? "返回当前版本" : "重新读取"}</button>
         {!readOnly && <button className={s.primary} disabled={!!busy || !form.bills.length || (!dirty && !!version) || (stale && !reviewed)}
           onClick={() => void save()}>保存版本</button>}
-        <button className={s.download} disabled={!!busy || dirty || !version} onClick={() => void download()}
-          title={dirty || !version ? "请先保存版本" : "下载所选版本的整柜清单"}>{totals.draft ? "导出草稿" : "导出 Excel"}</button>
+        <button className={s.download} disabled={!!busy || dirty || !version || !!view.omitted?.length} onClick={() => void download()}
+          title={view.omitted?.length ? "这一版缺几票，请先在当前资料里核对补齐、存成新版本" : dirty || !version ? "请先保存版本" : "下载所选版本的整柜清单"}>{totals.draft ? "导出草稿" : "导出 Excel"}</button>
       </div>
     </div>
     <div className={s.metrics}>
@@ -182,6 +184,10 @@ export default function Editor({ kind, id }: { kind: SheetScope["kind"]; id: str
         ? <>这张预装清单已经确认装柜{sheet.containerNo ? "（柜号 " + sheet.containerNo + "）" : ""}，报关资料已带到柜子里，这里只能看。要改请到{sheet.containerId
           ? <a href={"/staff/container-loading/declaration?id=" + encodeURIComponent(sheet.containerId)}>柜子的报关资料</a> : "柜子的报关资料"}里改。</>
         : "这张预装清单已经取消，报关资料只能看、不能改。"}
+    </div>}
+    {!!view.omitted?.length && <div className={s.attention} role="status">
+      这一版是确认装柜时从预装清单带过来的，只有 {source.bills.length} 票；这几票当时跟清单上存的不一样、没带过来，不在这一版里：{view.omitted.join("、")}。
+      请回到「当前资料」核对补齐、存成新版本再导出。
     </div>}
     {stale && <div className={s.attention} role="alert">
       {goods}已变化。原版本仍在历史中，变动票已按当前货物重新带入，请重新核对：{view.resetBills.join("、") || (preload ? "清单里的运单" : "柜号或装柜日期")}。

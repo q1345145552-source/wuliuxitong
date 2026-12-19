@@ -458,6 +458,7 @@ async function main(): Promise<void> {
       const v1 = await must("GET /staff/customs-sheets", STAFF, undefined, { id: r.containerId, version: "1" });
       assert.deepEqual(v1.source.bills.map((b: Row) => b.shipmentNo), [`${single.trackingNo}-1`], "第 1 版只存带过来的那票");
       assert.doesNotThrow(() => parseForm(v1.source, v1.form), "第 1 版整份要过得了存版本的校验");
+      assert.deepEqual(v1.omitted, [`${multi.trackingNo}-1`], "第 1 版记下缺哪几票（查看时提示、不许导出）");
       assert.equal(v1.form.bills[0].lines[0].material, "棉");
       assert.match(v1.history[0].note, /带入 1 票.*没带过来/);
       const now = await must("GET /staff/customs-sheets", STAFF, undefined, { id: r.containerId });
@@ -471,6 +472,34 @@ async function main(): Promise<void> {
       v2form.bills[mi].lines[0].boxes = "5";
       const v2 = await must("POST /staff/customs-sheets/save", STAFF, { form: v2form, note: "核对过", baseVersion: 1, sourceHash: now.sourceHash, reviewed: true }, { id: r.containerId });
       assert.deepEqual([v2.version, v2.stale], [2, false]);
+    });
+
+    await test("C10 确认装柜等锁有头（数据库自己的等锁上限，Prisma 的时限打断不了等锁的那一句）：别的事务一直锁着清单里的一票，确认装柜几秒内回 409、一票不装，不会拖过 nginx 的 60 秒（dsh 第 2 轮必须修）", async () => {
+      const x = await seed({ pieces: 2 }); const y = await seed({ pieces: 2 });
+      const pre = await newPreload();
+      await put(pre.id, [{ trackingNo: x.trackingNo }, { trackingNo: y.trackingNo }]);
+      const no = uniq("BOX");
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      // 最多锁 20 秒就自己放：没有等锁上限时确认装柜会一直等，这里让它变成「等了 20 秒」的红灯，而不是把整个测试卡死
+      const deadline = setTimeout(() => release(), 20_000);
+      const hold = prisma.$transaction(async (tx: any) => {
+        await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${y.id} FOR UPDATE`;
+        await gate;
+      }, { timeout: 60_000 });
+      await new Promise((r) => setTimeout(r, 200));
+      const t0 = Date.now();
+      const r = await call("POST /staff/container-preloads/confirm", STAFF, { containerNo: no }, { id: pre.id });
+      const waited = Date.now() - t0;
+      clearTimeout(deadline);
+      release();
+      await hold;
+      assert.equal(r.status, 409, r.message);
+      assert.match(r.message, /等了太久，本次没有装柜/);
+      assert.ok(waited < 15_000, `等了 ${waited} 毫秒才回`);
+      assert.equal(await pm.container.count({ where: { containerNo: no } }), 0);
+      assert.deepEqual([await pkg(x.id), await pkg(y.id)], [2, 2]);
+      assert.equal((await pm.containerPreload.findUnique({ where: { id: pre.id } })).status, "open");
     });
 
     await test("C7 报关资料保存撞上同时在改这张清单（RepeatableRead 锁到刚被别人改过的行）：回 409 请重新读取，不是 500（dsh 第 1 轮）", async () => {

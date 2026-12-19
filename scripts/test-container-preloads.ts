@@ -138,14 +138,28 @@ check("W4 白底按钮照全站规矩在 style 里写明白底（不写会被 gl
   assert.match(page, /const WHITE = \{ background: "var\(--white\)" \} as const;/);
 });
 
-check("W5 确认装柜：后台事务最多 50 秒、等连接最多 5 秒（线上 nginx 60 秒断开前一定回话），超时翻成「已撤回一票没装」；前端不走 30 秒就掐断的 apiRequest，等到 75 秒", () => {
+check("W5 确认装柜的时限：等连接 3 秒 + 事务 40 秒 + 数据库自己的等锁 5 秒 / 单句 10 秒（Prisma 打断不了等锁的那一句），线上 nginx 60 秒断开前一定回话；P2028 / P2024 回查清单按真实结果说话；前端不走 30 秒就掐断的 apiRequest，等到 75 秒", () => {
   const fn = svc.slice(svc.indexOf("export async function confirmPreload"));
   assert.doesNotMatch(fn, /apiRequest\(/);
   assert.match(fn, /setTimeout\(\(\) => controller\.abort\(\), 75_000\)/);
   assert.match(fn, /别直接再点一次/);
-  assert.match(api, /\}, \{ timeout: 50_000, maxWait: 5_000 \}\);/);
-  assert.match(api, /e\.code === "P2028"/);
+  assert.match(api, /const CONFIRM_TX = \{ maxWait: 3_000, timeout: 40_000 \} as const;/);
+  assert.match(api, /\}, CONFIRM_TX\);/);
+  assert.match(api, /SET LOCAL lock_timeout = '5s'/);
+  assert.match(api, /SET LOCAL statement_timeout = '10s'/);
+  const tx = api.slice(api.indexOf("const result = await prisma.$transaction(async (tx) => {"));
+  assert.match(tx, /^const result = await prisma\.\$transaction\(async \(tx\) => \{\n\s+await limitWaits\(tx\);\n\s+const p = await lockOpenPreload/, "等锁上限要在第一把锁之前设");
+  assert.match(api, /e\.code === "P2028" \|\| e\.code === "P2024"/);
+  assert.match(api, /if \(now\?\.status === "loaded"\)/, "回查到已装好就说已装好");
   assert.match(api, /已经全部撤回、一票都没装/);
+});
+
+check("W11 从预装清单带过来、只存了一部分票的那一版：查看时提示缺哪几票、导出按钮锁住、导出时再挡一次", () => {
+  const editor = read("apps/web/src/modules/customs-sheets/Editor.tsx");
+  assert.match(editor, /if \(stored\.omitted\?\.length\) throw Error\(/);
+  assert.match(editor, /disabled=\{!!busy \|\| dirty \|\| !version \|\| !!view\.omitted\?\.length\}/);
+  assert.match(editor, /\{!!view\.omitted\?\.length && <div className=\{s\.attention\}/);
+  assert.match(read("apps/api/src/modules/customs-sheets/carry-over.ts"), /reset\.length \? \{ source: part, form, omitted: reset \} : \{ source: part, form \}/);
 });
 
 check("W6 装柜管理：直接装柜回来的预装清单提醒收起来、留在页面上（员工点了才关），有入口去预装柜清单", () => {
@@ -196,7 +210,10 @@ check("W9 dsh 第 1 轮的前端几处：确认时带上屏幕上的清单；候
 
 check("W10 候选在查询里就按清单的海陆运筛（运单没写看订单的）、不列转出中的（跟 shipmentProblem 一个口径）", () => {
   const cand = api.slice(api.indexOf('app.get("/staff/container-preloads/candidates"'), api.indexOf('app.post("/staff/container-preloads/items"'));
-  assert.match(cand, /"originTransferPending", "originTransferred"/);
+  assert.match(cand, /"pendingInbound", \.\.\.ORIGIN_TRANSFER_STATUSES\]/, "转出状态用共用名单，不另抄一份（dsh 第 2 轮）");
+  const status = read("packages/shared-types/shipment-status.ts");
+  assert.match(status, /export const ORIGIN_TRANSFER_STATUSES = \["originTransferPending", "originTransferred"\] as const;/);
+  assert.match(status, /return \(ORIGIN_TRANSFER_STATUSES as readonly string\[\]\)\.includes\(status \?\? ""\);/, "isOriginTransferStatus 也认这一份");
   assert.match(cand, /\{ OR: \[\{ transportMode: p\.transportMode \}, \{ transportMode: null, order: \{ transportMode: p\.transportMode \} \}\] \}/);
   assert.match(cand, /filter\(\(s\) => !shipmentProblem\(factsOf\(s\), p\.transportMode\)\)/, "查询之后照样再用同一个判断过一遍");
 });

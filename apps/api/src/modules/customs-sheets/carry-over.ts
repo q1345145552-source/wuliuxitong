@@ -82,7 +82,7 @@ export async function carryCustomsToContainer(tx: Tx, args: {
     ? `；这几票货跟清单上存的不一样、没带过来，打开柜子的报关资料会列出来请核对：${reset.slice(0, 10).join("、")}${reset.length > 10 ? ` 等 ${reset.length} 票` : ""}`
     : "";
   const note = parseNote((head + tail).slice(0, 300), true);
-  const snapshot: Snapshot = { source: part, form };
+  const snapshot: Snapshot = reset.length ? { source: part, form, omitted: reset } : { source: part, form };
   await tx.customsSheetRevision.create({
     data: {
       ...to, version: 1, sourceHash: digest(part), authorId: args.author.userId,
