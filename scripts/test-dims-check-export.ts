@@ -29,13 +29,15 @@ type DimsCheckModule = {
   buildDimsCheckBlocks: (items: ReadonlyArray<DimsCheckSourceItem>) => DimsCheckBlock[];
   dimsCheckFileName: (blocks: ReadonlyArray<DimsCheckBlock>, today: string) => string;
   writeDimsCheckWorkbook: (blocks: ReadonlyArray<DimsCheckBlock>) => Promise<Uint8Array>;
-  downloadDimsCheckWorkbook: (items: ReadonlyArray<DimsCheckSourceItem>, today: string) => Promise<{ shipments: number; lines: number; fileName: string }>;
+  downloadDimsCheckWorkbook: (items: ReadonlyArray<DimsCheckSourceItem>, today: string) => Promise<{ shipments: number; lines: number; fileName: string; skipped: number }>;
+  prepareDimsCheck: (items: ReadonlyArray<DimsCheckSourceItem>) => { blocks: DimsCheckBlock[]; skipped: number };
 };
 let mod: DimsCheckModule;
 const buildDimsCheckBlocks = (items: ReadonlyArray<DimsCheckSourceItem>) => mod.buildDimsCheckBlocks(items);
 const dimsCheckFileName = (blocks: ReadonlyArray<DimsCheckBlock>, today: string) => mod.dimsCheckFileName(blocks, today);
 const writeDimsCheckWorkbook = (blocks: ReadonlyArray<DimsCheckBlock>) => mod.writeDimsCheckWorkbook(blocks);
 const downloadDimsCheckWorkbook = (items: ReadonlyArray<DimsCheckSourceItem>, today: string) => mod.downloadDimsCheckWorkbook(items, today);
+const prepareDimsCheck = (items: ReadonlyArray<DimsCheckSourceItem>) => mod.prepareDimsCheck(items);
 
 let pass = 0;
 let failCount = 0;
@@ -141,6 +143,24 @@ async function readBack(bytes: Uint8Array) {
 
 const mergedRanges = (ws: ExcelJS.Worksheet) => ((ws as unknown as { model: { merges: string[] } }).model.merges ?? []).slice().sort();
 
+check("A7 国内仓待转出 / 已转出的票不进核对表（发给客户的表里没有状态列，这两种不归我们运了）；挑出来全是这两种就报错、不出空表", () => {
+  const [first] = sample();
+  const items = [
+    { ...first, trackingNo: "OT-KEEP", currentStatus: "inWarehouseCN" },
+    { ...first, trackingNo: "OT-PENDING", currentStatus: "originTransferPending" },
+    { ...first, trackingNo: "OT-DONE", currentStatus: "originTransferred" },
+    { ...first, trackingNo: "OT-OLD" }, // 没带状态的老写法照旧进
+  ];
+  const { blocks, skipped } = prepareDimsCheck(items);
+  assert.deepEqual(blocks.map((b) => b.trackingNo).sort(), ["OT-KEEP", "OT-OLD"]);
+  assert.equal(skipped, 2);
+  assert.throws(() => prepareDimsCheck(items.slice(1, 3)), /待转出 \/ 已转出/);
+  // 两个页面导出成功的提示里写清没放进去几张（不悄悄少）
+  for (const file of ["apps/web/src/app/staff/page.tsx", "apps/web/src/app/admin/page.tsx"]) {
+    assert.match(read(file), /done\.skipped \? `；待转出 \/ 已转出的 \$\{done\.skipped\} 张不进核对表，没放进去` : ""/, `${file} 成功提示没写没放进去几张`);
+  }
+});
+
 check("B1 表头：15 列、顺序照同事那张（去掉「比重」）；宋体 11、居中、细边框、浅粉底；列宽、行高 30", async () => {
   const { ws } = await readBack(await writeDimsCheckWorkbook(buildDimsCheckBlocks(sample())));
   const headers = (ws.getRow(1).values as unknown[]).slice(1);
@@ -228,12 +248,21 @@ check("C1 真跑下载：生成文件、按北京日期命名（一个唛头就�
   try {
     const one = sample().filter((s) => s.clientId === "ZZ-7796");
     const done = await downloadDimsCheckWorkbook(one, beijingToday());
-    assert.deepEqual(done, { shipments: 3, lines: 5, fileName: `核对表_ZZ-7796_${beijingToday()}.xlsx` });
+    assert.deepEqual(done, { shipments: 3, lines: 5, fileName: `核对表_ZZ-7796_${beijingToday()}.xlsx`, skipped: 0 });
     assert.deepEqual(files, [`核对表_ZZ-7796_${beijingToday()}.xlsx`]);
     assert.equal(blobs[0].type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     const { ws } = await readBack(new Uint8Array(await blobs[0].arrayBuffer()));
     assert.deepEqual([ws.getCell("A2").value, ws.getCell("A3").value, ws.getCell("A5").value], ["YW0002007", "YW0002008", "YW0002099"]);
     assert.deepEqual(revoked, ["blob:dims-check"], "下载链接用完要收回");
+    // 真下载也挡转出的票：混进待转出 / 已转出的两张，回报 skipped 2、表里没有这两个单号；全是这两种就报错、不下载（2026-12-19 补审）
+    const mixed = [...one, { ...one[0], trackingNo: "OT-TP", currentStatus: "originTransferPending" }, { ...one[0], trackingNo: "OT-TD", currentStatus: "originTransferred" }];
+    const withSkipped = await downloadDimsCheckWorkbook(mixed, beijingToday());
+    assert.deepEqual(withSkipped, { shipments: 3, lines: 5, fileName: `核对表_ZZ-7796_${beijingToday()}.xlsx`, skipped: 2 });
+    const back = await readBack(new Uint8Array(await blobs[1].arrayBuffer()));
+    const column = Array.from({ length: 30 }, (_, i) => String(back.ws.getCell(`A${i + 1}`).value ?? ""));
+    assert.ok(!column.includes("OT-TP") && !column.includes("OT-TD"), "转出的票不能进表");
+    await assert.rejects(downloadDimsCheckWorkbook(mixed.slice(-2), beijingToday()), /待转出 \/ 已转出/);
+    assert.equal(files.length, 2, "全是转出的票就不下载");
   } finally {
     if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument); else Reflect.deleteProperty(globalThis, "document");
     if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow); else Reflect.deleteProperty(globalThis, "window");

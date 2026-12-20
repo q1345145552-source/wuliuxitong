@@ -22,6 +22,7 @@
  */
 import type { Alignment, Borders, Font, Row } from "exceljs";
 import { cargoTypeLabel } from "../../../../../packages/shared-types/cargo-type";
+import { isOriginTransferStatus } from "../../../../../packages/shared-types/shipment-status";
 import type { OrderProductItem } from "../../services/business-api";
 import { transportModeLabel } from "../staff/utils";
 import { totalPackageCountOf, totalVolumeOf } from "./ShipmentTableGrid";
@@ -40,6 +41,8 @@ export interface DimsCheckSourceItem {
   volumeM3?: number | null;
   totalVolumeM3?: number | null;
   products?: OrderProductItem[] | null;
+  /** 运单状态：待转出 / 已转出的不进核对表（见 prepareDimsCheck）。 */
+  currentStatus?: string | null;
 }
 
 export interface DimsCheckLine {
@@ -267,14 +270,24 @@ function saveBytes(bytes: Uint8Array, fileName: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-/** 页面点「导出核对表」：生成并下载，回报导了几张单、几行 */
+/**
+ * 挑进核对表的运单：国内仓待转出 / 已转出的不放（2026-12-19 补审：核对表是发给客户核对尺寸的，表里没有状态列，
+ * 这两种票不归我们运了，放进去客户会以为还照常运、照计费体积收）。一张都不剩就报错，不出空表。
+ */
+export function prepareDimsCheck(items: ReadonlyArray<DimsCheckSourceItem>): { blocks: DimsCheckBlock[]; skipped: number } {
+  const kept = items.filter((item) => !isOriginTransferStatus(item.currentStatus ?? ""));
+  if (kept.length === 0 && items.length > 0) throw new Error("挑出来的都是待转出 / 已转出的票，这两种不进核对表");
+  return { blocks: buildDimsCheckBlocks(kept), skipped: items.length - kept.length };
+}
+
+/** 页面点「导出核对表」：生成并下载，回报导了几张单、几行、几张待转出 / 已转出的没放进去 */
 export async function downloadDimsCheckWorkbook(
   items: ReadonlyArray<DimsCheckSourceItem>,
   today: string,
-): Promise<{ shipments: number; lines: number; fileName: string }> {
-  const blocks = buildDimsCheckBlocks(items);
+): Promise<{ shipments: number; lines: number; fileName: string; skipped: number }> {
+  const { blocks, skipped } = prepareDimsCheck(items);
   const bytes = await writeDimsCheckWorkbook(blocks);
   const fileName = dimsCheckFileName(blocks, today);
   saveBytes(bytes, fileName);
-  return { shipments: blocks.length, lines: blocks.reduce((n, b) => n + b.lines.length, 0), fileName };
+  return { shipments: blocks.length, lines: blocks.reduce((n, b) => n + b.lines.length, 0), fileName, skipped };
 }
