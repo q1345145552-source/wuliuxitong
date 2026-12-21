@@ -87,7 +87,6 @@ import {
   type AdminAiSessionMemoryItem,
   type AdminAiKnowledgeGapItem,
   fetchAdminOpsOverview,
-  updateShippingConfig,
   fetchShippingConfig,
   // 员工端共享功能
   uploadStaffOrderProductImage,
@@ -1637,8 +1636,9 @@ export default function AdminHomePage() {
     // 进到「尾端派送」不点那个框，列表就一直是空的，看起来像没数据。
     // 改成进这个页面就连派送单一起加载。
     if (activeSection === "lastmile") { loadLastmileOrders(); void loadLmShipments(); }
+    // 原来还跟着 clientList 变：那是给「运费配置 → 客户价格管理」进来就拉价格用的，2026-12-21 那块删了，尾端派送不看客户名单
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSection, clientList]);
+  }, [activeSection]);
 
   // 【审查问题 5】充值审核的状态筛选原来写在 onClick 里：
   // setRechargeStatusFilter(s) 之后紧接着 setTimeout(loadRecharges, 0)，

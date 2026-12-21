@@ -53,11 +53,11 @@ async function main() {
     assert.ok(cfg.includes("只用在员工「运单管理 → 导出 Excel」的「计费体积」那一列") && cfg.includes("运费由财务系统算，这里不影响收多少钱"), "低消的说明没换");
     assert.ok(!cfg.includes("按低消计算运费"), "说明里还写着「按低消计算运费」（物流系统不算运费）");
     const admin = code("apps/web/src/app/admin/page.tsx");
-    for (const gone of ["fetchAdminShippingRates", "fetchClientShippingConfig", "saveClientShippingConfig", "loadRates", "rateItems", "rateDefaults", "loadClientPrices", "DEFAULT_SHIPPING_PRICES"]) {
+    for (const gone of ["fetchAdminShippingRates", "fetchClientShippingConfig", "saveClientShippingConfig", "loadRates", "rateItems", "rateDefaults", "loadClientPrices", "DEFAULT_SHIPPING_PRICES", "onRatesReload", "clientMinVolumeDisabled"]) {
       assert.ok(!admin.includes(gone), `超管页还有「${gone}」`);
     }
     assert.match(admin, /<ShippingConfig\s+visible=\{activeSection === "shipping-config"\}[\s\S]{0,400}?onToast=\{setToast\}\s*\/>/, "超管页没接上运费配置（低消）");
-    assert.ok(admin.includes("fetchShippingConfig"), "超管页不再读低消了");
+    assert.match(admin, /fetchShippingConfig\(\)\.then\(/, "超管页不再读低消了（要真调用，不是只留 import）");
   });
 
   await check("R3 前台接口函数、没人调的算钱函数、默认运费常量都删干净；员工导出照旧读低消", () => {
@@ -71,7 +71,8 @@ async function main() {
     assert.ok(!billing.includes("export function calcOrderAmountCny"), "没人调的算钱函数还在");
     assert.match(billing, /export function formatCny\(/, "formatCny 被一起删了（别处还在用）");
     assert.ok(!exists("packages/shared-types/constants.ts"), "默认运费常量文件还在");
-    assert.ok(read("apps/web/src/app/staff/page.tsx").includes("await fetchShippingConfig()"), "员工导出不再读低消了");
+    assert.ok(code("apps/web/src/app/staff/page.tsx").includes("await fetchShippingConfig()"), "员工导出不再读低消了");
+    assert.ok(!read("apps/web/src/app/globals.css").includes(".client-price-row"), "「客户价格管理」那一行的样式还在");
     assert.ok(!code("apps/api/prisma/seed.ts").includes("pricingRule"), "种子数据还在造计费规则");
   });
 

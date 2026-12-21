@@ -235,7 +235,7 @@ const API_ALLOW: Allow[] = [
   { file: "apps/api/src/modules/orders/routes.ts", re: /^clientName: o\.client\?\.name \?\? null,$/, why: "员工预报单列表（搜索）" },
   { file: "apps/api/src/modules/consolidation/routes.ts", re: /^clientName: (?:t|task)\.client\.name,$/, why: "普通版集货员工 / 超管接口（搜索）" },
   { file: "apps/api/src/modules/admin-ops/routes.ts", re: /^clientName: order\?\.client\?\.name \?\? null,$/, why: "尾端派送列表（搜索）" },
-  { file: "apps/api/src/modules/shipping-config/routes.ts", re: /^customerName: null as string \| null,$/, why: "运费配置：恒为空，没发名字" },
+  // 运费配置原来那条「customerName: null」（恒为空）：2026-12-21「客户价格管理」连接口一起删了，这里也拿掉，免得以后放行
   // 对接海外仓财务系统（2026-11-04）：字段名沿用两边约定（修改清单 5.4），值一律是唛头，客户名字不出物流系统
   { file: "apps/api/src/modules/finance-link/views.ts", re: /^(clientName\?: string;|if \(isAgent\) item\.clientName = row\.clientId;)$/, why: "财务系统对接：字段名沿用约定，值是唛头" },
   // 给财务系统2 的只读接口（2026-11-19）：约定 2.7 客户名单带 name（老板 2026-11-19 定：只在财务新建客户档案时带过去参考，客户主要认唛头），
@@ -252,7 +252,6 @@ const API_MAX_PER_FILE: Record<string, number> = {
   "apps/api/src/modules/orders/routes.ts": 1,
   "apps/api/src/modules/consolidation/routes.ts": 3,
   "apps/api/src/modules/admin-ops/routes.ts": 1,
-  "apps/api/src/modules/shipping-config/routes.ts": 1,
   "apps/api/src/modules/finance-link/views.ts": 2,
   "apps/api/src/modules/finance2/views.ts": 2,
   "apps/api/src/modules/clearance/products.ts": 1,

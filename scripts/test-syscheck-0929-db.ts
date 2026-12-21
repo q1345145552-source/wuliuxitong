@@ -98,6 +98,7 @@ async function main(): Promise<void> {
     await pm.whrConsolidationPlanCustomer.deleteMany({ where: { planId: { in: planIds } } });
     await pm.whrConsolidationPlan.deleteMany({ where: { id: { in: planIds } } });
     await pm.clientAddress.deleteMany({ where: { companyId: CO } });
+    await pm.pricingRule.deleteMany({ where: { companyId: CO } }); // 表还在，老版本 S10 跑过会留旧价格行，照旧清掉
     await pm.consolidationBalanceLedger.deleteMany({ where: { companyId: CO } });
     await pm.clientWalletAccount.deleteMany({ where: { companyId: CO } });
     await pm.auditLog.deleteMany({ where: { companyId: CO } });
