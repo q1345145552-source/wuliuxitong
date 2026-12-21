@@ -5,7 +5,9 @@
  *   · 「不要这几列」：运单状态、收货地址、柜号、产品数量（他在表里框出来的 4 列，问了回「对」）；
  *   · 「一个运单不同的产品怎么分」→ 一种产品一行；「你把运单号那些合并成一格就好了，那些重复的信息」：
  *     整票的信息（运单号、客户、运输方式、总件数、总重量、总体积、计费体积……）同一票几行合并成一格；
- *     产品自己的（品名、货型、件数、长宽高、单件重量、国内单号）一行写一行的。
+ *     产品自己的（品名、货型、件数、长宽高、单件重量、国内单号）一行写一行的；
+ *   · 「然后，好像导出来的单子没唛头」→「不需要客户名字，只要唛头就可以了」：原来的「归属用户」（写客户名字，9-18 老板说保留名字）
+ *     改成「唛头」、只写唛头（客户账号），同一个位置。
  * 只改员工这一份；超管「导出 Excel」没动（老板没说要改，按建议先不动）。
  *
  * 整票的数跟原来一样：件数 / 重量 / 体积用 totalPackageCountOf / totalWeightOf / totalVolumeOf（拆过柜的父单按整票，不是剩余量，
@@ -24,7 +26,7 @@ import { knownPackageCount, totalPackageCountOf, totalVolumeOf, totalWeightOf } 
 /** 导出要用到的运单字段（员工运单列表 /staff/shipments 的那一行）。 */
 export type WaybillExcelItem = Pick<
   ShipmentItem,
-  | "trackingNo" | "itemName" | "cargoType" | "clientName" | "clientId" | "receivableAmountCny" | "receivableCurrency"
+  | "trackingNo" | "itemName" | "cargoType" | "clientId" | "receivableAmountCny" | "receivableCurrency"
   | "transportMode" | "shipDate" | "arrivedAt" | "packageCount" | "totalPackageCount" | "weightKg" | "totalWeightKg"
   | "volumeM3" | "totalVolumeM3" | "warehouseId" | "domesticTrackingNo" | "orderId" | "currentStatus" | "updatedAt" | "products"
 >;
@@ -37,7 +39,7 @@ export const WAYBILL_EXCEL_COLUMNS = [
   { key: "trackingNo", header: "运单号", level: "waybill", width: 16 },
   { key: "itemName", header: "品名", level: "product", width: 22 },
   { key: "cargo", header: "货型", level: "product", width: 9 },
-  { key: "client", header: "归属用户", level: "waybill", width: 14 },
+  { key: "mark", header: "唛头", level: "waybill", width: 14 },
   { key: "receivable", header: "加收金额", level: "waybill", width: 11 },
   { key: "transport", header: "运输方式", level: "waybill", width: 9 },
   { key: "shipDate", header: "发货时间", level: "waybill", width: 12 },
@@ -82,7 +84,8 @@ function waybillCells(item: WaybillExcelItem, minVolumeMap: Readonly<Record<stri
   const volume = totalVolumeOf(item);
   return {
     trackingNo: item.trackingNo ?? "-",
-    client: item.clientName ?? item.clientId ?? "-",
+    // 只写唛头（= 客户账号），不写客户名字（2026-12-21 老板「不需要客户名字，只要唛头就可以了」，改掉 9-18 那条「归属用户保留名字」）
+    mark: item.clientId ?? "-",
     receivable: item.receivableAmountCny != null ? `${item.receivableCurrency === "THB" ? "THB" : "CNY"} ${item.receivableAmountCny}` : "0",
     transport: transportModeLabel(item.transportMode),
     shipDate: item.shipDate ?? formatDateTime(item.arrivedAt, "-"),

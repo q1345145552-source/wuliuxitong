@@ -1,6 +1,7 @@
 /**
  * 员工「运单管理 → 导出 Excel」（运单列表_日期.xlsx）的样子（2026-12-21 老板看了 11 月义乌仓导出来的表）：
  *   · 「不要这几列」：运单状态、收货地址、柜号、产品数量 —— 4 列都没了；
+ *   · 「不需要客户名字，只要唛头就可以了」：原来的「归属用户」（客户名字）换成「唛头」，只写唛头，整张表不读客户名字；
  *   · 「一个运单不同的产品怎么分」→ 一种产品一行；「你把运单号那些合并成一格就好了，那些重复的信息」：
  *     整票的（运单号、客户、加收金额、运输方式、发货时间、总件数、总重量、总体积、计费体积、所属仓库、到仓日期、可编辑、更新时间）
  *     同一票几行合并成一格、值只写在第一行；产品自己的（品名、货型、件数、长宽高、单件重量、国内单号）一行写一行的；
@@ -37,10 +38,10 @@ async function check(name: string, fn: () => void | Promise<void>) {
 
 const MIN = { sea: 0.5, land: 0.3 };
 const HEADERS = [
-  "运单号", "品名", "货型", "归属用户", "加收金额", "运输方式", "发货时间", "总件数", "总重量", "总体积",
+  "运单号", "品名", "货型", "唛头", "加收金额", "运输方式", "发货时间", "总件数", "总重量", "总体积",
   "件数", "长cm", "宽cm", "高cm", "单件重量", "计费体积", "所属仓库", "国内单号", "到仓日期", "可编辑", "更新时间",
 ];
-const WAYBILL_COLS = ["运单号", "归属用户", "加收金额", "运输方式", "发货时间", "总件数", "总重量", "总体积", "计费体积", "所属仓库", "到仓日期", "可编辑", "更新时间"];
+const WAYBILL_COLS = ["运单号", "唛头", "加收金额", "运输方式", "发货时间", "总件数", "总重量", "总体积", "计费体积", "所属仓库", "到仓日期", "可编辑", "更新时间"];
 const col = (h: string) => HEADERS.indexOf(h);
 
 function waybill(extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -66,7 +67,11 @@ async function main() {
   await check("W1 列：去掉运单状态 / 收货地址 / 柜号 / 产品数量，其余照原来的顺序，产品那几格旁边多「件数」「单件重量」", () => {
     const sheet = buildWaybillExcelSheet([waybill()], MIN);
     assert.deepEqual(sheet.headers, HEADERS);
-    for (const gone of ["运单状态", "收货地址", "柜号", "产品数量"]) assert.ok(!sheet.headers.includes(gone), `还有「${gone}」`);
+    for (const gone of ["运单状态", "收货地址", "柜号", "产品数量", "归属用户"]) assert.ok(!sheet.headers.includes(gone), `还有「${gone}」`);
+    // 只要唛头：客户有名字也只写唛头，整张表里找不到名字
+    const named = buildWaybillExcelSheet([waybill({ clientName: "张三有名字", clientId: "ZZ-0009" })], MIN);
+    assert.equal(named.rows[0][col("唛头")], "ZZ-0009");
+    assert.ok(!named.rows.flat().some((v) => String(v).includes("张三有名字")), "表里不该出现客户名字");
     assert.deepEqual(mod.WAYBILL_EXCEL_COLUMNS.filter((c) => c.level === "waybill").map((c) => c.header), WAYBILL_COLS);
     assert.equal(sheet.widths.length, HEADERS.length);
     // 读不到低消配置：列名照旧写明没补
@@ -82,7 +87,7 @@ async function main() {
     assert.deepEqual(sheet.merges, []);
     assert.equal(sheet.waybills, 1);
     assert.deepEqual(sheet.rows[0], [
-      "ZZ-T001", "锂电清洁刷", "普货", "测试客户", "THB 35", "海运", "2026-11-30", 10, 100, 0.3,
+      "ZZ-T001", "锂电清洁刷", "普货", "ZZ-0001", "THB 35", "海运", "2026-11-30", 10, 100, 0.3,
       10, 41, 30, 29, 10, "0.500", "义乌仓", "SF123", "2026-11-30", "是", "2026-12-20 12:10",
     ]);
   });
@@ -253,6 +258,7 @@ async function main() {
     for (const old of ["收货地址: truncateText", "柜号: item.batchNo", "产品数量: item.productQuantity", "运单状态: shipmentStatusZh", "json_to_sheet(rows)"]) {
       assert.ok(!body.includes(old), `员工导出里还有老写法：${old}`);
     }
+    assert.ok(!read("apps/web/src/modules/shipment/waybill-excel-export.ts").includes("clientName"), "员工导出不该再读客户名字（老板 12-21「只要唛头」）");
     const admin = read("apps/web/src/app/admin/page.tsx");
     assert.match(admin, /const exportOrdersToExcel = \(\) => \{/);
     for (const kept of ["审批状态:", "柜号:", "产品数量:"]) assert.ok(admin.includes(kept), `超管导出不该动（${kept}）`);

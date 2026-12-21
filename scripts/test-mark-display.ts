@@ -164,9 +164,7 @@ const WEB_ALLOW: Allow[] = [
   { file: "apps/web/src/modules/shipment/export-filter.ts", re: /^clientName: "",$/, why: "客户端那份没有这一项（客户只看自己的单）" },
 
   // ── 老板点名保留名字的两处（2026-09-18「这两个不要换」）──
-  // 员工运单导出 2026-12-21 搬进 modules/shipment/waybill-excel-export.ts（一种产品一行），「归属用户」照旧写名字
-  { file: "apps/web/src/modules/shipment/waybill-excel-export.ts", re: /^client: item\.clientName \?\? item\.clientId \?\? "-",$/, why: "员工运单导出「归属用户」" },
-  { file: "apps/web/src/modules/shipment/waybill-excel-export.ts", re: /^\| "trackingNo" \| "itemName" \| "cargoType" \| "clientName" \| "clientId" \| "receivableAmountCny" \| "receivableCurrency"$/, why: "员工运单导出要用到哪些字段（类型声明）" },
+  // 员工运单导出「归属用户」原来也在这里保留名字；2026-12-21 老板「不需要客户名字，只要唛头就可以了」改成「唛头」列，不再读名字（modules/shipment/waybill-excel-export.ts）
   { file: "apps/web/src/app/staff/page.tsx", re: /^value=\{item\.clientName \?\? item\.clientId \?\? "—"\}$/, why: "员工运单「运单所属用户」" },
 
   // ── 客户管理页：名字就是在这里给内部看、给内部改的 ──
@@ -230,7 +228,7 @@ const API_ALLOW: Allow[] = [
   { file: "apps/api/src/modules/clearance/products.ts", re: exactLine("seller: row.sellerId ? { id: row.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,"), why: "尾货商品员工端：卖家名字电话（第 99 轮）" },
   { file: "apps/api/src/modules/clearance/settlements.ts", re: exactLine("seller: { id: r.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null },"), why: "卖家结算列表：卖家名字电话（第 99 轮）" },
   { file: "apps/api/src/modules/clearance/reports.ts", re: exactLine("seller: p?.sellerId ? { id: p.sellerId, name: seller?.name ?? null, phone: seller?.phone ?? null } : null,"), why: "举报列表：卖家名字电话（第 99 轮）" },
-  { file: "apps/api/src/modules/shipments/routes.ts", re: /^clientName: r\.order\?\.client\?\.name \?\? undefined,$/, why: "员工运单列表（运单所属用户 / 归属用户 / 搜索）" },
+  { file: "apps/api/src/modules/shipments/routes.ts", re: /^clientName: r\.order\?\.client\?\.name \?\? undefined,$/, why: "员工运单列表（运单所属用户 / 搜索）" },
   { file: "apps/api/src/modules/admin/routes.ts", re: /^clientName: r\.order\?\.client\?\.name \?\? undefined,$/, why: "超管运单列表（搜索）" },
   { file: "apps/api/src/modules/admin/routes.ts", re: /^name: r\.name,$/, why: "客户管理 / 员工管理列表（/admin/users）" },
   { file: "apps/api/src/modules/orders/routes.ts", re: /^clientName: o\.client\?\.name \?\? null,$/, why: "员工预报单列表（搜索）" },
@@ -431,12 +429,14 @@ check("8) 客户自己填的「唛头」原样显示，没被换成账号（2026
   assert.match(staffWhr, /唛头：\{reviewTarget\.prealert\.mark \|\| "-"\}/, "员工仓库版审核弹窗里的唛头被改了");
 });
 
-check("9) 老板说保留名字的两处原样不动：员工运单「运单所属用户」、员工运单导出「归属用户」", () => {
+check("9) 老板说保留名字的那处原样不动：员工运单「运单所属用户」；员工运单导出 12-21 起只写唛头（老板「不需要客户名字，只要唛头就可以了」）", () => {
   const staff = read("apps/web/src/app/staff/page.tsx");
   assert.match(staff, /label="运单所属用户"[\s\S]{0,200}value=\{item\.clientName \?\? item\.clientId \?\? "—"\}/, "「运单所属用户」被改了（老板说这个不换）");
   const staffExport = read("apps/web/src/modules/shipment/waybill-excel-export.ts");
-  assert.match(staffExport, /\{ key: "client", header: "归属用户", level: "waybill"/, "导出「归属用户」这一列没了（老板说这个不换）");
-  assert.match(staffExport, /client: item\.clientName \?\? item\.clientId \?\? "-"/, "导出「归属用户」被改了（老板说这个不换）");
+  assert.match(staffExport, /\{ key: "mark", header: "唛头", level: "waybill"/, "员工运单导出要有「唛头」这一列");
+  assert.match(staffExport, /mark: item\.clientId \?\? "-",/, "员工运单导出的「唛头」要写唛头（客户账号）");
+  assert.ok(!staffExport.includes("clientName"), "员工运单导出不该再读客户名字");
+  assert.ok(!staffExport.includes("归属用户\""), "员工运单导出不该再有「归属用户」这一列");
   assert.ok(staff.includes("buildWaybillExcelSheet(source, minVolumeMap)"), "员工运单导出没接上那张表");
 });
 
