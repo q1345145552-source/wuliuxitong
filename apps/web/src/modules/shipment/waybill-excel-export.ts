@@ -34,10 +34,13 @@ export type WaybillExcelItem = Pick<
 /** waybill = 整票的（同一票几行合并成一格）；product = 产品自己的（一行写一行的）。 */
 type Level = "waybill" | "product";
 
-/** 列的顺序照原来那张表，去掉 4 列、产品那几格旁边加「件数」「单件重量」。width 是 Excel 列宽（字符数）。 */
+/**
+ * 列的顺序照原来那张表，去掉 4 列、产品那几格旁边加「件数」「单件重量」。width 是 Excel 列宽（字符数）。
+ * 全部居中以后列宽不够会两头都被遮住（靠左时至少看得到开头），运单号、品名、国内单号放宽些（国内单号第一行可能带「（整票：…）」）。
+ */
 export const WAYBILL_EXCEL_COLUMNS = [
-  { key: "trackingNo", header: "运单号", level: "waybill", width: 16 },
-  { key: "itemName", header: "品名", level: "product", width: 22 },
+  { key: "trackingNo", header: "运单号", level: "waybill", width: 20 },
+  { key: "itemName", header: "品名", level: "product", width: 28 },
   { key: "cargo", header: "货型", level: "product", width: 9 },
   { key: "mark", header: "唛头", level: "waybill", width: 14 },
   { key: "receivable", header: "加收金额", level: "waybill", width: 11 },
@@ -53,7 +56,7 @@ export const WAYBILL_EXCEL_COLUMNS = [
   { key: "unitWeight", header: "单件重量", level: "product", width: 9 },
   { key: "billedVolume", header: "计费体积", level: "waybill", width: 12 },
   { key: "warehouse", header: "所属仓库", level: "waybill", width: 9 },
-  { key: "domesticNo", header: "国内单号", level: "product", width: 22 },
+  { key: "domesticNo", header: "国内单号", level: "product", width: 34 },
   { key: "arrivedAt", header: "到仓日期", level: "waybill", width: 12 },
   { key: "editable", header: "可编辑", level: "waybill", width: 7 },
   { key: "updatedAt", header: "更新时间", level: "waybill", width: 17 },

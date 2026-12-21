@@ -204,7 +204,7 @@ async function main() {
     assert.deepEqual(single.rows.map((r) => r[col("品名")]), ["单款"]);
   });
 
-  await check("W9 真写一份 xlsx 读回来：表头、合并的格子在、上下居中、国内单号是文字、长数字不变样", async () => {
+  await check("W9 真写一份 xlsx 读回来：表头、合并的格子在、每一格都上下左右居中、国内单号是文字、长数字不变样、列宽", async () => {
     const sheet = buildWaybillExcelSheet([
       waybill({ trackingNo: "ZZ-M1", products: [
         product({ itemName: "甲", domesticTrackingNo: "773024576709512" }),
@@ -225,19 +225,21 @@ async function main() {
     assert.equal(ws!.getCell("A2").value, "ZZ-M1");
     assert.equal(ws!.getCell("A4").value, "ZZ-S1");
     assert.equal(ws!.getCell(`${letter("品名")}3`).value, "乙");
-    assert.equal(ws!.getCell("A2").alignment?.vertical, "middle", "合并的格子上下居中");
     // 老板 12-21「里面的数据全部都居中放吧」：文字、数字、表头、合并格、产品那几格都左右居中
     const centered = (ref: string): boolean => {
       const al = ws!.getCell(ref).alignment as { horizontal?: string; vertical?: string } | undefined;
       return al?.horizontal === "center" && al?.vertical === "middle";
     };
-    const refs: string[] = ["A1", `${letter("国内单号")}1`, "A2", `${letter("品名")}2`, `${letter("品名")}3`, `${letter("总件数")}2`, `${letter("件数")}3`, `${letter("长cm")}2`, `${letter("国内单号")}2`, `${letter("计费体积")}4`, `${letter("更新时间")}4`];
+    // 逐格核：表头、每一行、每一列（含合并区域下面那几格、最后一列）
+    const refs: string[] = [];
+    for (let r = 1; r <= ws!.rowCount; r++) for (let c = 0; c < HEADERS.length; c++) refs.push(`${String.fromCharCode(65 + c)}${r}`);
+    assert.equal(refs.length, 4 * HEADERS.length, "表头 1 行 + 数据 3 行");
     const notCentered = refs.filter((ref) => !centered(ref));
     assert.deepEqual(notCentered, [], `这些格子没有上下左右都居中：${notCentered.join("、")}`);
     const no = ws!.getCell(`${letter("国内单号")}2`);
     assert.equal(no.value, "773024576709512");
     assert.equal(typeof no.value, "string", "长单号存成文字，不会变成科学计数");
-    assert.equal(ws!.getColumn(col("国内单号") + 1).width, 22);
+    assert.deepEqual(["运单号", "品名", "国内单号"].map((h) => ws!.getColumn(col(h) + 1).width), [20, 28, 34], "居中以后长的几列要放宽，不然两头都被遮住");
     // 批注真写进文件、落在那一票自己的第一行（第二票才对不上：第 2 行没有批注，第 3 行有）
     const noted = buildWaybillExcelSheet([
       waybill({ trackingNo: "ZZ-OK", totalPackageCount: 1, products: [product({ packageCount: 1 })] }),
