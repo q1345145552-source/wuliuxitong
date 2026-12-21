@@ -241,6 +241,7 @@ test("V7b 到仓日期（老板 12-21：财务按到仓日期归月、取价）�
   assert.equal(arrivedOnOf(" 2026-11-30 ", T("2026-12-03T07:46:17Z")), "2026-11-30", "前后空格不算");
   assert.equal(arrivedOnOf("2026-02-31", T("2026-03-02T02:00:00Z")), "2026-03-02", "不存在的日子不认");
   assert.equal(arrivedOnOf("2026/11/30", T("2026-12-01T02:00:00Z")), "2026-12-01", "不是 YYYY-MM-DD 不认");
+  assert.equal(arrivedOnOf("2026-11-30 10:00", T("2026-12-03T07:46:17Z")), "2026-11-30", "老数据带时间的只看日子（跟列表一样）");
   const s = splitSource();
   s.order.shipDate = null;
   assert.equal(buildWaybill(s).arrivedOn, "2026-11-08", "没填就用建单那天（北京 11-08 12:00）");

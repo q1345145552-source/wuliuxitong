@@ -229,10 +229,11 @@ function lastLogAt(logs: readonly SourceLog[] | undefined): Date | null {
 
 /**
  * 到仓日期（老板 2026-12-21 定：财务按到国内仓的日期归月、取价）：跟运单列表「到仓日期」那一格同一个口径——
- * 员工填了的（YYYY-MM-DD、是真日子）用填的；没填、或者填的不像日子，用建单那天的北京日期。
+ * 员工填了的（前 10 位是 YYYY-MM-DD、是真日子）用填的；没填、或者填的不像日子，用建单那天的北京日期。
  */
 export function arrivedOnOf(shipDate: string | null | undefined, createdAt: Date): string {
-  const text = (shipDate ?? "").trim();
+  // 老数据有的带时间（「2026-11-30 10:00」）：跟运单列表一样只看前 10 位（admin/routes.ts 改到仓日期也是这样取的）。
+  const text = (shipDate ?? "").trim().slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
     const d = new Date(`${text}T00:00:00Z`);
     if (!Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === text) return text;
