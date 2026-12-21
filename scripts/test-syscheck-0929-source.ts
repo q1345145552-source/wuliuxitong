@@ -209,9 +209,7 @@ async function main(): Promise<void> {
     assert.match(read("apps/web/src/app/admin/page.tsx"), /共 \{sessionMemoryTotal\} 条，这里只显示最近的 \{sessionMemoryList\.length\} 条/);
     assert.match(read("apps/web/src/app/client/whr-consolidation/page.tsx"), /detail\.totalPrealerts > detail\.prealerts\.length/);
     assert.match(read("apps/web/src/components/fcl/FclContainerWorkbench.tsx"), /type="date" style=\{fi\} max=\{beijingToday\(\)\}/);
-    const cfg = read("apps/web/src/components/admin/ShippingConfig.tsx");
-    assert.match(cfg, /disabled=\{savingClientPrices\}/);
-    assert.match(cfg, /finally \{ setSavingClientPrices\(false\); \}/);
+    // 「客户价格管理」保存中不许连点那两句：2026-12-21 那块整个删了（test-remove-customer-prices 盯着它别回来）
   });
 
   await check("P9 填了数据没填品名的产品行：拦住不许悄悄丢（客户预报单、员工建单、超管创建订单三个入口）", async () => {

@@ -276,6 +276,11 @@ jobs:
       - name: Test waybill excel export
         run: npm run test:waybill-excel-export
 
+      # 超管「运费配置」去掉「客户价格管理」（2026-12-21 老板「运单价格在财务系统」「还是去掉吧，省得以后误导了」）：
+      # 后台只剩两条低消接口、页面那块和算钱函数删干净、低消还在、pricing_rules 表没删。不连库。
+      - name: Test remove customer prices
+        run: npm run test:remove-customer-prices
+
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
         run: npm run test:container-customer-export

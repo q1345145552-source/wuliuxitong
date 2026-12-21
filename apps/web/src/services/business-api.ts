@@ -2345,11 +2345,6 @@ export async function fetchShippingConfig(): Promise<Record<string, string>> {
   return parseApiResponse(response);
 }
 
-export interface ShippingPriceItem {
-  unitPriceCny: number;
-  disableMinVolume: boolean;
-}
-
 /** 推进柜子状态 */
 export async function updateContainerStatus(payload: {
   id: string;
@@ -2420,61 +2415,6 @@ export async function undoContainerStatus(id: string, expectStatus?: string): Pr
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify({ id, ...(expectStatus ? { expectStatus } : {}) }),
-  });
-  return parseApiResponse(response);
-}
-
-export async function fetchShippingPrices(clientId?: string): Promise<Record<string, ShippingPriceItem>> {
-  const query = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
-  const response = await fetch(`${apiBaseUrl()}/client/shipping/prices${query}`, {
-    method: "GET",
-    headers: { ...authHeaders() },
-  });
-  return parseApiResponse(response);
-}
-
-export async function fetchAdminShippingRates(): Promise<{
-  items: Array<{
-    id: string;
-    transportMode: string;
-    cargoType: string;
-    customerId: string | null;
-    customerName: string | null;
-    unitPriceCny: number;
-    disableMinVolume: boolean;
-  }>;
-  defaults: Array<{ transportMode: string; cargoType: string; unitPriceCny: number }>;
-}> {
-  const response = await fetch(`${apiBaseUrl()}/admin/shipping/rates`, {
-    method: "GET",
-    headers: { ...authHeaders() },
-  });
-  return parseApiResponse(response);
-}
-
-
-
-export async function fetchClientShippingConfig(clientId: string): Promise<{
-  clientId: string;
-  prices: Record<string, number>;
-  disableMinVolume: boolean;
-}> {
-  const response = await fetch(`${apiBaseUrl()}/admin/shipping/client-config?clientId=${encodeURIComponent(clientId)}`, {
-    method: "GET",
-    headers: { ...authHeaders() },
-  });
-  return parseApiResponse(response);
-}
-
-export async function saveClientShippingConfig(payload: {
-  clientId: string;
-  prices: Record<string, number>;
-  disableMinVolume: boolean;
-}): Promise<{ saved: boolean }> {
-  const response = await fetch(`${apiBaseUrl()}/admin/shipping/client-config`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify(payload),
   });
   return parseApiResponse(response);
 }
