@@ -1294,3 +1294,15 @@
 - 谁建的 / 谁确认、取消的（`createdByName` / `closedByName`）只给超管，员工的回包里整个没有。
 - 迁移 `20261225_container_preloads`：两张新表 `container_preloads`（15 列）、`container_preload_items`（7 列）；柜子删了清单的 `container_id` 置空，运单删了清单行跟着删。
 - 测试：`test:container-preloads`（不连库 17 项）、`test:container-preloads-db`（真库 22 项，含等锁有头、含并发抢同一票、两张清单同几票货反着排同时确认不等死、同一柜号同时确认、锁里才发现的问题整个撤掉、带不过来的票、保存撞并发、清单内容对不上、陆运候选）。
+
+## 40. 录入「数不太正常」提醒（2026-12-22 老板定，本地分支 `liuyujiang2005-spec/data-sanity`，未发布）
+
+起因：YW0001826 把 5 托录成 500 箱 → 456.5 方、100 万公斤，财务算出运费 ¥365,200。数和说法只有一份：`packages/shared-types/waybill-sanity.ts`（**跟财务系统2 那边的检查同一套数，改要两边一起改**）。
+
+- 规则（超出就提醒，**不拦死**）：整票 > 60 方；每方（整票重量 ÷ 整票方数）> 1,500 或 < 20 公斤；单件（产品行单件重；没有就整票 ÷ 件数）> 3,000 公斤；一个柜装进去的方数合计 > 85 方（柜型一栏不可信，不分柜型）。
+- 管的接口：`POST /staff/orders`、`/admin/orders/update`、`/client/prealerts`、`/staff/prealerts/receive`、`/staff/orders/patch-shipment-bundle`、`/staff/arrival-notices/save`、`/staff/arrival-notices/convert`（单据；转运单时登记时已确认过同一份数的不再问）；`/staff/loading-manifests/add-shipment`（装柜记录写完、扣货名单之前看）、`/staff/container-preloads/confirm`（柜子合计）。整柜、集货不管。
+- 精度：方数按 3 位小数、重量按 2 位、比重按 1 位取整后**再判断**（跟库里存的一样），弹框上「现在多少」就是判断用的那个数，一定在界限外面；单件重只要产品行填了就看（件数空着也看）。
+- 什么时候问：用**最终要写进库的数**算；新建有问题就问；修改时问题跟库里原来那份一模一样（只改备注之类）不问，问题变了 / 新冒出来才问。
+- 要确认时：`409 VALIDATION_ERROR`，`data = { sanityConfirm: true, sanityLabel?, sanityIssues: [{ code, value, limit, itemName? }], sanityKey }`，一个字不写（事务整个回滚）。code：`VOLUME_HIGH` / `DENSITY_HIGH` / `DENSITY_LOW` / `PIECE_WEIGHT_HIGH` / `CONTAINER_VOLUME_HIGH`。message 写给没刷新的老页面看（「刷新页面后再保存」）。
+- 确认后重发：请求体原样加 `sanityAck: <sanityKey>`（指纹 = 各项 code:值，不带品名）；跟后端现算的指纹一样才存，存的同一个事务里写一条 `data_sanity_confirmations`（谁 / 角色 / 名字 / 时间 / 哪张单或哪个柜 / 当时的提醒 / 从哪个入口）。带了对的确认就记，哪怕数跟库里一样（第二个确认人也留痕）。确认人名字只给超管（已登记进 operator-visibility）。
+- 前台：全站请求口子（`services/core-api.ts` 的 fetchWithSession、手机 app 的 requestMobileApi）碰到这个 409 自动弹框（`modules/data-sanity/`，中文；`<html lang>` 是 th / en 时泰文 / 英文），点「我核对过，确实是这个数」带 sanityAck 重发一次（重发自己 60 秒计时）；点「回去改」不存。批量导入逐票弹。

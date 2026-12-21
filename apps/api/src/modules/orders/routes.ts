@@ -73,6 +73,7 @@ export async function loadOrderProducts(companyId: string, orderIds: string[]): 
 import { EXCEPTION_STATUSES } from "../shipments/status-flow";
 import { BusinessError } from "../core/business-error";
 import { assertClientNotBanned } from "../core/client-ban";
+import { checkSanityAck, orderSanityIssues, recordSanityConfirmation } from "../core/data-sanity";
 import { UPLOAD_IMAGE_MAX_BASE64, uploadTooLargeMessage } from "../core/upload-limit";
 import { classifyStatusGroup, matchesShipmentListFilter, type ClientStatusGroup } from "../../../../../packages/shared-types/shipment-status";
 import { loadPartialAhead } from "../shipments/partial-status";
@@ -529,6 +530,18 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
     };
     if (await replyIfAlreadyCreated()) return;
 
+    /* 数不太正常就先提醒（2026-12-22 老板，core/data-sanity.ts）：客户自己报的预报单也一样（电脑页面、手机 app 都走这里）。
+       用要写进库的那份数算（下面建订单用的同一套：产品行合计 > 0 用合计，否则用手填的整票数）；没带对 sanityAck 就 409，一个字不写 */
+    const sanity = checkSanityAck(
+      orderSanityIssues(
+        { packageCount: totalPkg, weightKg: totalWeight > 0 ? totalWeight : manualWeightKg, volumeM3: totalVol > 0 ? totalVol : manualVolumeM3 },
+        products,
+      ),
+      null,
+      (body as { sanityAck?: unknown }).sanityAck,
+      primaryName || undefined,
+    );
+
     /* 2026-08-31（排查报告第 5 条）：取号、订单、产品行、运单、首条轨迹
        全部包进同一个事务。原来是四次各写各的，中间任何一步失败前面的不回滚，
        会留下「有订单没运单、没轨迹」的半套数据——客户列表里看得到这张单，
@@ -632,6 +645,9 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         },
       });
 
+      if (sanity) {
+        await recordSanityConfirmation(tx, { companyId: auth.companyId, auth, targetType: "order", targetId: orderId, label: newOrderNo, source: "client_prealerts", ack: sanity });
+      }
       // ⚠️ 事务回调必须 return，外层才拿得到值（CLAUDE.md 强制检查第 7 条）
       return newOrderNo;
     });
@@ -868,6 +884,8 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       let loadedWeightKg = 0;
       let loadedVolumeM3 = 0;
       let loadedChildren = 0;
+      /** 提醒框上写的是哪一票（锁内重读的运单号） */
+      let receiveLabel: string | undefined;
       if (shipment) {
         await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${shipment.id} FOR UPDATE`;
         const s2 = await tx.shipment.findUnique({
@@ -875,6 +893,7 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
           select: { currentStatus: true, trackingNo: true, transportMode: true, order: { select: { transportMode: true } } },
         });
         freshShipmentStatus = s2?.currentStatus ?? shipment.currentStatus;
+        receiveLabel = s2?.trackingNo ?? undefined;
         /* 2026-10-06「待入库」的单不从这里收货：它是到货通知转过来的、底稿在到货通知（审查抓到这是第四个能改它的口子）。
            用锁内重读的状态判断（CLAUDE.md 第 28 条）。 */
         if (isOriginTransferStatus(freshShipmentStatus)) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
@@ -910,7 +929,41 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         }
       }
 
+      /* 数不太正常就先提醒（2026-12-22 老板，core/data-sanity.ts）：实收的数跟库里原来那份（客户报的）比，
+         问题一模一样（数没动，或者客户报的时候已经是同一份）就不再提醒。订单行已锁，在锁内读。
+         产品行：下面只有「一个产品行」时才跟着改箱数，这里算 next 用同一个规矩 */
+      const cur = await tx.order.findFirst({
+        where: { id: orderId, companyId: auth.companyId },
+        select: {
+          orderNo: true, packageCount: true, weightKg: true, volumeM3: true,
+          products: { select: { itemName: true, packageCount: true, weightKg: true }, orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
+        },
+      });
+      const curProducts = cur?.products ?? [];
+      /* 只有一个产品行时，下面会跟着改箱数、改品名（跟订单锁内的原品名不一样才动）—— 这里照同一个规矩算 next，
+         弹框和确认记录里写的才是存下的那份（dsh 第 1 轮）。品名那条规矩见下面「品名：只有一行产品时产品行跟着改」 */
+      const renamedTo = (body.itemName?.trim() ?? "") && body.itemName!.trim() !== fresh.itemName ? body.itemName!.trim() : null;
+      const nextProducts = curProducts.length === 1
+        ? [{
+            ...curProducts[0],
+            ...(receivePackageCount !== undefined ? { packageCount: receivePackageCount } : {}),
+            ...(renamedTo ? { itemName: renamedTo } : {}),
+          }]
+        : curProducts;
+      const sanity = checkSanityAck(
+        orderSanityIssues(
+          { packageCount: receivePackageCount ?? cur?.packageCount, weightKg: receiveWeightKg ?? cur?.weightKg, volumeM3: receiveVolumeM3 ?? cur?.volumeM3 },
+          nextProducts,
+        ),
+        cur ? orderSanityIssues(cur, curProducts) : null,
+        (body as { sanityAck?: unknown }).sanityAck,
+        receiveLabel ?? cur?.orderNo ?? undefined,
+      );
+
       await tx.order.update({ where: { id: orderId }, data: updateData });
+      if (sanity) {
+        await recordSanityConfirmation(tx, { companyId: auth.companyId, auth, targetType: "order", targetId: orderId, label: receiveLabel ?? cur?.orderNo ?? orderId, source: "staff_prealerts_receive", ack: sanity });
+      }
 
       /* 改了箱数、而这票只有一个产品行：那一行跟着改成实收数（2026-10-08 到货通知修复第 2 轮）。
          原来只改订单和运单，产品行还是客户报的数 —— 列表「总箱数」、详情、打印标签都按产品行算，
@@ -1336,12 +1389,19 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         if (held) throw new BusinessError(held);
         // 封禁的唛头不许再建单（2026-10-17，core/client-ban.ts；员工 / 超管建单、两边批量导入都走这里）
         await assertClientNotBanned(tx, auth.companyId, clientId);
+        /* 数不太正常就先提醒（2026-12-22 老板，core/data-sanity.ts）：放在号、预报单、封禁这些检查后面 ——
+           免得录入员刚确认完数，又被告知号已存在；也免得跟「预报单撞号」那个确认框前后打架（那个先弹、这个后弹，各一次）。
+           用要写进库的那份数算；没带对 sanityAck 就抛 409，一个字不写 */
+        const sanity = checkSanityAck(orderSanityIssues(rows.order, rows.products), null, (body as { sanityAck?: unknown }).sanityAck, generatedTrackingNo);
         await tx.order.create({ data: rows.order });
         await tx.shipment.create({ data: rows.shipment });
         await tx.statusLog.create({ data: rows.statusLog });
         // 保存产品行
         if (rows.products.length > 0) {
           await tx.orderProduct.createMany({ data: rows.products });
+        }
+        if (sanity) {
+          await recordSanityConfirmation(tx, { companyId: auth.companyId, auth, targetType: "order", targetId: orderId, label: generatedTrackingNo, source: "staff_orders", ack: sanity });
         }
       });
     } catch (e) {
@@ -2317,6 +2377,25 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         weightKg: orderWeightKg,
         volumeM3: orderVolumeM3,
       });
+
+      /* 数不太正常就先提醒（2026-12-22 老板，core/data-sanity.ts）：整票的数跟锁内读的原来那份比，问题变了才提醒。
+         这条路不改产品行，单件重量照产品行原样算 */
+      const sanityCur = await tx.order.findFirst({
+        where: { id: curOrder.id, companyId: auth.companyId },
+        select: {
+          packageCount: true, weightKg: true, volumeM3: true,
+          products: { select: { itemName: true, packageCount: true, weightKg: true }, orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
+        },
+      });
+      const sanity = checkSanityAck(
+        orderSanityIssues({ packageCount: packageCount + alreadyLoadedPkg, weightKg: orderWeightKg, volumeM3: orderVolumeM3 }, sanityCur?.products ?? []),
+        sanityCur ? orderSanityIssues(sanityCur, sanityCur.products) : null,
+        (body as { sanityAck?: unknown }).sanityAck,
+        trackingNo || undefined,
+      );
+      if (sanity) {
+        await recordSanityConfirmation(tx, { companyId: auth.companyId, auth, targetType: "order", targetId: curOrder.id, label: trackingNo || curOrder.id, source: "staff_patch_shipment_bundle", ack: sanity });
+      }
 
       await tx.order.update({
         where: { id: curOrder.id },

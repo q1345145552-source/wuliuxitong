@@ -19,6 +19,8 @@ export class BusinessError extends Error {
     message: string,
     public readonly httpStatus: number = 400,
     public readonly code: ErrorCode = "BAD_REQUEST",
+    /** 回包里一起带给前台的 data（比如录入数不正常时的提醒清单，见 core/data-sanity.ts）；不带就不放 */
+    public readonly data?: unknown,
   ) {
     super(message);
     this.name = new.target.name;

@@ -1,4 +1,5 @@
 import { clearAuthSession, clearClientOrderCaches, getOptionalSession } from "../auth/auth-session";
+import { handleSanityConfirm } from "../modules/data-sanity/sanity-fetch";
 
 /**
  * 统一去除 URL 末尾斜杠，避免拼接路径时出现双斜杠。
@@ -81,7 +82,11 @@ export async function fetchWithSession(input: RequestInfo | URL, init?: RequestI
   // 使用成员调用，保持浏览器 fetch 的 globalThis binding；不新增请求头、重试或超时。
   const response = await globalThis.fetch(input, init);
   responseTokens.set(response, requestToken);
-  return response;
+  /* 录入「数不太正常」（2026-12-22 老板）：后端回 409 要确认 → 弹提醒框，点「我核对过」带上 sanityAck 原样重发一次
+     （重发也走这里，令牌照记）；点「回去改」回一个 409「没有保存」。别的响应原样返回，见 modules/data-sanity/sanity-fetch.ts */
+  const final = await handleSanityConfirm(response, init, (next) => fetchWithSession(input, next));
+  if (!responseTokens.has(final)) responseTokens.set(final, requestToken);
+  return final;
 }
 
 /** 读令牌自带的到期时间（秒）。读不出来返回 null。⚠️ 不返回令牌内容。 */

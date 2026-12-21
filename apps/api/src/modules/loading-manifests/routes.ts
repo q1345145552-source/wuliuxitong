@@ -15,6 +15,7 @@ import { sanitizeReceiptRemark } from "../core/client-privacy";
 import { LOADING_TERMINAL_ZH } from "./loading-rules";
 import { companyContainerNosForMasking } from "../core/container-nos";
 import { BusinessError } from "../core/business-error";
+import { checkContainerSanity } from "../core/data-sanity";
 import { requirePositiveInt } from "../core/int-guard";
 import { summarizeOrderProductDims } from "../orders/routes";
 import { alignedProductDims } from "../orders/aligned-product-dims";
@@ -375,6 +376,12 @@ export async function loadShipmentIntoContainer(
   containerId: string,
   trackingNo: string,
   pieceCount: number | undefined,
+  /**
+   * 装柜记录写进去之后、查扣货名单之前调（2026-12-22 录入数不正常提醒，dsh 第 1 轮）：
+   * 往柜里加一票时在这里看柜子合计超没超、要不要录入员确认 —— 要在扣货那道之前：扣货试运行的「本来会拦」日志不跟事务走，
+   * 放在它后面的话，这里一抛 409 整票撤回，日志却已经写了一条「本来会拦，没拦」的假放行。
+   */
+  hooks?: { afterItemCreated?: (loadedVolumeM3: number) => Promise<void> },
 ): Promise<{ loadTrackingNo: string; isPartial: boolean; parentTrackingNo: string; holdNotice: string | null; parentShipmentId: string; loadShipmentId: string }> {
   /** 扣货名单的提示（加货补到预约派送时才有；Codex 审查第 7 条） */
   let holdNotice: string | null = null;
@@ -585,6 +592,7 @@ export async function loadShipmentIntoContainer(
     if (e?.code === "P2002") throw new Error("该运单已在本柜中");
     throw e;
   }
+  if (hooks?.afterItemCreated) await hooks.afterItemCreated(loadVolume);
 
   // ===== 状态同步 + 随柜补记轨迹（2026-08-06）=====
   //
@@ -1260,7 +1268,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     if (!auth) return;
     const containerId = req.query.id?.trim();
     if (!containerId) { fail(res, 400, "BAD_REQUEST", "container id is required"); return; }
-    const body = (req.body ?? {}) as { trackingNo?: string; pieceCount?: number };
+    const body = (req.body ?? {}) as { trackingNo?: string; pieceCount?: number; sanityAck?: unknown };
     // 运单号不是文字（比如传了个数字）原来 .trim 直接 500（2026-09-29 实跑发现）
     if (typeof body.trackingNo !== "string" || !body.trackingNo.trim()) { fail(res, 400, "BAD_REQUEST", "运单号不能为空"); return; }
     /**
@@ -1278,7 +1286,14 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     /** 扣货名单的提示（加货补到预约派送时才有；Codex 审查第 7 条） */
     let holdNotice: string | null = null;
     try {
-      const result = await prisma.$transaction((tx) => loadShipmentIntoContainer(tx, auth, containerId, body.trackingNo!, body.pieceCount));
+      const result = await prisma.$transaction((tx) => loadShipmentIntoContainer(tx, auth, containerId, body.trackingNo!, body.pieceCount, {
+        /* 柜子合计超 85 方就提醒（2026-12-22 老板，core/data-sanity.ts）：装柜记录一写进去就看合计（在扣货名单那道之前，理由见 hooks 注释），
+           要确认没带对 sanityAck 就抛 409（下面 catch 原样往外扔），整个回滚、这票没装进去 */
+        afterItemCreated: (loadedVolumeM3) => checkContainerSanity(tx, {
+          companyId: auth.companyId, auth, containerId, addedVolumeM3: loadedVolumeM3,
+          ack: body.sanityAck, source: "loading_manifests_add_shipment",
+        }),
+      }));
       holdNotice = result.holdNotice;
       /* 预装清单提醒（2026-12-20 老板选 B）：装已经成功了，这一步只读、出错也不影响装柜结果 */
       const preloadWarning = await preloadReminder(auth.companyId, result.parentShipmentId).catch(() => null);
