@@ -171,7 +171,11 @@ export function buildWaybillExcelSheet(
   return { headers, widths, rows, merges, notes, waybills: items.length };
 }
 
-/** 生成 xlsx。exceljs 按需加载（同「导出核对表」的写法）。合并的格子上下居中，不然 Excel 默认靠下、看着像是跟下一票的。 */
+/**
+ * 生成 xlsx。exceljs 按需加载（同「导出核对表」的写法）。
+ * 所有格子（含表头）上下、左右都居中：合并的格子不居中 Excel 默认靠下、看着像是跟下一票的；
+ * 左右原来是文字靠左、数字靠右，老板 12-21「里面的数据全部都居中放吧，不然有的在左边，有点在右边，看起来很乱」。
+ */
 export async function writeWaybillExcel(sheet: WaybillExcelSheet): Promise<Uint8Array> {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
@@ -180,7 +184,7 @@ export async function writeWaybillExcel(sheet: WaybillExcelSheet): Promise<Uint8
   for (const row of sheet.rows) ws.addRow(row);
   ws.eachRow((row) => {
     row.eachCell({ includeEmpty: true }, (cell) => {
-      cell.alignment = { vertical: "middle" };
+      cell.alignment = { vertical: "middle", horizontal: "center" };
     });
   });
   // 表头占第 1 行，数据从第 2 行起；exceljs 的行列从 1 数

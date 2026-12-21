@@ -9,7 +9,7 @@
  *   · 国内单号拆到每一行（两行号一样就各写各的），整票另有的真单号写在第一行、标「整票」（去重后跟原来那一格一个不少、一个不多）；
  *   · 产品行件数合计跟实收总件数对不上时，「总件数」那格有批注说以哪个为准；产品行品名空着只有第一行退回整票的品名，第二行以后写「-」；
  *   · 没有产品行的老单只出一行；
- *   · 真写一份 xlsx 读回来：合并的格子在、上下居中、国内单号是文字；
+ *   · 真写一份 xlsx 读回来：合并的格子在、所有格子上下左右都居中（老板 12-21「全部都居中」）、国内单号是文字；
  *   · 员工页接上了、文件名照旧；超管那份没动。
  * 数据全是假的（唛头 ZZ- 开头）。不连库。
  */
@@ -226,6 +226,14 @@ async function main() {
     assert.equal(ws!.getCell("A4").value, "ZZ-S1");
     assert.equal(ws!.getCell(`${letter("品名")}3`).value, "乙");
     assert.equal(ws!.getCell("A2").alignment?.vertical, "middle", "合并的格子上下居中");
+    // 老板 12-21「里面的数据全部都居中放吧」：文字、数字、表头、合并格、产品那几格都左右居中
+    const centered = (ref: string): boolean => {
+      const al = ws!.getCell(ref).alignment as { horizontal?: string; vertical?: string } | undefined;
+      return al?.horizontal === "center" && al?.vertical === "middle";
+    };
+    const refs: string[] = ["A1", `${letter("国内单号")}1`, "A2", `${letter("品名")}2`, `${letter("品名")}3`, `${letter("总件数")}2`, `${letter("件数")}3`, `${letter("长cm")}2`, `${letter("国内单号")}2`, `${letter("计费体积")}4`, `${letter("更新时间")}4`];
+    const notCentered = refs.filter((ref) => !centered(ref));
+    assert.deepEqual(notCentered, [], `这些格子没有上下左右都居中：${notCentered.join("、")}`);
     const no = ws!.getCell(`${letter("国内单号")}2`);
     assert.equal(no.value, "773024576709512");
     assert.equal(typeof no.value, "string", "长单号存成文字，不会变成科学计数");
