@@ -89,7 +89,7 @@ check("S2 三端导出 + 代理端导出 / 列表的「国内单号」都用 dom
     assert.match(src, /import \{[^}]*\bdomesticNosLabel\b[^}]*\} from "[./]+\/packages\/shared-types\/product-names";/, `${rel} 没从共用包导入 domesticNosLabel`);
   }
   /* 员工端导出 2026-12-21 改成一种产品一行（modules/shipment/waybill-excel-export.ts）：国内单号拆到每一行（domesticNosPerProduct：
-     每行写这条产品行自己的号，整票另有的真单号补在第一行，加起来跟 domesticNosLabel 一个不少，test-waybill-excel-export W8 真跑对照）；
+     每行写这条产品行自己的号，整票另有的真单号写在第一行并标「（整票：X）」，去重后跟 domesticNosLabel 一个不少、一个不多，test-waybill-excel-export W8 真跑对照）；
      没有产品行的老单用整票的号。员工页本身不再写这一列。 */
   const staffExport = code("apps/web/src/modules/shipment/waybill-excel-export.ts");
   assert.match(staffExport, /const nos = domesticNosPerProduct\(products, item\.domesticTrackingNo\);/, "员工端导出的国内单号要按产品行拆、带上整票的号");

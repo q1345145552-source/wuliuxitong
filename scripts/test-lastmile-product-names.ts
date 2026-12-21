@@ -551,7 +551,7 @@ async function main(): Promise<void> {
     /* 员工端运单列表（2026-12-21 导出改成一种产品一行）：导出每行写这条产品行自己的品名，几行加起来就是全部产品名，
        没有产品行的老单退回原来的 itemName；搜索照旧按拼好的全名搜（staffShipmentFilterRow 里用共享函数）。 */
     const staffExport = fs.readFileSync(path.resolve("apps/web/src/modules/shipment/waybill-excel-export.ts"), "utf8");
-    assert.ok(staffExport.includes('itemName: (p.itemName ?? "").trim() || (item.itemName ?? "").trim() || "-"'), "员工端导出每条产品行要写它自己的品名（空着才退回整票的）");
+    assert.ok(staffExport.includes('itemName: (p.itemName ?? "").trim() || (i === 0 ? (item.itemName ?? "").trim() : "") || "-"'), "员工端导出每条产品行要写它自己的品名（空着只有第一行退回整票的）");
     assert.ok(staffExport.includes('itemName: (item.itemName ?? "").trim() || "-"'), "员工端导出没有产品行的老单要退回原来的品名");
     const filterRow = fs.readFileSync(path.resolve("apps/web/src/modules/shipment/export-filter.ts"), "utf8");
     assert.ok(/export function staffShipmentFilterRow[\s\S]*?productNamesLabel\(item\.products/.test(filterRow), "员工端运单列表的搜索没走共享的拼名字函数");

@@ -114,8 +114,9 @@ function productRowsOf(item: WaybillExcelItem): Array<Record<string, WaybillExce
   // 产品行按接口给的顺序（后端按 sortOrder 排好了）；国内单号拆到每一行，整票另有的真单号写在第一行、标「整票」（去重后跟 domesticNosLabel 一个不少）
   const nos = domesticNosPerProduct(products, item.domesticTrackingNo);
   return products.map((p, i) => ({
-    // 产品行品名空着（异常老数据）退回整票的品名，跟「导出核对表」一样（2026-12-21 dsh 建议）
-    itemName: (p.itemName ?? "").trim() || (item.itemName ?? "").trim() || "-",
+    /* 产品行品名空着（异常老数据）：只有第一行退回整票的品名 —— 整票 itemName 存的就是第一款的名字（建单 / 到货通知都这么存），
+       第二行以后退回去会把第一款的名字安到别的款上，宁可写「-」（2026-12-21 dsh 第 1 轮建议、第 2 轮必须改）。 */
+    itemName: (p.itemName ?? "").trim() || (i === 0 ? (item.itemName ?? "").trim() : "") || "-",
     cargo: cargoTypeLabel([p.cargoType], item.cargoType),
     pieces: knownPackageCount(p.packageCount) ?? "-",
     lengthCm: positiveOrDash(p.lengthCm),

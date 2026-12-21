@@ -190,9 +190,13 @@ async function main() {
     assert.deepEqual(two.notes.map((n) => n.row), [1], "批注落在那一票自己的第一行");
   });
 
-  await check("W8c 产品行品名空着（异常老数据）退回整票的品名，跟「导出核对表」一样", () => {
-    const sheet = buildWaybillExcelSheet([waybill({ itemName: "整票品名", products: [product({ itemName: " " }), product({ itemName: "第二款" })] })], MIN);
-    assert.deepEqual(sheet.rows.map((r) => r[col("品名")]), ["整票品名", "第二款"]);
+  await check("W8c 产品行品名空着（异常老数据）：只有第一行退回整票的品名（整票存的就是第一款的名字），第二行以后写「-」，不把第一款的名字安到别的款上", () => {
+    const first = buildWaybillExcelSheet([waybill({ itemName: "整票品名", products: [product({ itemName: " " }), product({ itemName: "第二款" })] })], MIN);
+    assert.deepEqual(first.rows.map((r) => r[col("品名")]), ["整票品名", "第二款"]);
+    const second = buildWaybillExcelSheet([waybill({ itemName: "第一款", products: [product({ itemName: "第一款" }), product({ itemName: " " })] })], MIN);
+    assert.deepEqual(second.rows.map((r) => r[col("品名")]), ["第一款", "-"]);
+    const single = buildWaybillExcelSheet([waybill({ itemName: "单款", products: [product({ itemName: "" })] })], MIN);
+    assert.deepEqual(single.rows.map((r) => r[col("品名")]), ["单款"]);
   });
 
   await check("W9 真写一份 xlsx 读回来：表头、合并的格子在、上下居中、国内单号是文字、长数字不变样", async () => {
@@ -221,13 +225,19 @@ async function main() {
     assert.equal(no.value, "773024576709512");
     assert.equal(typeof no.value, "string", "长单号存成文字，不会变成科学计数");
     assert.equal(ws!.getColumn(col("国内单号") + 1).width, 22);
-    // 批注真写进文件：再导一份件数对不上的
-    const noted = buildWaybillExcelSheet([waybill({ totalPackageCount: 9, products: [product({ packageCount: 3 }), product({ packageCount: 4 })] })], MIN);
+    // 批注真写进文件、落在那一票自己的第一行（第二票才对不上：第 2 行没有批注，第 3 行有）
+    const noted = buildWaybillExcelSheet([
+      waybill({ trackingNo: "ZZ-OK", totalPackageCount: 1, products: [product({ packageCount: 1 })] }),
+      waybill({ trackingNo: "ZZ-DIFF", totalPackageCount: 9, products: [product({ packageCount: 3 }), product({ packageCount: 4 })] }),
+    ], MIN);
     const wb2 = new ExcelJS.Workbook();
     await wb2.xlsx.load(Buffer.from(await writeWaybillExcel(noted)) as never);
-    const note = wb2.getWorksheet("运单列表")!.getCell(`${letter("总件数")}2`).note as unknown;
-    const noteText = typeof note === "string" ? note : JSON.stringify(note);
-    assert.ok(noteText.includes("产品行件数合计 7，实收 9，以总件数为准"), `「总件数」那格的批注没写进文件：${noteText}`);
+    const ws2 = wb2.getWorksheet("运单列表")!;
+    const noteOf = (ref: string) => { const n = ws2.getCell(ref).note as unknown; return n == null ? "" : typeof n === "string" ? n : JSON.stringify(n); };
+    assert.equal(ws2.getCell("A3").value, "ZZ-DIFF");
+    assert.equal(noteOf(`${letter("总件数")}2`), "", "对得上的那票不该有批注");
+    assert.ok(noteOf(`${letter("总件数")}3`).includes("产品行件数合计 7，实收 9，以总件数为准"), `「总件数」那格的批注没写进文件：${noteOf(`${letter("总件数")}3`)}`);
+    assert.ok(new Set((ws2.model as { merges?: string[] }).merges ?? []).has(`${letter("总件数")}3:${letter("总件数")}4`), "批注那格就是合并区域的第一格");
   });
 
   await check("W10 员工页接上了：用这个模块、文件名照旧、条数按运单算；老写法的 4 列没了；超管那份没动", () => {
