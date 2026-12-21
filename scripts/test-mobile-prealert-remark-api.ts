@@ -8,6 +8,7 @@ import { buildShipmentOrderEditDraft } from "../apps/web/src/modules/staff/utils
 import type { ShipmentItem } from "../apps/web/src/services/business-api";
 import { guardLoadedModeEdit } from "../apps/api/src/modules/containers/loading-mode";
 import { BusinessError } from "../apps/api/src/modules/core/business-error";
+import { checkSanityAck, orderSanityIssues, recordSanityConfirmation } from "../apps/api/src/modules/core/data-sanity";
 import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../packages/shared-types/shipment-status";
 type Row = Record<string, any>;
 const orders = new Map<string, Row>(), shipments = new Map<string, Row>();
@@ -59,6 +60,8 @@ const deps: Row = {
   normalizeDomesticTrackingNos: () => null, orderTotalsIssue: () => null,
   readCargoTypes: (_: any, products: Row[] = []) => ({ order: "normal", products: products.map(() => "normal") }), strictestCargoType: () => "normal",
   generatePrealertNo: async () => `DEMO${++sequence}`, assertClientNotBanned: async () => {}, PENDING_INBOUND: "pendingInbound",
+  // 录入数不正常提醒（2026-12-22）：用真的；这里的单数都正常，不会碰到
+  checkSanityAck, orderSanityIssues, recordSanityConfirmation,
 };
 assert.ok(start > 0 && end > start);
 new Function(...Object.keys(deps), ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(deps));

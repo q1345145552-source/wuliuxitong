@@ -76,6 +76,7 @@ async function countClientBusinessRecords(
 }
 import { loadOrderTotalMetrics } from "../shipments/total-metrics";
 import { BusinessError } from "../core/business-error";
+import { checkSanityAck, orderSanityIssues, recordSanityConfirmation } from "../core/data-sanity";
 import { CLIENT_BAN_BUSY_MESSAGE, CLIENT_BAN_ROW_WAIT, CLIENT_BAN_TX, assertClientNotBanned, lockClientBan } from "../core/client-ban";
 import { loadOrderProductDims } from "../orders/routes";
 import { strictestCargoType } from "../../../../../packages/shared-types/cargo-type";
@@ -982,6 +983,15 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
         select: { id: true },
       });
       if (lockedTransfer) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
+      /* 数不太正常提醒（2026-12-22 老板，core/data-sanity.ts）：订单已锁，先记下改之前那份数，
+         存完（事务最后）再读一遍真正存下的数来比 —— 这条路「没带的不改」「产品行按行增删改」，
+         不自己再算一遍合并后的样子（照着算容易跟真存的对不上），直接读存完的 */
+      const SANITY_SELECT = {
+        packageCount: true, weightKg: true, volumeM3: true,
+        products: { select: { itemName: true, packageCount: true, weightKg: true }, orderBy: [{ sortOrder: "asc" as const }, { id: "asc" as const }] },
+        shipments: { where: { parentTrackingNo: null }, select: { trackingNo: true }, orderBy: { createdAt: "asc" as const }, take: 1 },
+      };
+      const sanityBefore = await tx.order.findFirst({ where: { id: orderId, companyId: auth.companyId }, select: SANITY_SELECT });
       /* 到货通知里改已转正式运单（2026-10-16 Codex 审查）、2026-10-18 起「运单管理」改产品行 / 合计也带（两个页面的按钮一个叫「修改」一个叫「编辑」，提示里只说「重新打开」）：
          页面先重读比对、再发这个请求，两次请求之间同事在「运单管理」存了一次的话，
          页面那次比对照不出来 —— 所以锁住订单以后再按打开时的 updatedAt 核一遍，对不上就不存（CLAUDE.md 第 28 条：锁完重读）。 */
@@ -1263,6 +1273,21 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
           /* updatedAt 跟上面那次写成同一个 now（2026-10-18）：不写的话这里自动记成「现在」，比返回给页面的 updatedAt 晚几毫秒，
              页面拿返回值当新版本再存一次就对不上、被当成「别人改过」 */
           await tx.order.update({ where: { id: orderId }, data: { cargoType: productCargo, updatedAt: now } });
+        }
+      }
+      /* 数不太正常提醒（接上面 sanityBefore）：读真正存下的数，跟改之前比 —— 问题变了 / 新冒出来、又没带对 sanityAck，
+         就在这里抛 409，整个事务回滚、一个字不写；带对了记一条谁确认的 */
+      const sanityAfter = await tx.order.findFirst({ where: { id: orderId, companyId: auth.companyId }, select: SANITY_SELECT });
+      if (sanityAfter) {
+        const label = sanityAfter.shipments?.[0]?.trackingNo ?? sanityBefore?.shipments?.[0]?.trackingNo ?? undefined;
+        const sanity = checkSanityAck(
+          orderSanityIssues(sanityAfter, sanityAfter.products ?? []),
+          sanityBefore ? orderSanityIssues(sanityBefore, sanityBefore.products ?? []) : null,
+          (body as { sanityAck?: unknown }).sanityAck,
+          label,
+        );
+        if (sanity) {
+          await recordSanityConfirmation(tx, { companyId: auth.companyId, auth, targetType: "order", targetId: orderId, label: label ?? orderId, source: "admin_orders_update", ack: sanity });
         }
       }
     });

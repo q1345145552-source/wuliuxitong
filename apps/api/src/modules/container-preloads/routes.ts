@@ -21,6 +21,7 @@ import { ORIGIN_TRANSFER_STATUSES } from "../../../../../packages/shared-types/s
 import { prisma } from "../../db/prisma";
 import type { HttpRequest, MinimalHttpApp } from "../../server";
 import { BusinessError } from "../core/business-error";
+import { checkContainerSanity } from "../core/data-sanity";
 import { FCL_BLOCKED_MESSAGE } from "../core/fcl-scope";
 import { ok, requireRole } from "../core/http-utils";
 import { requirePositiveInt } from "../core/int-guard";
@@ -435,7 +436,7 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
     const auth = requireRole(req, res, ["staff", "admin"]);
     if (!auth) return;
     const id = preloadIdOf(req);
-    const body = (req.body ?? {}) as { containerNo?: unknown; carrierInfo?: unknown; expectedItems?: unknown };
+    const body = (req.body ?? {}) as { containerNo?: unknown; carrierInfo?: unknown; expectedItems?: unknown; sanityAck?: unknown };
     const containerNo = text(body.containerNo, 40, "柜号");
     if (!containerNo) throw new BusinessError("请填写柜号");
     const carrierInfo = text(body.carrierInfo, 100, "承运信息");
@@ -514,6 +515,9 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
           const ci = await tx.shipmentContainerItem.findFirst({ where: { containerId: box.id, shipmentId: loaded.loadShipmentId }, select: { id: true } });
           if (ci) itemMap.set(item.id, ci.id);
         }
+        /* 这个新柜装进去合计超 85 方就提醒（2026-12-22 老板，core/data-sanity.ts）：新柜子装之前是 0。
+           要确认没带对 sanityAck 就抛 409（外层 catch 见是业务错误原样往外扔），整个回滚、一票没装 */
+        await checkContainerSanity(tx, { companyId: auth.companyId, auth, containerId: box.id, newContainer: true, ack: body.sanityAck, source: "container_preloads_confirm" });
         const customs = await carryCustomsToContainer(tx, {
           companyId: auth.companyId, preloadId: id, preloadNo: p.preloadNo, containerId: box.id,
           author: { userId: auth.userId, name: auth.name || auth.userId }, itemMap,

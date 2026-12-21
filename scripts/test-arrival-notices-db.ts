@@ -1316,15 +1316,16 @@ async function main(): Promise<void> {
       const n = await save(STAFF, { ...base, products: [P({ itemName: "灯具", packageCount: 2 }), P({ itemName: "鞋", packageCount: 3 })] });
       assert.equal(n.weightKg, 20);
       assert.equal(n.volumeM3, 0.5);
-      const w = await save(STAFF, { ...base, id: n.id, products: [P({ itemName: "灯具", packageCount: 2, weightKg: 1.25 }), P({ itemName: "鞋", packageCount: 3, lengthCm: 100, widthCm: 50, heightCm: 20 })] });
-      assert.equal(w.weightKg, 2.5, "只有第 1 款有单箱重：2 × 1.25");
+      // 2026-12-22 起每方低于 20 公斤要先确认（录入数不正常提醒）：单箱重原来 1.25（每方 8.3 公斤）改成 5，测的东西不变
+      const w = await save(STAFF, { ...base, id: n.id, products: [P({ itemName: "灯具", packageCount: 2, weightKg: 5 }), P({ itemName: "鞋", packageCount: 3, lengthCm: 100, widthCm: 50, heightCm: 20 })] });
+      assert.equal(w.weightKg, 10, "只有第 1 款有单箱重：2 × 5");
       assert.equal(w.volumeM3, 0.3, "只有第 2 款有尺寸：1 × 0.5 × 0.2 × 3");
       const back = await save(STAFF, { ...base, id: n.id, weightKg: "33", products: [P({ itemName: "灯具", packageCount: 2 }), P({ itemName: "鞋", packageCount: 3 })] });
       assert.equal(back.weightKg, 33, "算不出来：用这次手填的");
       assert.equal(back.volumeM3, 0.5);
       // 有单箱重但那款没件数：算不进去
-      const noPkg = await save(STAFF, { ...base, id: n.id, weightKg: "7", products: [P({ itemName: "灯具", weightKg: 3 })] });
-      assert.equal(noPkg.weightKg, 7);
+      const noPkg = await save(STAFF, { ...base, id: n.id, weightKg: "17", products: [P({ itemName: "灯具", weightKg: 3 })] });
+      assert.equal(noPkg.weightKg, 17);
     });
 
     await check("N43 冲突检测：同事改了任何一款 → 「产品明细变了」、库里还是同事那份；页面上有一行空白产品、库里一款都没有时不误报；base 的产品明细读不懂当冲突", async () => {

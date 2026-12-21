@@ -137,6 +137,8 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   ["container_preloads", "created_by_id"],
   ["container_preloads", "closed_by_id"],
   ["customs_sheet_revisions", "author_id"],
+  // 录入数不正常提醒（2026-12-22）：谁点了「我核对过，确实是这个数」
+  ["data_sanity_confirmations", "actor_id"],
 ];
 
 /** 大段文字 / JSON 里出现过 "号"（带双引号，跟 JSON.stringify 一样）就算用过 */
@@ -195,6 +197,7 @@ export const USER_REFERENCE_EXCLUDED: ReadonlyArray<readonly [table: string, col
   ["agent_rebate_lines", "product_names", "品名"],
   ["arrival_notice_snapshots", "data", "转正式那一刻的到货通知原样（里面的唛头是客户；原样跟着到货通知一起删，到货通知本身的 client_id / created_by 已在清单里）"],
   ["customs_sheet_revisions", "snapshot", "报关资料每一版的原样（货物、唛头是客户、申报值，不记员工账号；谁存的在同表 author_id，已在清单里）"],
+  ["data_sanity_confirmations", "issues", "当时弹出来的提醒（哪一项、多少、正常多少、品名），不记账号；谁确认的在同表 actor_id，已在清单里"],
   ["chaipai_callback_events", "payload", "拆派仓回传原文（运单 / 柜子 / 照片，不记湘泰账号）"],
   ["chaipai_shipment_states", "released_routes", "拆派仓放行的路线"],
 ];
