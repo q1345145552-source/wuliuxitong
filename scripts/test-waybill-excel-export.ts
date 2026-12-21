@@ -5,7 +5,8 @@
  *     整票的（运单号、客户、加收金额、运输方式、发货时间、总件数、总重量、总体积、计费体积、所属仓库、到仓日期、可编辑、更新时间）
  *     同一票几行合并成一格、值只写在第一行；产品自己的（品名、货型、件数、长宽高、单件重量、国内单号）一行写一行的；
  *   · 整票件数 / 重量 / 体积还是整票数（拆过柜的父单不是剩余量），计费体积照旧按低消补、读不到配置就不补；
- *   · 国内单号拆到每一行，整票另有的真单号补在第一行（加起来跟原来那一格一个号都不少）；
+ *   · 国内单号拆到每一行（两行号一样就各写各的），整票另有的真单号写在第一行、标「整票」（去重后跟原来那一格一个不少、一个不多）；
+ *   · 产品行件数合计跟实收总件数对不上时，「总件数」那格有批注说以哪个为准；产品行品名空着退回整票的品名；
  *   · 没有产品行的老单只出一行；
  *   · 真写一份 xlsx 读回来：合并的格子在、上下居中、国内单号是文字；
  *   · 员工页接上了、文件名照旧；超管那份没动。
@@ -19,7 +20,7 @@ import { domesticNosLabel } from "../packages/shared-types/product-names";
 /* 路径放变量里动态取：模块引了 .tsx（ShipmentTableGrid 的整票件数 / 重量 / 体积），测试脚本那份 tsconfig 没开 jsx（同 test-dims-check-export 的做法）。 */
 const MODULE_PATH = "../apps/web/src/modules/shipment/waybill-excel-export";
 type Cell = string | number;
-type Sheet = { headers: string[]; widths: number[]; rows: Cell[][]; merges: Array<{ fromRow: number; toRow: number; col: number }>; waybills: number };
+type Sheet = { headers: string[]; widths: number[]; rows: Cell[][]; merges: Array<{ fromRow: number; toRow: number; col: number }>; notes: Array<{ row: number; col: number; text: string }>; waybills: number };
 type ExportModule = {
   WAYBILL_EXCEL_COLUMNS: ReadonlyArray<{ key: string; header: string; level: "waybill" | "product"; width: number }>;
   buildWaybillExcelSheet: (items: ReadonlyArray<Record<string, unknown>>, minVolumeMap: Record<string, number> | null) => Sheet;
@@ -159,9 +160,11 @@ async function main() {
     assert.equal(one({ totalVolumeM3: 0, volumeM3: 0 }, MIN), "-");
   });
 
-  await check("W8 国内单号拆到每一行：整票另有的真单号补在第一行，加起来跟原来那一格一个不少", () => {
+  await check("W8 国内单号拆到每一行：两行号一样各写各的；整票另有的真单号写在第一行、标「整票」；去重后跟原来那一格一个不少、一个不多", () => {
     const cases: Array<[Array<Record<string, unknown>>, string, string[]]> = [
-      [[product({ domesticTrackingNo: "SF1" }), product({ domesticTrackingNo: "" })], "TOP9", ["SF1、TOP9", "货拉拉"]],
+      [[product({ domesticTrackingNo: "SF1" }), product({ domesticTrackingNo: "" })], "TOP9", ["SF1（整票：TOP9）", "货拉拉"]],
+      [[product({ domesticTrackingNo: "" }), product({ domesticTrackingNo: "SF2" })], "TOP9", ["货拉拉（整票：TOP9）", "SF2"]],
+      [[product({ domesticTrackingNo: "SF1" }), product({ domesticTrackingNo: "SF1" })], "", ["SF1", "SF1"]],
       [[product({ domesticTrackingNo: "SF1" }), product({ domesticTrackingNo: "SF2" })], "SF2", ["SF1", "SF2"]],
       [[product({ domesticTrackingNo: "" }), product({ domesticTrackingNo: " " })], "货拉拉", ["货拉拉", "货拉拉"]],
       [[product({ domesticTrackingNo: "SF1" })], "", ["SF1"]],
@@ -170,9 +173,26 @@ async function main() {
       const sheet = buildWaybillExcelSheet([waybill({ products, domesticTrackingNo: top })], MIN);
       const got = sheet.rows.map((r) => String(r[col("国内单号")]));
       assert.deepEqual(got, want);
-      const split = (s: string) => new Set(s.split("、").map((x) => x.trim()).filter(Boolean));
-      assert.deepEqual(split(got.join("、")), split(domesticNosLabel(products as never, top)), "每行加起来要跟原来那一格的号一样");
+      // 「（整票：X）」里的 X 也是一个号；去重后跟原来那一格的号比（原来那一格本来就去重了）
+      const split = (s: string) => new Set(s.replace(/（整票：([^）]+)）/g, "、$1").split("、").map((x) => x.trim()).filter(Boolean));
+      assert.deepEqual(split(got.join("、")), split(domesticNosLabel(products as never, top)), "每行去重后要跟原来那一格的号一样");
     }
+  });
+
+  await check("W8b 产品行件数合计跟实收总件数对不上（多款货预报单收货时改了件数）：「总件数」那格有批注说以哪个为准；对得上、或有一行没填件数就不加", () => {
+    const one = (counts: Array<number | null>, total: number) => buildWaybillExcelSheet([waybill({
+      totalPackageCount: total, packageCount: total, products: counts.map((n, i) => product({ itemName: `款${i}`, packageCount: n })),
+    })], MIN).notes;
+    assert.deepEqual(one([3, 4], 9), [{ row: 0, col: col("总件数"), text: "产品行件数合计 7，实收 9，以总件数为准" }]);
+    assert.deepEqual(one([3, 4], 7), []);
+    assert.deepEqual(one([3, null], 9), [], "有一行没填件数就算不出合计，不乱写");
+    const two = buildWaybillExcelSheet([waybill({ trackingNo: "ZZ-1" }), waybill({ trackingNo: "ZZ-2", totalPackageCount: 9, products: [product({ packageCount: 3 }), product({ packageCount: 4 })] })], MIN);
+    assert.deepEqual(two.notes.map((n) => n.row), [1], "批注落在那一票自己的第一行");
+  });
+
+  await check("W8c 产品行品名空着（异常老数据）退回整票的品名，跟「导出核对表」一样", () => {
+    const sheet = buildWaybillExcelSheet([waybill({ itemName: "整票品名", products: [product({ itemName: " " }), product({ itemName: "第二款" })] })], MIN);
+    assert.deepEqual(sheet.rows.map((r) => r[col("品名")]), ["整票品名", "第二款"]);
   });
 
   await check("W9 真写一份 xlsx 读回来：表头、合并的格子在、上下居中、国内单号是文字、长数字不变样", async () => {
@@ -201,6 +221,13 @@ async function main() {
     assert.equal(no.value, "773024576709512");
     assert.equal(typeof no.value, "string", "长单号存成文字，不会变成科学计数");
     assert.equal(ws!.getColumn(col("国内单号") + 1).width, 22);
+    // 批注真写进文件：再导一份件数对不上的
+    const noted = buildWaybillExcelSheet([waybill({ totalPackageCount: 9, products: [product({ packageCount: 3 }), product({ packageCount: 4 })] })], MIN);
+    const wb2 = new ExcelJS.Workbook();
+    await wb2.xlsx.load(Buffer.from(await writeWaybillExcel(noted)) as never);
+    const note = wb2.getWorksheet("运单列表")!.getCell(`${letter("总件数")}2`).note as unknown;
+    const noteText = typeof note === "string" ? note : JSON.stringify(note);
+    assert.ok(noteText.includes("产品行件数合计 7，实收 9，以总件数为准"), `「总件数」那格的批注没写进文件：${noteText}`);
   });
 
   await check("W10 员工页接上了：用这个模块、文件名照旧、条数按运单算；老写法的 4 列没了；超管那份没动", () => {

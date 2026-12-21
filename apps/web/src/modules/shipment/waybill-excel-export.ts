@@ -67,6 +67,8 @@ export interface WaybillExcelSheet {
   rows: WaybillExcelCell[][];
   /** 要合并的格子：数据行下标（从 0 数，不含表头）、列下标（从 0 数），同一列 fromRow 到 toRow。 */
   merges: Array<{ fromRow: number; toRow: number; col: number }>;
+  /** 格子上的批注（同样的行列下标）：产品行件数合计跟实收总件数对不上时，在「总件数」那格说明一句。 */
+  notes: Array<{ row: number; col: number; text: string }>;
   /** 导了几张运单（行数可能更多：一种产品一行）。 */
   waybills: number;
 }
@@ -109,10 +111,11 @@ function productRowsOf(item: WaybillExcelItem): Array<Record<string, WaybillExce
       domesticNo: domesticNosLabel([], item.domesticTrackingNo) || "-",
     }];
   }
-  // 产品行按接口给的顺序（后端按 sortOrder 排好了）；国内单号拆到每一行，整票另有的真单号补在第一行（跟 domesticNosLabel 一个不少）
+  // 产品行按接口给的顺序（后端按 sortOrder 排好了）；国内单号拆到每一行，整票另有的真单号写在第一行、标「整票」（去重后跟 domesticNosLabel 一个不少）
   const nos = domesticNosPerProduct(products, item.domesticTrackingNo);
   return products.map((p, i) => ({
-    itemName: (p.itemName ?? "").trim() || "-",
+    // 产品行品名空着（异常老数据）退回整票的品名，跟「导出核对表」一样（2026-12-21 dsh 建议）
+    itemName: (p.itemName ?? "").trim() || (item.itemName ?? "").trim() || "-",
     cargo: cargoTypeLabel([p.cargoType], item.cargoType),
     pieces: knownPackageCount(p.packageCount) ?? "-",
     lengthCm: positiveOrDash(p.lengthCm),
@@ -135,6 +138,8 @@ export function buildWaybillExcelSheet(
   const widths = WAYBILL_EXCEL_COLUMNS.map((c) => c.width);
   const rows: WaybillExcelCell[][] = [];
   const merges: WaybillExcelSheet["merges"] = [];
+  const notes: WaybillExcelSheet["notes"] = [];
+  const totalPiecesCol = WAYBILL_EXCEL_COLUMNS.findIndex((c) => c.key === "totalPieces");
   for (const item of items) {
     const whole = waybillCells(item, minVolumeMap);
     const lines = productRowsOf(item);
@@ -145,13 +150,21 @@ export function buildWaybillExcelSheet(
         return i === 0 ? (whole[c.key as ColumnKey] ?? "-") : "";
       }));
     });
+    /* 产品行件数是客户报的，总件数是仓库实收（totalPackageCountOf 先听后端的整票数）：多款货的预报单收货时改了件数（报 3 + 4、实收 9），
+       产品行不会跟着改 —— 两个数并排放着会以为导错了，在「总件数」那格写清楚以哪个为准（2026-12-21 dsh 建议）。 */
+    const counts = (item.products ?? []).map((p) => knownPackageCount(p.packageCount));
+    const total = whole.totalPieces;
+    if (counts.length > 0 && counts.every((n) => n != null) && typeof total === "number") {
+      const sum = counts.reduce((a: number, n) => a + (n ?? 0), 0);
+      if (sum !== total) notes.push({ row: first, col: totalPiecesCol, text: `产品行件数合计 ${sum}，实收 ${total}，以总件数为准` });
+    }
     if (lines.length > 1) {
       WAYBILL_EXCEL_COLUMNS.forEach((c, col) => {
         if (c.level === "waybill") merges.push({ fromRow: first, toRow: first + lines.length - 1, col });
       });
     }
   }
-  return { headers, widths, rows, merges, waybills: items.length };
+  return { headers, widths, rows, merges, notes, waybills: items.length };
 }
 
 /** 生成 xlsx。exceljs 按需加载（同「导出核对表」的写法）。合并的格子上下居中，不然 Excel 默认靠下、看着像是跟下一票的。 */
@@ -167,6 +180,7 @@ export async function writeWaybillExcel(sheet: WaybillExcelSheet): Promise<Uint8
     });
   });
   // 表头占第 1 行，数据从第 2 行起；exceljs 的行列从 1 数
+  for (const n of sheet.notes) ws.getCell(n.row + 2, n.col + 1).note = n.text;
   for (const m of sheet.merges) ws.mergeCells(m.fromRow + 2, m.col + 1, m.toRow + 2, m.col + 1);
   const buffer = await wb.xlsx.writeBuffer();
   return new Uint8Array(buffer as ArrayBuffer);
