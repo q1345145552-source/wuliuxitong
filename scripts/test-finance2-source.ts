@@ -17,6 +17,7 @@ import {
 } from "../apps/api/src/modules/finance2/paths";
 import {
   WAYBILL_KEYS,
+  arrivedOnOf,
   buildWaybill,
   decodeCursor,
   deletedWaybill,
@@ -97,7 +98,7 @@ function splitSource(): WaybillSource {
   return {
     order: {
       clientId: "20231", warehouseId: "wh_yiwu_01", transportMode: "sea", cargoType: "normal",
-      volumeM3: D("5.6"), weightKg: D("720"), packageCount: 40, approvalStatus: "approved", receivableAmountCny: D("999.5"), createdAt: T("2026-11-08T04:00:00Z"),
+      volumeM3: D("5.6"), weightKg: D("720"), packageCount: 40, approvalStatus: "approved", receivableAmountCny: D("999.5"), createdAt: T("2026-11-08T04:00:00Z"), shipDate: "2026-11-07",
     },
     agentId: "cm3agent0003",
     mother: { id: "s0", trackingNo: "XT2611100045", parentTrackingNo: null, currentStatus: "departed", volumeM3: D("0"), weightKg: D("0"), packageCount: 0 },
@@ -227,9 +228,22 @@ test("V7 删除记录（约定 3.9）：只有运单号、改动时间、删除�
   assert.deepEqual(w, {
     waybillNo: "XT2611170021", customerMark: null, agentId: null, warehouseCode: null, transportMode: null, cargoType: null, volumeCbm: null,
     weightKg: null, pieces: null, products: [], approvalStatus: null, status: null, statusChangedAt: null, statusHistory: [],
-    warehouseConfirmedAt: null, signedAt: null, isFcl: false, fcl: null, containers: [], splits: [], createdAt: null,
+    warehouseConfirmedAt: null, arrivedOn: null, signedAt: null, isFcl: false, fcl: null, containers: [], splits: [], createdAt: null,
     changedAt: "2026-11-18T09:30:00.001Z", deletedAt: "2026-11-18T09:30:00.000Z",
   });
+});
+
+test("V7b 到仓日期（老板 12-21：财务按到仓日期归月、取价）：填了用填的，没填 / 不像日子用建单那天的北京日期", () => {
+  assert.equal(buildWaybill(splitSource()).arrivedOn, "2026-11-07", "填了的照填的给");
+  // 建单 11-30 17:30 UTC = 北京 12-01 01:30：没填到仓日期就按北京日期算 12-01（跟运单列表一样）
+  assert.equal(arrivedOnOf(null, T("2026-11-30T17:30:00Z")), "2026-12-01");
+  assert.equal(arrivedOnOf("", T("2026-11-30T15:59:59Z")), "2026-11-30");
+  assert.equal(arrivedOnOf(" 2026-11-30 ", T("2026-12-03T07:46:17Z")), "2026-11-30", "前后空格不算");
+  assert.equal(arrivedOnOf("2026-02-31", T("2026-03-02T02:00:00Z")), "2026-03-02", "不存在的日子不认");
+  assert.equal(arrivedOnOf("2026/11/30", T("2026-12-01T02:00:00Z")), "2026-12-01", "不是 YYYY-MM-DD 不认");
+  const s = splitSource();
+  s.order.shipDate = null;
+  assert.equal(buildWaybill(s).arrivedOn, "2026-11-08", "没填就用建单那天（北京 11-08 12:00）");
 });
 
 test("V8 JSON 里金额、体积、重量、尺寸没有一个是数字；时间都带 Z", () => {

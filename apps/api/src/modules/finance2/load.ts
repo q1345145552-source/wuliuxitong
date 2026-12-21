@@ -145,7 +145,7 @@ export async function loadWaybills(tx: Tx, companyId: string, rows: ReadonlyArra
       order: {
         select: {
           clientId: true, warehouseId: true, transportMode: true, cargoType: true, volumeM3: true, weightKg: true,
-          packageCount: true, approvalStatus: true, receivableAmountCny: true, createdAt: true, updatedAt: true,
+          packageCount: true, approvalStatus: true, receivableAmountCny: true, createdAt: true, updatedAt: true, shipDate: true,
           client: { select: { agentId: true } },
         },
       },

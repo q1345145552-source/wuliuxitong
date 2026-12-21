@@ -39,6 +39,8 @@ const OLD_KEY = "0ld-Fin4nce2-k3y-zY8xW6vU4tS2rQ0pO9nM";
 const ROOT = path.join(__dirname, "..");
 const SCHEMA = path.join(ROOT, "apps/api/prisma/schema.prisma");
 const MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261119_finance2_readonly_api/migration.sql");
+/** 老板 2026-12-21：订单改动记录多认「到仓日期」ship_date（财务按到仓日期归月、取价） */
+const MIGRATION_ARRIVED_ON = path.join(ROOT, "apps/api/prisma/migrations/20261226_finance2_arrived_on/migration.sql");
 const DRIFT = path.join(ROOT, "scripts/check-schema-drift.sql");
 
 const ADMIN = { userId: "zz_f2_admin", companyId: CO, role: "admin" as const, name: "超管ZZF2", agentId: null };
@@ -118,6 +120,10 @@ async function main(): Promise<void> {
     for (const n of [1, 2]) {
       const r = runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION], tmpUrl);
       assert.equal(r.code, 0, `迁移第 ${n} 遍失败：${r.out.slice(-400)}`);
+    }
+    for (const n of [1, 2]) {
+      const r = runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION_ARRIVED_ON], tmpUrl);
+      assert.equal(r.code, 0, `到仓日期那条迁移第 ${n} 遍失败：${r.out.slice(-400)}`);
     }
 
     process.env.DATABASE_URL = tmpUrl;
@@ -230,6 +236,9 @@ async function main(): Promise<void> {
       assert.deepEqual(rows, [{ source: "backfill", deleted: false, at: "2026-08-02 00:00" }], "取订单 / 运单最后改动里晚的那个");
       const third = runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION], tmpUrl);
       assert.equal(third.code, 0);
+      // 跟线上的先后一样：老迁移之后再跑到仓日期那条（老迁移重跑会把订单触发器换回不认 ship_date 的样子）
+      const arrivedAgain = runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION_ARRIVED_ON], tmpUrl);
+      assert.equal(arrivedAgain.code, 0);
       assert.equal(Number((await raw.$queryRawUnsafe<Row[]>(`SELECT count(*)::int AS n FROM finance2_waybill_changes WHERE waybill_no = 'ZZF2OLD1'`))[0].n), 1, "再跑一遍不补第二条");
     });
 
@@ -368,7 +377,7 @@ async function main(): Promise<void> {
         waybillNo: "ZZF2A001", customerMark: C_DIRECT, agentId: null, warehouseCode: WH, transportMode: "sea", cargoType: "normal",
         volumeCbm: "1.152", weightKg: "186.50", pieces: 12,
         products: [{ cargoType: "normal", name: "收纳盒", lengthCm: "60", widthCm: "40", heightCm: "40", pieces: 12, volumeCbm: "1.152000" }],
-        approvalStatus: "approved", status: "inWarehouseCN", statusChangedAt: null, statusHistory: null, warehouseConfirmedAt: null, signedAt: null,
+        approvalStatus: "approved", status: "inWarehouseCN", statusChangedAt: null, statusHistory: null, warehouseConfirmedAt: null, arrivedOn: "2026-11-18", signedAt: null,
         isFcl: false, fcl: null, containers: [], splits: [], createdAt: null, changedAt: null, deletedAt: null,
       });
       const inWh = logs.filter((l: Row) => l.toStatus === "inWarehouseCN");
@@ -442,6 +451,22 @@ async function main(): Promise<void> {
       assert.equal(after!.warehouseConfirmedAt, before.warehouseConfirmedAt);
     });
 
+    await test("C7b 改了到仓日期（老板 12-21：财务按到仓日期归月、取价）：同一票再出现在 changes 里、arrivedOn 是新的、确认收货时间不变", async () => {
+      const t = await checkpoint();
+      const s = await shipByNo("ZZF2A007");
+      const before = await item("ZZF2A007");
+      await must("POST /admin/orders/update", ADMIN, { orderId: s.orderId, shipDate: "2026-11-30" });
+      const after = latestByNo(await pullChanges(t)).get("ZZF2A007");
+      assert.ok(after, "改了到仓日期没出现在 changes 里");
+      assert.equal(after!.arrivedOn, "2026-11-30");
+      assert.ok(after!.changedAt > before.changedAt);
+      assert.equal(after!.warehouseConfirmedAt, before.warehouseConfirmedAt);
+      // 再改一遍同一天：库里没变，不该再记一笔
+      const t2 = await checkpoint();
+      await must("POST /admin/orders/update", ADMIN, { orderId: s.orderId, shipDate: "2026-11-30" });
+      assert.equal(latestByNo(await pullChanges(t2)).get("ZZF2A007"), undefined, "到仓日期没变也记了一笔");
+    });
+
     await test("C8 被取消：状态 cancelled，确认收货时间还在", async () => {
       const t = await checkpoint();
       const s = await shipByNo("ZZF2A008");
@@ -465,7 +490,7 @@ async function main(): Promise<void> {
       assert.deepEqual({ ...w, changedAt: null, deletedAt: null }, {
         waybillNo: "ZZF2A009", customerMark: null, agentId: null, warehouseCode: null, transportMode: null, cargoType: null, volumeCbm: null,
         weightKg: null, pieces: null, products: [], approvalStatus: null, status: null, statusChangedAt: null, statusHistory: [],
-        warehouseConfirmedAt: null, signedAt: null, isFcl: false, fcl: null, containers: [], splits: [], createdAt: null, changedAt: null, deletedAt: null,
+        warehouseConfirmedAt: null, arrivedOn: null, signedAt: null, isFcl: false, fcl: null, containers: [], splits: [], createdAt: null, changedAt: null, deletedAt: null,
       });
       assert.deepEqual(await item("ZZF2A009"), w);
     });

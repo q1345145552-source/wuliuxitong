@@ -27,6 +27,8 @@ export interface SourceOrder {
   approvalStatus: string;
   receivableAmountCny: Dec;
   createdAt: Date;
+  /** 到仓日期（orders.ship_date，员工建单时填的 YYYY-MM-DD；可能空） */
+  shipDate: string | null;
 }
 
 export interface SourceShipment {
@@ -135,6 +137,8 @@ export interface Finance2Waybill {
   statusChangedAt: string | null;
   statusHistory: Array<{ status: string; at: string }>;
   warehouseConfirmedAt: string | null;
+  /** 到仓日期 YYYY-MM-DD（列表「到仓日期」那一格：填了的用填的，没填的用建单那天的北京日期；财务按它归月、取价） */
+  arrivedOn: string | null;
   signedAt: string | null;
   isFcl: boolean;
   fcl: Finance2Fcl | null;
@@ -148,7 +152,7 @@ export interface Finance2Waybill {
 /** 约定 2.3 的字段顺序（测试拿它钉「一个不多一个不少」） */
 export const WAYBILL_KEYS = [
   "waybillNo", "customerMark", "agentId", "warehouseCode", "transportMode", "cargoType", "volumeCbm", "weightKg", "pieces",
-  "products", "approvalStatus", "status", "statusChangedAt", "statusHistory", "warehouseConfirmedAt", "signedAt",
+  "products", "approvalStatus", "status", "statusChangedAt", "statusHistory", "warehouseConfirmedAt", "arrivedOn", "signedAt",
   "isFcl", "fcl", "containers", "splits", "createdAt", "changedAt", "deletedAt",
 ] as const;
 
@@ -223,6 +227,19 @@ function lastLogAt(logs: readonly SourceLog[] | undefined): Date | null {
 
 /* ---------- 拼一票 ---------- */
 
+/**
+ * 到仓日期（老板 2026-12-21 定：财务按到国内仓的日期归月、取价）：跟运单列表「到仓日期」那一格同一个口径——
+ * 员工填了的（YYYY-MM-DD、是真日子）用填的；没填、或者填的不像日子，用建单那天的北京日期。
+ */
+export function arrivedOnOf(shipDate: string | null | undefined, createdAt: Date): string {
+  const text = (shipDate ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const d = new Date(`${text}T00:00:00Z`);
+    if (!Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === text) return text;
+  }
+  return new Date(createdAt.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+}
+
 export function buildWaybill(source: WaybillSource): Finance2Waybill {
   const { order, mother, children } = source;
   const family = [mother, ...children];
@@ -262,6 +279,7 @@ export function buildWaybill(source: WaybillSource): Finance2Waybill {
     statusChangedAt: iso(lastLogAt(motherLogs)),
     statusHistory: motherLogs.map((log) => ({ status: log.toStatus, at: log.changedAt.toISOString() })),
     warehouseConfirmedAt: iso(warehouseConfirmedAtOf(order.approvalStatus, mother.currentStatus, motherLogs)),
+    arrivedOn: arrivedOnOf(order.shipDate, order.createdAt),
     signedAt: iso(signedAtOf(source)),
     isFcl: fclItem !== null,
     fcl: fclItem
@@ -311,6 +329,7 @@ export function deletedWaybill(waybillNo: string, deletedAt: Date, changedAt: Da
     statusChangedAt: null,
     statusHistory: [],
     warehouseConfirmedAt: null,
+    arrivedOn: null,
     signedAt: null,
     isFcl: false,
     fcl: null,
