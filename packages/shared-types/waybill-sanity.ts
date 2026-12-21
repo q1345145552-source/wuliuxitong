@@ -58,7 +58,10 @@ const round = (n: number, digits: number): number => {
   const f = 10 ** digits;
   return Math.round((n + Number.EPSILON) * f) / f;
 };
-/** 按数据库精度取整（重量 Decimal(10,2)、方数 Decimal(10,3)）：存进库的就是这个数，判断也用它（dsh 第 1 轮：60.0004 方存进去是 60.000，不该问） */
+/**
+ * 按数据库精度取整（整票重量 Decimal(10,2)、整票方数 Decimal(10,3)）：存进库的就是这个数，判断也用它（dsh 第 1 轮：60.0004 方存进去是 60.000，不该问）。
+ * 产品行单件重在库里是 Float，录入时卡成最多 2 位小数（requireDecimal DECIMAL_10_2），这里也按 2 位取整。
+ */
 const kg = (n: number): number => round(n, 2);
 const m3 = (n: number): number => round(n, 3);
 
@@ -74,11 +77,12 @@ export function waybillSanityIssues(input: WaybillSanityInput): WaybillSanityIss
     issues.push({ code: "VOLUME_HIGH", value: volume, limit: L.maxVolumeM3 });
   }
   if (volume !== null && weight !== null && volume > 0 && weight > 0) {
-    const d = weight / volume;
+    // 先抹掉除法的浮点尾巴（20100.67 ÷ 13.4 正好 1500.05，直接算是 1500.0499999…，会被舍成 1500.0；dsh 第 2 轮）
+    const d = Number((weight / volume).toPrecision(12));
     const d1 = round(d, 1);
     if (d1 > L.maxDensityKgPerM3) {
-      // 明显超出的取整到个位好看（1,991）；刚刚超出一点的留 1 位（1,500.3），不会写成 1,500
-      issues.push({ code: "DENSITY_HIGH", value: Math.round(d) > L.maxDensityKgPerM3 ? Math.round(d) : d1, limit: L.maxDensityKgPerM3 });
+      // 超出 1 公斤以上的取整到个位好看（1,991）；刚刚超出一点的留 1 位（1,500.5），显示的跟判断用的一样
+      issues.push({ code: "DENSITY_HIGH", value: d1 >= L.maxDensityKgPerM3 + 1 ? Math.round(d) : d1, limit: L.maxDensityKgPerM3 });
     } else if (d1 < L.minDensityKgPerM3) {
       issues.push({ code: "DENSITY_LOW", value: d1, limit: L.minDensityKgPerM3 });
     }

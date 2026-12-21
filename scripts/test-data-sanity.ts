@@ -61,6 +61,10 @@ test("S3 比重：正好 1,500 / 20 不提醒；超过 / 低于才提醒；重�
   assert.equal(waybillSanityIssues({ volumeM3: 1, weightKg: 19.94 })[0].value, 19.9);
   assert.deepEqual(waybillSanityIssues({ volumeM3: 1, weightKg: 1500.04 }), []);
   assert.equal(waybillSanityIssues({ volumeM3: 1, weightKg: 1500.06 })[0].value, 1500.1);
+  // 刚超出一点的显示判断用的那一位小数（不写成 1,501）；正好半位的不被浮点尾巴吃掉（dsh 第 2 轮）
+  assert.equal(waybillSanityIssues({ volumeM3: 1, weightKg: 1500.5 })[0].value, 1500.5);
+  assert.equal(waybillSanityIssues({ volumeM3: 13.4, weightKg: 20100.67 })[0]?.value, 1500.1);
+  assert.equal(waybillSanityIssues({ volumeM3: 1, weightKg: 1501 })[0].value, 1501);
 });
 test("S4 单件重量：看产品行的单件重（3000 正好不提醒，3000.4 提醒、弹框写 3000.4、带品名）；件数没填的行也看；没有产品行重量时用整票重量 ÷ 件数", () => {
   assert.deepEqual(waybillSanityIssues({ volumeM3: 3, weightKg: 4000, products: [{ itemName: "焊条", packageCount: 2, weightKg: 3000 }] }).filter((i) => i.code === "PIECE_WEIGHT_HIGH"), []);
@@ -112,7 +116,6 @@ test("S8b 弹框上写的「现在多少」一定在界限外面（扫一遍界�
     ]) {
       if (i.code === "DENSITY_LOW") assert.ok(i.value < i.limit, `${i.code} 写成 ${i.value}，不在界限 ${i.limit} 外面`);
       else assert.ok(i.value > i.limit, `${i.code} 写成 ${i.value}，不在界限 ${i.limit} 外面`);
-      assert.ok(!sanityIssueText(i, "zh").includes(`${i.limit.toLocaleString("en-US")} 方，正常`) || i.value !== i.limit);
     }
   }
 });

@@ -332,6 +332,10 @@ async function main(): Promise<void> {
       assert.equal(Number((await orderOf(okNo)).order.volumeM3), 60);
       assert.equal((await confirmations({ label: okNo })).length, 0);
       expectConfirm(await call("POST /staff/orders", ADMIN, orderBody(uniq("E"), [{ name: "板材", boxes: 10, l: 100, w: 100, h: 600.1, kg: 1000 }])), "VOLUME_HIGH");
+      // 单件 3000.4 公斤：问，弹框写 3000.4（不写成 3,000）
+      const r = await call("POST /staff/orders", ADMIN, orderBody(uniq("E"), [{ name: "铸件", boxes: 1, l: 120, w: 100, h: 100, kg: 3000.4 }]));
+      expectConfirm(r, "DENSITY_HIGH,PIECE_WEIGHT_HIGH");
+      assert.equal(r.data.sanityIssues.find((i: Row) => i.code === "PIECE_WEIGHT_HIGH").value, 3000.4);
     });
     await test("D16 两个人前后脚确认同一份数：第二个人带着确认来、数跟库里一样 → 也记一条；不带确认、数没变 → 不问不记", async () => {
       const s = await orderOf(weldNo); // D5 以后：5 托、每方 1,991
@@ -348,6 +352,18 @@ async function main(): Promise<void> {
       const rows = await confirmations({ source: "admin_orders_update" });
       assert.equal(rows.length, before + 1);
       assert.equal(rows[rows.length - 1].actorId, ADMIN.userId);
+    });
+    await test("D17 没确认过的老通知先转待入库：问一次、带确认转好；再转正式不再问（同一份数已经确认过）", async () => {
+      const no = uniq("IB");
+      const id = await savedNotice(no);
+      await pm.dataSanityConfirmation.deleteMany({ where: { companyId: CO, targetId: id } }); // 装成上线前登记的
+      const key = expectConfirm(await call("POST /staff/arrival-notices/convert", STAFF, { id, to: "inbound" }), "DENSITY_HIGH,PIECE_WEIGHT_HIGH");
+      assert.equal(await pm.shipment.count({ where: { companyId: CO, trackingNo: no } }), 0, "409 了却建了待入库运单");
+      await must("POST /staff/arrival-notices/convert", STAFF, { id, to: "inbound", sanityAck: key });
+      assert.equal((await pm.shipment.findFirst({ where: { companyId: CO, trackingNo: no } })).currentStatus, "pendingInbound");
+      await must("POST /staff/arrival-notices/convert", STAFF, { id, to: "formal" });
+      assert.equal((await pm.shipment.findFirst({ where: { companyId: CO, trackingNo: no } })).currentStatus, "inWarehouseCN");
+      assert.equal((await confirmations({ source: "arrival_notices_convert", targetId: id })).length, 1, "转正式又问 / 又记了");
     });
   } finally {
     await cleanup();

@@ -45,7 +45,7 @@ export async function requestMobileApi<T>(path: `/client/${string}` | "/auth/cha
       response = await fetch(url, {
         ...init, headers, cache: "no-store", redirect: "error", signal: request.signal,
       });
-      /* 录入「数不太正常」（2026-12-22 老板，客户报预报单也一样）：后端回 409 要确认 → 弹提醒框（跟着 app 的语言，泰文 / 中文），
+      /* 录入「数不太正常」（2026-12-22 老板，客户报预报单也一样）：后端回 409 要确认 → 弹提醒框（跟着 app 的语言，泰文 / 英文），
          点「ตรวจสอบแล้ว / 我核对过」带上 sanityAck 原样重发一次（重发自己 60 秒计时，见 sanity-fetch.ts）。下面那些检查都对最后这份响应做 */
       response = await handleSanityConfirm(response, init, (next) => fetch(url, {
         ...next, headers, cache: "no-store", redirect: "error",
