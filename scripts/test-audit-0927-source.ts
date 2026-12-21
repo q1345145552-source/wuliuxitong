@@ -88,14 +88,18 @@ check("#9 「柜号」筛选比 batchNo；两端都没有「批次号」筛选�
 });
 
 check("#10 员工导出总重量/总体积/计费体积用整票量", () => {
-  const src = read("apps/web/src/app/staff/page.tsx");
-  const i = src.indexOf("const rows = source.map((item) => ({");
+  // 员工那张表 2026-12-21 搬进 modules/shipment/waybill-excel-export.ts（一种产品一行，整票的几格合并），整票口径不变
+  const src = read("apps/web/src/modules/shipment/waybill-excel-export.ts");
+  const i = src.indexOf("function waybillCells(");
+  assert.ok(i > 0, "找不到整票那几格（waybillCells）");
   const block = src.slice(i, i + 2500);
-  assert.match(block, /总件数:\s*totalPackageCountOf\(item\)/, "总件数要跟列表一样用 totalPackageCountOf（整票），不然一行里件数是剩余、重量是整票");
-  assert.match(block, /总重量:\s*totalWeightOf\(item\)/, "总重量要跟列表一样用 totalWeightOf（整票）");
-  assert.match(block, /总体积:\s*totalVolumeOf\(item\)/, "总体积要跟列表一样用 totalVolumeOf（整票）");
-  assert.ok(!/总重量:\s*item\.weightKg \?\?/.test(block), "总重量还在直接用剩余量");
-  assert.match(block, /\[billedVolumeCol\]:[\s\S]{0,40}totalVolumeOf\(item\)/, "计费体积也要按整票量算");
+  assert.match(block, /const volume = totalVolumeOf\(item\);/, "整票体积要跟列表一样用 totalVolumeOf（整票）");
+  assert.match(block, /totalPieces:\s*totalPackageCountOf\(item\)/, "总件数要跟列表一样用 totalPackageCountOf（整票），不然一行里件数是剩余、重量是整票");
+  assert.match(block, /totalWeight:\s*totalWeightOf\(item\)/, "总重量要跟列表一样用 totalWeightOf（整票）");
+  assert.match(block, /totalVolume:\s*volume \?\? "-"/, "总体积要跟列表一样用整票体积");
+  assert.ok(!/totalWeight:\s*item\.weightKg \?\?/.test(block), "总重量还在直接用剩余量");
+  assert.match(block, /billedVolume:\s*\(volume \?\? 0\) > 0 \? Math\.max\(volume!/, "计费体积也要按整票量算");
+  assert.ok(read("apps/web/src/app/staff/page.tsx").includes("buildWaybillExcelSheet(source, minVolumeMap)"), "员工导出没接上那张表");
 });
 
 check("#10b 超管 / 客户 / 代理导出的重量、体积也取整票（跟各自列表一样）", () => {

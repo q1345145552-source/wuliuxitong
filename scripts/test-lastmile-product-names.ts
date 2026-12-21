@@ -540,7 +540,6 @@ async function main(): Promise<void> {
      * 真正的运行时验收走浏览器：三端各搜一次后续产品名、各导一次 Excel。
      */
     const pages: Array<[string, string]> = [
-      ["员工端运单列表", "apps/web/src/app/staff/page.tsx"],
       ["管理端运单列表", "apps/web/src/app/admin/page.tsx"],
       ["客户端预报单列表", "apps/web/src/app/client/page.tsx"],
     ];
@@ -549,7 +548,15 @@ async function main(): Promise<void> {
       assert.ok(code.includes('from "../../../../../packages/shared-types/product-names"'), `${label} 没引入共享的拼名字函数`);
       assert.ok(/品名: productNamesLabel\(|productNamesLabel\(item\.products|productNamesLabel\(o\.products/.test(code), `${label} 的品名没走共享函数`);
     }
+    /* 员工端运单列表（2026-12-21 导出改成一种产品一行）：导出每行写这条产品行自己的品名，几行加起来就是全部产品名，
+       没有产品行的老单退回原来的 itemName；搜索照旧按拼好的全名搜（staffShipmentFilterRow 里用共享函数）。 */
+    const staffExport = fs.readFileSync(path.resolve("apps/web/src/modules/shipment/waybill-excel-export.ts"), "utf8");
+    assert.ok(staffExport.includes('itemName: (p.itemName ?? "").trim() || "-"'), "员工端导出每条产品行要写它自己的品名");
+    assert.ok(staffExport.includes('itemName: (item.itemName ?? "").trim() || "-"'), "员工端导出没有产品行的老单要退回原来的品名");
+    const filterRow = fs.readFileSync(path.resolve("apps/web/src/modules/shipment/export-filter.ts"), "utf8");
+    assert.ok(/export function staffShipmentFilterRow[\s\S]*?productNamesLabel\(item\.products/.test(filterRow), "员工端运单列表的搜索没走共享的拼名字函数");
     const staff = fs.readFileSync(path.resolve("apps/web/src/app/staff/page.tsx"), "utf8");
+    assert.ok(staff.includes("buildWaybillExcelSheet(source, minVolumeMap)"), "员工端导出没接上那张表");
     assert.ok(staff.includes("value={draft.itemName}"), "编辑框必须继续绑原样的 itemName，不许换成拼好的全名");
     const utils = fs.readFileSync(path.resolve("apps/web/src/modules/staff/utils.ts"), "utf8");
     assert.ok(utils.includes("itemName: item.itemName ?? \"\""), "编辑草稿必须继续取接口原样的 itemName");

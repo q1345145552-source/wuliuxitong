@@ -79,7 +79,6 @@ check("S1 国内单号导出口径：产品行按顺序去重、空号当「货�
 check("S2 三端导出 + 代理端导出 / 列表的「国内单号」都用 domesticNosLabel（产品行 + 整票），不再只拿整票那个号", () => {
   const uses: Array<[string, RegExp]> = [
     ["apps/web/src/app/client/page.tsx", /国内单号: domesticNosLabel\(o\.products, o\.domesticTrackingNo\) \|\| "-",/],
-    ["apps/web/src/app/staff/page.tsx", /国内单号: domesticNosLabel\(item\.products, item\.domesticTrackingNo\) \|\| "-",/],
     ["apps/web/src/app/admin/page.tsx", /国内单号: domesticNosLabel\(o\.products, o\.domesticTrackingNo\) \|\| "-",/],
     ["apps/web/src/components/agent/AgentShipments.tsx", /国内单号: domesticNosLabel\(o\.products, o\.domesticTrackingNo\) \|\| "-",/],
   ];
@@ -89,6 +88,15 @@ check("S2 三端导出 + 代理端导出 / 列表的「国内单号」都用 dom
     assert.ok(!/国内单号: (o|item)\.domesticTrackingNo \?\?/.test(src), `${rel} 还有只拿整票号的导出`);
     assert.match(src, /import \{[^}]*\bdomesticNosLabel\b[^}]*\} from "[./]+\/packages\/shared-types\/product-names";/, `${rel} 没从共用包导入 domesticNosLabel`);
   }
+  /* 员工端导出 2026-12-21 改成一种产品一行（modules/shipment/waybill-excel-export.ts）：国内单号拆到每一行（domesticNosPerProduct：
+     每行写这条产品行自己的号，整票另有的真单号补在第一行，加起来跟 domesticNosLabel 一个不少，test-waybill-excel-export W8 真跑对照）；
+     没有产品行的老单用整票的号。员工页本身不再写这一列。 */
+  const staffExport = code("apps/web/src/modules/shipment/waybill-excel-export.ts");
+  assert.match(staffExport, /const nos = domesticNosPerProduct\(products, item\.domesticTrackingNo\);/, "员工端导出的国内单号要按产品行拆、带上整票的号");
+  assert.match(staffExport, /domesticNo: nos\[i\] \|\| "-",/, "员工端导出每行写这条产品行的国内单号");
+  assert.match(staffExport, /domesticNo: domesticNosLabel\(\[\], item\.domesticTrackingNo\) \|\| "-",/, "员工端导出没有产品行的老单用整票的号");
+  assert.ok(!/domesticNo: item\.domesticTrackingNo \?\?/.test(staffExport), "员工端导出还有只拿整票号的写法");
+  assert.ok(!/国内单号: (o|item)\.domesticTrackingNo \?\?/.test(code("apps/web/src/app/staff/page.tsx")), "员工页还有只拿整票号的导出");
   const agent = code("apps/web/src/components/agent/AgentShipments.tsx");
   assert.match(agent, /<td style=\{td\}>\{domesticNosLabel\(o\.products, o\.domesticTrackingNo\) \|\| "—"\}<\/td>/, "代理端运单列表那一格也要带产品行的号");
   assert.ok(!/\{o\.domesticTrackingNo \?\? "—"\}/.test(agent), "代理端列表还在只显示整票号");

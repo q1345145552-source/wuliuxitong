@@ -283,7 +283,10 @@ async function main(): Promise<void> {
     // 详情不再写「只读」；「可编辑」按能不能开编辑运单（原来按只给超管的 canEdit，员工一律「否」，审查第 1 轮两家）
     assert.ok(!src.includes("运单详情（只读）"), "员工能改运单了，详情还写着「只读」");
     assert.match(src, /<InfoItem label="可编辑" value=\{item\.orderId && item\.currentStatus !== "pendingInbound" && !isOriginTransferStatus\(item\.currentStatus\) \? "是" : "否"\} \/>/);
-    assert.match(src, /可编辑: item\.orderId && item\.currentStatus !== "pendingInbound" && !isOriginTransferStatus\(item\.currentStatus\) \? "是" : "否",/, "导出的「可编辑」列也要跟着");
+    // 导出那张表 2026-12-21 搬进 modules/shipment/waybill-excel-export.ts（「可编辑」是整票的一格）
+    const staffExport = read("apps/web/src/modules/shipment/waybill-excel-export.ts");
+    assert.match(staffExport, /editable: item\.orderId && item\.currentStatus !== "pendingInbound" && !isOriginTransferStatus\(item\.currentStatus\) \? "是" : "否",/, "导出的「可编辑」列也要跟着");
+    assert.match(staffExport, /\{ key: "editable", header: "可编辑", level: "waybill"/, "导出没有「可编辑」这一列了");
     assert.match(src, /<WaybillEditDialog\s*key=\{`waybill-\$\{waybillEditId\}`\}\s*initial=\{waybillEditMeta\}\s*current=\{waybillEditRow\}\s*visible=\{activeSection === "staff-order-shipment"\}\s*clientList=\{staffClients\}\s*sessionRef=\{waybillEditSessionRef\}\s*busy=\{loading\}\s*setBusy=\{setLoading\}\s*onClose=\{closeWaybillEdit\}\s*confirmClose=\{beginCloseWaybillEdit\}\s*onToast=\{setToast\}\s*reloadList=\{loadPageData\}/, "员工页交给编辑框的东西不对");
     // 真跑开 / 关 / ✕
     const fn = (name: string) => {

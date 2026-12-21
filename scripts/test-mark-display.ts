@@ -164,7 +164,9 @@ const WEB_ALLOW: Allow[] = [
   { file: "apps/web/src/modules/shipment/export-filter.ts", re: /^clientName: "",$/, why: "客户端那份没有这一项（客户只看自己的单）" },
 
   // ── 老板点名保留名字的两处（2026-09-18「这两个不要换」）──
-  { file: "apps/web/src/app/staff/page.tsx", re: /^归属用户: item\.clientName \?\? item\.clientId \?\? "-",$/, why: "员工运单导出「归属用户」" },
+  // 员工运单导出 2026-12-21 搬进 modules/shipment/waybill-excel-export.ts（一种产品一行），「归属用户」照旧写名字
+  { file: "apps/web/src/modules/shipment/waybill-excel-export.ts", re: /^client: item\.clientName \?\? item\.clientId \?\? "-",$/, why: "员工运单导出「归属用户」" },
+  { file: "apps/web/src/modules/shipment/waybill-excel-export.ts", re: /^\| "trackingNo" \| "itemName" \| "cargoType" \| "clientName" \| "clientId" \| "receivableAmountCny" \| "receivableCurrency"$/, why: "员工运单导出要用到哪些字段（类型声明）" },
   { file: "apps/web/src/app/staff/page.tsx", re: /^value=\{item\.clientName \?\? item\.clientId \?\? "—"\}$/, why: "员工运单「运单所属用户」" },
 
   // ── 客户管理页：名字就是在这里给内部看、给内部改的 ──
@@ -432,7 +434,10 @@ check("8) 客户自己填的「唛头」原样显示，没被换成账号（2026
 check("9) 老板说保留名字的两处原样不动：员工运单「运单所属用户」、员工运单导出「归属用户」", () => {
   const staff = read("apps/web/src/app/staff/page.tsx");
   assert.match(staff, /label="运单所属用户"[\s\S]{0,200}value=\{item\.clientName \?\? item\.clientId \?\? "—"\}/, "「运单所属用户」被改了（老板说这个不换）");
-  assert.match(staff, /归属用户: item\.clientName \?\? item\.clientId \?\? "-"/, "导出「归属用户」被改了（老板说这个不换）");
+  const staffExport = read("apps/web/src/modules/shipment/waybill-excel-export.ts");
+  assert.match(staffExport, /\{ key: "client", header: "归属用户", level: "waybill"/, "导出「归属用户」这一列没了（老板说这个不换）");
+  assert.match(staffExport, /client: item\.clientName \?\? item\.clientId \?\? "-"/, "导出「归属用户」被改了（老板说这个不换）");
+  assert.ok(staff.includes("buildWaybillExcelSheet(source, minVolumeMap)"), "员工运单导出没接上那张表");
 });
 
 check("10) 自检：扫描真能抓到换了写法的「名字当唛头」（含两位复核第 2 轮实测绕过的写法）", () => {

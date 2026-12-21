@@ -1,0 +1,230 @@
+/**
+ * 员工「运单管理 → 导出 Excel」（运单列表_日期.xlsx）的样子（2026-12-21 老板看了 11 月义乌仓导出来的表）：
+ *   · 「不要这几列」：运单状态、收货地址、柜号、产品数量 —— 4 列都没了；
+ *   · 「一个运单不同的产品怎么分」→ 一种产品一行；「你把运单号那些合并成一格就好了，那些重复的信息」：
+ *     整票的（运单号、客户、加收金额、运输方式、发货时间、总件数、总重量、总体积、计费体积、所属仓库、到仓日期、可编辑、更新时间）
+ *     同一票几行合并成一格、值只写在第一行；产品自己的（品名、货型、件数、长宽高、单件重量、国内单号）一行写一行的；
+ *   · 整票件数 / 重量 / 体积还是整票数（拆过柜的父单不是剩余量），计费体积照旧按低消补、读不到配置就不补；
+ *   · 国内单号拆到每一行，整票另有的真单号补在第一行（加起来跟原来那一格一个号都不少）；
+ *   · 没有产品行的老单只出一行；
+ *   · 真写一份 xlsx 读回来：合并的格子在、上下居中、国内单号是文字；
+ *   · 员工页接上了、文件名照旧；超管那份没动。
+ * 数据全是假的（唛头 ZZ- 开头）。不连库。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import ExcelJS from "../apps/web/node_modules/exceljs";
+import { domesticNosLabel } from "../packages/shared-types/product-names";
+
+/* 路径放变量里动态取：模块引了 .tsx（ShipmentTableGrid 的整票件数 / 重量 / 体积），测试脚本那份 tsconfig 没开 jsx（同 test-dims-check-export 的做法）。 */
+const MODULE_PATH = "../apps/web/src/modules/shipment/waybill-excel-export";
+type Cell = string | number;
+type Sheet = { headers: string[]; widths: number[]; rows: Cell[][]; merges: Array<{ fromRow: number; toRow: number; col: number }>; waybills: number };
+type ExportModule = {
+  WAYBILL_EXCEL_COLUMNS: ReadonlyArray<{ key: string; header: string; level: "waybill" | "product"; width: number }>;
+  buildWaybillExcelSheet: (items: ReadonlyArray<Record<string, unknown>>, minVolumeMap: Record<string, number> | null) => Sheet;
+  writeWaybillExcel: (sheet: Sheet) => Promise<Uint8Array>;
+};
+
+const read = (rel: string) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
+let passed = 0;
+async function check(name: string, fn: () => void | Promise<void>) {
+  await fn();
+  passed += 1;
+  console.log(`  ✓ ${name}`);
+}
+
+const MIN = { sea: 0.5, land: 0.3 };
+const HEADERS = [
+  "运单号", "品名", "货型", "归属用户", "加收金额", "运输方式", "发货时间", "总件数", "总重量", "总体积",
+  "件数", "长cm", "宽cm", "高cm", "单件重量", "计费体积", "所属仓库", "国内单号", "到仓日期", "可编辑", "更新时间",
+];
+const WAYBILL_COLS = ["运单号", "归属用户", "加收金额", "运输方式", "发货时间", "总件数", "总重量", "总体积", "计费体积", "所属仓库", "到仓日期", "可编辑", "更新时间"];
+const col = (h: string) => HEADERS.indexOf(h);
+
+function waybill(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    trackingNo: "ZZ-T001", itemName: "第一款", cargoType: "normal", clientName: "测试客户", clientId: "ZZ-0001",
+    receivableAmountCny: null, receivableCurrency: null, transportMode: "sea", shipDate: "2026-11-30", arrivedAt: "2026-11-30",
+    packageCount: 10, totalPackageCount: 10, weightKg: 100, totalWeightKg: 100, volumeM3: 0.3, totalVolumeM3: 0.3,
+    warehouseId: "wh_yiwu_01", domesticTrackingNo: "", orderId: "order-1", currentStatus: "inWarehouseCN",
+    updatedAt: "2026-12-20T04:10:00.000Z", products: [],
+    ...extra,
+  };
+}
+const product = (extra: Record<string, unknown>) => ({
+  id: String(Math.random()), itemName: "产品", packageCount: 1, lengthCm: 10, widthCm: 10, heightCm: 10, productQuantity: 1,
+  cargoType: "normal", domesticTrackingNo: "货拉拉", weightKg: 1, ...extra,
+});
+
+async function main() {
+  const mod = (await import(MODULE_PATH)) as ExportModule;
+  const { buildWaybillExcelSheet, writeWaybillExcel } = mod;
+  console.log("员工运单导出 Excel：一种产品一行、整票信息合并（2026-12-21）");
+
+  await check("W1 列：去掉运单状态 / 收货地址 / 柜号 / 产品数量，其余照原来的顺序，产品那几格旁边多「件数」「单件重量」", () => {
+    const sheet = buildWaybillExcelSheet([waybill()], MIN);
+    assert.deepEqual(sheet.headers, HEADERS);
+    for (const gone of ["运单状态", "收货地址", "柜号", "产品数量"]) assert.ok(!sheet.headers.includes(gone), `还有「${gone}」`);
+    assert.deepEqual(mod.WAYBILL_EXCEL_COLUMNS.filter((c) => c.level === "waybill").map((c) => c.header), WAYBILL_COLS);
+    assert.equal(sheet.widths.length, HEADERS.length);
+    // 读不到低消配置：列名照旧写明没补
+    assert.equal(buildWaybillExcelSheet([waybill()], null).headers[col("计费体积")], "计费体积(未按低消调整)");
+  });
+
+  await check("W2 一票一种产品：一行、不合并；每格的值", () => {
+    const sheet = buildWaybillExcelSheet([waybill({
+      receivableAmountCny: 35, receivableCurrency: "THB",
+      products: [product({ itemName: "锂电清洁刷", packageCount: 10, lengthCm: 41, widthCm: 30, heightCm: 29, weightKg: 10, domesticTrackingNo: "SF123" })],
+    })], MIN);
+    assert.equal(sheet.rows.length, 1);
+    assert.deepEqual(sheet.merges, []);
+    assert.equal(sheet.waybills, 1);
+    assert.deepEqual(sheet.rows[0], [
+      "ZZ-T001", "锂电清洁刷", "普货", "测试客户", "THB 35", "海运", "2026-11-30", 10, 100, 0.3,
+      10, 41, 30, 29, 10, "0.500", "义乌仓", "SF123", "2026-11-30", "是", "2026-12-20 12:10",
+    ]);
+  });
+
+  await check("W3 一票三种产品：三行；产品的一行写一行，整票的只写第一行、下面空着，13 列各合并成一格", () => {
+    const sheet = buildWaybillExcelSheet([waybill({
+      totalPackageCount: 30, totalWeightKg: 300, totalVolumeM3: 1.25, packageCount: 30, weightKg: 300, volumeM3: 1.25,
+      products: [
+        product({ itemName: "锂电清洁刷", cargoType: "normal", packageCount: 10, lengthCm: 41, widthCm: 30, heightCm: 29, weightKg: 8, domesticTrackingNo: "SF1" }),
+        product({ itemName: "绿篱机", cargoType: "sensitive", packageCount: 15, lengthCm: 41.5, widthCm: 35, heightCm: 30, weightKg: 12, domesticTrackingNo: "SF2" }),
+        product({ itemName: "过滤网架", cargoType: "inspection", packageCount: 5, lengthCm: 50, widthCm: 40, heightCm: 30, weightKg: 6, domesticTrackingNo: "" }),
+      ],
+    })], MIN);
+    assert.equal(sheet.rows.length, 3);
+    assert.equal(sheet.waybills, 1);
+    const at = (r: number, h: string) => sheet.rows[r][col(h)];
+    assert.deepEqual([0, 1, 2].map((r) => at(r, "品名")), ["锂电清洁刷", "绿篱机", "过滤网架"]);
+    assert.deepEqual([0, 1, 2].map((r) => at(r, "货型")), ["普货", "敏感货", "商检货"]);
+    assert.deepEqual([0, 1, 2].map((r) => at(r, "件数")), [10, 15, 5]);
+    assert.deepEqual([0, 1, 2].map((r) => [at(r, "长cm"), at(r, "宽cm"), at(r, "高cm")]), [[41, 30, 29], [41.5, 35, 30], [50, 40, 30]]);
+    assert.deepEqual([0, 1, 2].map((r) => at(r, "单件重量")), [8, 12, 6]);
+    assert.deepEqual([0, 1, 2].map((r) => at(r, "国内单号")), ["SF1", "SF2", "货拉拉"], "没填号的产品行存的是「货拉拉」，照样写");
+    assert.equal(at(0, "运单号"), "ZZ-T001");
+    assert.equal(at(0, "总件数"), 30);
+    assert.equal(at(0, "总重量"), 300);
+    assert.equal(at(0, "总体积"), 1.25);
+    assert.equal(at(0, "计费体积"), "1.250");
+    for (const h of WAYBILL_COLS) {
+      assert.notEqual(at(0, h), "", `第一行「${h}」要有值`);
+      assert.equal(at(1, h), "", `第二行「${h}」要空着（合并进第一行）`);
+      assert.equal(at(2, h), "", `第三行「${h}」要空着（合并进第一行）`);
+    }
+    assert.deepEqual(
+      sheet.merges.map((m) => [HEADERS[m.col], m.fromRow, m.toRow]),
+      WAYBILL_COLS.map((h) => [h, 0, 2]),
+    );
+  });
+
+  await check("W4 几票挨着：第二票的合并从它自己那几行开始，不串到上一票", () => {
+    const two = (no: string, n: number) => waybill({ trackingNo: no, products: Array.from({ length: n }, (_, i) => product({ itemName: `${no}-${i}` })) });
+    const sheet = buildWaybillExcelSheet([two("ZZ-A", 2), two("ZZ-B", 1), two("ZZ-C", 3)], MIN);
+    assert.equal(sheet.waybills, 3);
+    assert.equal(sheet.rows.length, 6);
+    assert.deepEqual(sheet.rows.map((r) => r[col("运单号")]), ["ZZ-A", "", "ZZ-B", "ZZ-C", "", ""]);
+    assert.deepEqual(sheet.rows.map((r) => r[col("品名")]), ["ZZ-A-0", "ZZ-A-1", "ZZ-B-0", "ZZ-C-0", "ZZ-C-1", "ZZ-C-2"]);
+    const ranges = [...new Set(sheet.merges.map((m) => `${m.fromRow}-${m.toRow}`))];
+    assert.deepEqual(ranges, ["0-1", "3-5"], "只有一行的那票不合并");
+  });
+
+  await check("W5 没有产品行的老单：一行；品名 / 货型 / 件数 / 国内单号用整票的，长宽高、单件重量空着", () => {
+    const sheet = buildWaybillExcelSheet([waybill({ itemName: " 老货 ", cargoType: "sensitive", totalPackageCount: 7, packageCount: 7, domesticTrackingNo: "YT999", products: undefined })], MIN);
+    assert.equal(sheet.rows.length, 1);
+    const r = sheet.rows[0];
+    assert.deepEqual(
+      ["品名", "货型", "件数", "长cm", "宽cm", "高cm", "单件重量", "国内单号"].map((h) => r[col(h)]),
+      ["老货", "敏感货", 7, "-", "-", "-", "-", "YT999"],
+    );
+  });
+
+  await check("W6 拆过柜的父单：总件数 / 总重量 / 总体积 / 计费体积都按整票，不是父单剩下的", () => {
+    const sheet = buildWaybillExcelSheet([waybill({
+      packageCount: 2, weightKg: 20, volumeM3: 0.1, totalPackageCount: 12, totalWeightKg: 120, totalVolumeM3: 0.8,
+      products: [product({ packageCount: 12 })],
+    })], MIN);
+    const r = sheet.rows[0];
+    assert.deepEqual([r[col("总件数")], r[col("总重量")], r[col("总体积")], r[col("计费体积")]], [12, 120, 0.8, "0.800"]);
+  });
+
+  await check("W7 计费体积：小于低消按低消（海运 0.5、陆运 0.3）；读不到配置不补；没体积写「-」", () => {
+    const one = (extra: Record<string, unknown>, map: Record<string, number> | null) => buildWaybillExcelSheet([waybill(extra)], map).rows[0][col("计费体积")];
+    assert.equal(one({ transportMode: "sea", totalVolumeM3: 0.3 }, MIN), "0.500");
+    assert.equal(one({ transportMode: "land", totalVolumeM3: 0.2 }, MIN), "0.300");
+    assert.equal(one({ transportMode: "land", totalVolumeM3: 0.45 }, MIN), "0.450");
+    assert.equal(one({ transportMode: "sea", totalVolumeM3: 0.3 }, null), "0.300");
+    assert.equal(one({ totalVolumeM3: 0, volumeM3: 0 }, MIN), "-");
+  });
+
+  await check("W8 国内单号拆到每一行：整票另有的真单号补在第一行，加起来跟原来那一格一个不少", () => {
+    const cases: Array<[Array<Record<string, unknown>>, string, string[]]> = [
+      [[product({ domesticTrackingNo: "SF1" }), product({ domesticTrackingNo: "" })], "TOP9", ["SF1、TOP9", "货拉拉"]],
+      [[product({ domesticTrackingNo: "SF1" }), product({ domesticTrackingNo: "SF2" })], "SF2", ["SF1", "SF2"]],
+      [[product({ domesticTrackingNo: "" }), product({ domesticTrackingNo: " " })], "货拉拉", ["货拉拉", "货拉拉"]],
+      [[product({ domesticTrackingNo: "SF1" })], "", ["SF1"]],
+    ];
+    for (const [products, top, want] of cases) {
+      const sheet = buildWaybillExcelSheet([waybill({ products, domesticTrackingNo: top })], MIN);
+      const got = sheet.rows.map((r) => String(r[col("国内单号")]));
+      assert.deepEqual(got, want);
+      const split = (s: string) => new Set(s.split("、").map((x) => x.trim()).filter(Boolean));
+      assert.deepEqual(split(got.join("、")), split(domesticNosLabel(products as never, top)), "每行加起来要跟原来那一格的号一样");
+    }
+  });
+
+  await check("W9 真写一份 xlsx 读回来：表头、合并的格子在、上下居中、国内单号是文字、长数字不变样", async () => {
+    const sheet = buildWaybillExcelSheet([
+      waybill({ trackingNo: "ZZ-M1", products: [
+        product({ itemName: "甲", domesticTrackingNo: "773024576709512" }),
+        product({ itemName: "乙", domesticTrackingNo: "货拉拉" }),
+      ] }),
+      waybill({ trackingNo: "ZZ-S1", products: [product({ itemName: "丙", domesticTrackingNo: "SF8" })] }),
+    ], MIN);
+    const bytes = await writeWaybillExcel(sheet);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(bytes) as never);
+    const ws = wb.getWorksheet("运单列表");
+    assert.ok(ws, "工作表叫「运单列表」");
+    assert.deepEqual((ws!.getRow(1).values as unknown[]).slice(1), HEADERS);
+    const merges = new Set((ws!.model as { merges?: string[] }).merges ?? []);
+    const letter = (h: string) => String.fromCharCode("A".charCodeAt(0) + col(h));
+    for (const h of WAYBILL_COLS) assert.ok(merges.has(`${letter(h)}2:${letter(h)}3`), `「${h}」第 2～3 行要合并`);
+    assert.equal(merges.size, WAYBILL_COLS.length, "只有两行的那票合并，一行的那票不合并");
+    assert.equal(ws!.getCell("A2").value, "ZZ-M1");
+    assert.equal(ws!.getCell("A4").value, "ZZ-S1");
+    assert.equal(ws!.getCell(`${letter("品名")}3`).value, "乙");
+    assert.equal(ws!.getCell("A2").alignment?.vertical, "middle", "合并的格子上下居中");
+    const no = ws!.getCell(`${letter("国内单号")}2`);
+    assert.equal(no.value, "773024576709512");
+    assert.equal(typeof no.value, "string", "长单号存成文字，不会变成科学计数");
+    assert.equal(ws!.getColumn(col("国内单号") + 1).width, 22);
+  });
+
+  await check("W10 员工页接上了：用这个模块、文件名照旧、条数按运单算；老写法的 4 列没了；超管那份没动", () => {
+    const staff = read("apps/web/src/app/staff/page.tsx");
+    const start = staff.indexOf("const exportShipmentsToExcel = async () => {");
+    const end = staff.indexOf("const exportDateInvalid", start);
+    assert.ok(start > 0 && end > start);
+    const body = staff.slice(start, end);
+    assert.match(body, /buildWaybillExcelSheet\(source, minVolumeMap\)/);
+    assert.match(body, /writeWaybillExcel\(sheet\)/);
+    assert.match(body, /saveXlsxBytes\(bytes, `运单列表_\$\{beijingToday\(\)\}\.xlsx`\)/);
+    assert.match(body, /已导出 \$\{sheet\.waybills\} 条/);
+    for (const old of ["收货地址: truncateText", "柜号: item.batchNo", "产品数量: item.productQuantity", "运单状态: shipmentStatusZh", "json_to_sheet(rows)"]) {
+      assert.ok(!body.includes(old), `员工导出里还有老写法：${old}`);
+    }
+    const admin = read("apps/web/src/app/admin/page.tsx");
+    assert.match(admin, /const exportOrdersToExcel = \(\) => \{/);
+    for (const kept of ["审批状态:", "柜号:", "产品数量:"]) assert.ok(admin.includes(kept), `超管导出不该动（${kept}）`);
+  });
+
+  console.log(`员工运单导出 Excel：${passed} 项全过`);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

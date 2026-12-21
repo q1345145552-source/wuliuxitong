@@ -378,7 +378,8 @@ check("四个端运单导出的创建 / 更新时间写北京时间", () => {
   assert.equal(formatBeijingTimeShort(undefined, "-"), "-", "空的要写「-」");
   const sites: Array<[string, string, string[]]> = [
     ["超管", "apps/web/src/app/admin/page.tsx", ['创建时间: formatBeijingTimeShort(o.createdAt, "-")', '更新时间: formatBeijingTimeShort(o.updatedAt, "-")']],
-    ["员工", "apps/web/src/app/staff/page.tsx", ['更新时间: formatBeijingTimeShort(item.updatedAt, "-")']],
+    // 员工那张表 2026-12-21 搬进 waybill-excel-export.ts（一种产品一行，「更新时间」是整票的、合并成一格）
+    ["员工", "apps/web/src/modules/shipment/waybill-excel-export.ts", ['updatedAt: formatBeijingTimeShort(item.updatedAt, "-")', '{ key: "updatedAt", header: "更新时间"']],
     ["客户", "apps/web/src/app/client/page.tsx", ['创建时间: formatBeijingTimeShort(o.createdAt, "-")', '更新时间: formatBeijingTimeShort(o.updatedAt, "-")']],
     ["代理", "apps/web/src/components/agent/AgentShipments.tsx", ['创建时间: formatBeijingTimeShort(o.createdAt, "-")', '更新时间: formatBeijingTimeShort(o.updatedAt, "-")']],
   ];
@@ -387,6 +388,7 @@ check("四个端运单导出的创建 / 更新时间写北京时间", () => {
     for (const want of wants) assert.ok(src.includes(want), `${who}端导出的时间不是北京时间：少了 ${want}`);
     // 原样写时间串的写法一处都不许留（「创建时间 / 更新时间」后面直接跟 xx.createdAt / xx.updatedAt）
     assert.doesNotMatch(src, /(?:创建时间|更新时间): *[A-Za-z_]+\.(?:createdAt|updatedAt)\b/, `${who}端导出还有原样写接口时间串的列`);
+    assert.doesNotMatch(src, /(?:createdAt|updatedAt): *[A-Za-z_]+\.(?:createdAt|updatedAt)\b/, `${who}端导出还有原样写接口时间串的列`);
   }
 });
 

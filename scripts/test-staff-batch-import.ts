@@ -968,10 +968,14 @@ const CARGO_COL = "货型（普货/商检/敏感，默认普货）";
 
 /** 运单列表的 Excel 导出要有货型这一列（员工端 + 管理端） */
 {
-  for (const [label, file] of [["员工端", "apps/web/src/app/staff/page.tsx"], ["管理端", "apps/web/src/app/admin/page.tsx"]] as Array<[string, string]>) {
-    const code = fs.readFileSync(file, "utf8");
-    assert.ok(/货型: cargoTypeLabel\(/.test(code), `${label}运单列表导出没有货型这一列`);
-  }
+  // 员工端那张表 2026-12-21 搬进 modules/shipment/waybill-excel-export.ts（一种产品一行，货型一行写一行的）
+  const staffExport = fs.readFileSync("apps/web/src/modules/shipment/waybill-excel-export.ts", "utf8");
+  assert.ok(/header: "货型", level: "product"/.test(staffExport), "员工端运单列表导出没有货型这一列");
+  assert.ok(/cargo: cargoTypeLabel\(\[p\.cargoType\], item\.cargoType\)/.test(staffExport), "员工端导出的货型要按每条产品行写");
+  assert.ok(/cargo: cargoTypeLabel\(\[\], item\.cargoType\)/.test(staffExport), "员工端导出没有产品行的老单要用整票的货型");
+  assert.ok(fs.readFileSync("apps/web/src/app/staff/page.tsx", "utf8").includes("buildWaybillExcelSheet(source, minVolumeMap)"), "员工端导出没接上那张表");
+  const admin = fs.readFileSync("apps/web/src/app/admin/page.tsx", "utf8");
+  assert.ok(/货型: cargoTypeLabel\(/.test(admin), "管理端运单列表导出没有货型这一列");
 }
 
 /**

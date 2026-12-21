@@ -1,10 +1,9 @@
 "use client";
 
 import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE, matchesShipmentListFilter } from "../../../../../packages/shared-types/shipment-status";
-import { domesticNosLabel, productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import ExportConditionFields, { type ExportFieldDef } from "../../modules/shipment/ExportConditionFields";
 import { EMPTY_SHIPMENT_FILTER, matchesShipmentFilter, mergeDateFrom, mergeDateTo, shipmentFilterDateInvalid, staffShipmentFilterRow, type ShipmentFilterValue } from "../../modules/shipment/export-filter";
-import { CARGO_TYPES, CARGO_TYPE_ZH, cargoTypeLabel } from "../../../../../packages/shared-types/cargo-type";
+import { CARGO_TYPES, CARGO_TYPE_ZH } from "../../../../../packages/shared-types/cargo-type";
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { formatCny } from "../../modules/billing/billing-utils";
@@ -13,6 +12,7 @@ import { openPrintLabel } from "../../modules/shipment/ShipmentPrintLabel";
 import { openShipmentTrack } from "../../modules/shipment/ShipmentTrackModal";
 import ShipmentExportPanel from "../../modules/shipment/ShipmentExportPanel";
 import { downloadDimsCheckWorkbook } from "../../modules/shipment/dims-check-export";
+import { buildWaybillExcelSheet, saveXlsxBytes, writeWaybillExcel } from "../../modules/shipment/waybill-excel-export";
 import ShipmentStatusGroups, { SHIPMENT_GROUP_OPTIONS, type ShipmentGroupFilter } from "../../modules/shipment/ShipmentStatusGroups";
 import { ShipmentOverviewStrip } from "../../modules/shipment/ShipmentOverviewStrip";
 import {
@@ -30,7 +30,7 @@ import {
   gridTdStyle,
 } from "../../modules/shipment/ShipmentTableGrid";
 import { validateProductRows, packageCountForPayload, unnamedFilledRowIssue } from "../../modules/orders/productRowGuard";
-import { optionalIntegerForReceive, optionalNumberForReceive, productDim, validateReceiveDraft } from "../../modules/staff/utils";
+import { optionalIntegerForReceive, optionalNumberForReceive, validateReceiveDraft } from "../../modules/staff/utils";
 import EmptyStateCard from "../../modules/layout/EmptyStateCard";
 import StaffOrderPrealertDialog from "../../modules/orders/StaffOrderPrealertDialog";
 import { staffOrderBatchFailureReason } from "../../modules/orders/staff-order-prealert-message";
@@ -111,11 +111,9 @@ import {
   shipmentStatusZh,
   warehouseLabelFromId,
   transportModeLabel,
-  truncateText,
   formatMetric,
   volumeM3FromDimensionsCm,
   formatDateTime,
-  formatBeijingTimeShort,
   formatVolumeM3String,
   shipmentShipDateToLocalInput,
   getValidShipmentStatusTargets,
@@ -1501,42 +1499,18 @@ export default function StaffHomePage() {
     } catch (e) {
       console.error(e); // 拿不到配置时走下面「未按低消调整」的列名，不中断导出
     }
-    const billedVolumeCol = minVolumeMap ? "计费体积" : "计费体积(未按低消调整)";
-    /* 拆过柜的父单：item.packageCount / weightKg / volumeM3 都是**剩余量**（员工端列表接口按运单给）。
-       导出跟列表那几列用同一套函数 totalPackageCountOf / totalWeightOf / totalVolumeOf，计费体积也按整票算
-       （2026-09-28 审查修复 #10：原来导出写的是剩余量，拿去对账会少算；件数不跟着改会变成「30 件 100 公斤」）。 */
-    const rows = source.map((item) => ({
-      // 导出的品名带全部产品名（2026-09-11，同尾端派送单那次的口径）
-      运单号: item.trackingNo ?? "-", 品名: productNamesLabel(item.products, item.itemName) || "-",
-      // 货型（2026-09-11 老板点的）：一票多条产品行货型不同时去重拼起来
-      货型: cargoTypeLabel((item.products ?? []).map((p) => p.cargoType), item.cargoType),
-      归属用户: item.clientName ?? item.clientId ?? "-",
-      运单状态: shipmentStatusZh(item.currentStatus),
-      加收金额: item.receivableAmountCny != null ? `${item.receivableCurrency === "THB" ? "THB" : "CNY"} ${item.receivableAmountCny}` : "0",
-      运输方式: transportModeLabel(item.transportMode),
-      发货时间: item.shipDate ?? formatDateTime(item.arrivedAt, "-"),
-      总件数: totalPackageCountOf(item) ?? "-", 总重量: totalWeightOf(item) ?? "-", 总体积: totalVolumeOf(item) ?? "-",
-      长cm: productDim(item.products, "lengthCm"),
-      宽cm: productDim(item.products, "widthCm"),
-      高cm: productDim(item.products, "heightCm"),
-      [billedVolumeCol]: (totalVolumeOf(item) ?? 0) > 0 ? Math.max(totalVolumeOf(item)!, minVolumeMap?.[item.transportMode ?? ""] ?? 0).toFixed(3) : "-",
-      所属仓库: warehouseLabelFromId(item.warehouseId),
-      收货地址: truncateText(item.receiverAddressTh, 40),
-      // 国内单号带上产品行的号（2026-10-18 全系统审查第一档第 1 条：原来只导整票那个，多款产品的号会漏）
-      柜号: item.batchNo ?? "-", 国内单号: domesticNosLabel(item.products, item.domesticTrackingNo) || "-",
-      产品数量: item.productQuantity ?? "-", 到仓日期: formatDateTime(item.arrivedAt, "-"),
-      // 「可编辑」= 能不能开「编辑运单」（2026-10-19 员工也能改；canEdit 管的是只给超管的旧「保存订单信息」，别拿它）
-      可编辑: item.orderId && item.currentStatus !== "pendingInbound" && !isOriginTransferStatus(item.currentStatus) ? "是" : "否",
-      // 北京时间「2026-12-02 12:10」（2026-12-02 老板「要」：原来原样写接口时间串，比北京时间慢 8 小时；四个端一起改）
-      更新时间: formatBeijingTimeShort(item.updatedAt, "-"),
-    }));
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "运单列表");
+    /* 表的样子在 modules/shipment/waybill-excel-export.ts（2026-12-21 老板：不要运单状态、收货地址、柜号、产品数量这 4 列；
+       一种产品一行，运单号这些整票的信息同一票几行合并成一格）。整票件数 / 重量 / 体积、计费体积的算法跟原来一样。 */
+    const sheet = buildWaybillExcelSheet(source, minVolumeMap);
+    const bytes = await writeWaybillExcel(sheet);
     // 文件名按北京时间的日期（2026-09-29：原来按 UTC，北京时间早上 8 点前导出会标成前一天）
-    XLSX.writeFile(wb, `运单列表_${beijingToday()}.xlsx`);
-    setToast(`已导出 ${rows.length} 条`);
-    setShipmentExportFeedback(`已导出 ${rows.length} 条`);
+    saveXlsxBytes(bytes, `运单列表_${beijingToday()}.xlsx`);
+    // 条数按运单算（一种产品一行，行数会比运单多，写清楚免得对不上）
+    const done = sheet.rows.length > sheet.waybills
+      ? `已导出 ${sheet.waybills} 条（一种产品一行，共 ${sheet.rows.length} 行）`
+      : `已导出 ${sheet.waybills} 条`;
+    setToast(done);
+    setShipmentExportFeedback(done);
   };
 
   const exportDateInvalid = shipmentFilterDateInvalid(exportFilter);

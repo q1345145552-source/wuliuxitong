@@ -57,3 +57,21 @@ export function domesticNosLabel(
   if (top && top !== DOMESTIC_PLACEHOLDER && !nos.includes(top)) nos.push(top);
   return nos.join("、");
 }
+
+/**
+ * 一种产品一行时，每一行的「国内单号」（2026-12-21 员工「导出 Excel」改成一种产品一行）。
+ * 跟 domesticNosLabel 同一个口径，只是拆到每一行：每行写这条产品行自己的号（没填的存的就是「货拉拉」，照样写）；
+ * 整票上另有一个真单号（不是空、不是「货拉拉」）、产品行里又没有的，补在第一行后面（「、」隔开）——
+ * 所有行加起来跟 domesticNosLabel 一个号都不少。按传进来的顺序一一对应，不另外排序（调用方的产品行顺序就是表里的行序）。
+ * 没有产品行返回空数组（调用方用整票的号）。
+ */
+export function domesticNosPerProduct(
+  products: ReadonlyArray<{ domesticTrackingNo?: string | null }> | null | undefined,
+  orderLevel?: string | null,
+): string[] {
+  if (!products || products.length === 0) return [];
+  const rows = products.map((product) => (product.domesticTrackingNo ?? "").trim() || DOMESTIC_PLACEHOLDER);
+  const top = (orderLevel ?? "").trim();
+  if (top && top !== DOMESTIC_PLACEHOLDER && !rows.includes(top)) rows[0] = `${rows[0]}、${top}`;
+  return rows;
+}

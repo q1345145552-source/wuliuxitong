@@ -71,6 +71,7 @@
     "test:sidebar-expanded-groups": "tsx scripts/test-sidebar-expanded-groups.ts",
     "test:shipment-export": "tsx scripts/test-shipment-export.ts",
     "test:dims-check-export": "tsx scripts/test-dims-check-export.ts",
+    "test:waybill-excel-export": "tsx scripts/test-waybill-excel-export.ts",
     "test:container-customer-export": "tsx scripts/test-container-customer-export.ts",
     "test:container-customer-export-db": "tsx scripts/test-container-customer-export-db.ts",
     "test:customs-sheet": "tsx scripts/test-customs-sheet.ts",

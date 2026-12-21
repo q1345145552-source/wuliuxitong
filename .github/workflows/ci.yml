@@ -271,6 +271,11 @@ jobs:
       - name: Test dims check export
         run: npm run test:dims-check-export
 
+      # 员工「运单管理 → 导出 Excel」（2026-12-21 老板）：不要运单状态 / 收货地址 / 柜号 / 产品数量；一种产品一行，
+      # 运单号这些整票的信息同一票几行合并成一格。盯：列、合并、整票数和计费体积口径不变、国内单号拆行不丢号、真写 xlsx 读回来。不连库。
+      - name: Test waybill excel export
+        run: npm run test:waybill-excel-export
+
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
         run: npm run test:container-customer-export
