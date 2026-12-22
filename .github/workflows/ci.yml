@@ -516,6 +516,11 @@ jobs:
       # 菜单只在管理员那组、/admin 只许管理员；页面里没有浏览器自带弹窗
       - name: Test Double H admin app banners page
         run: npm run test:admin-app-banners-page
+      # 第 104 轮（2026-12-22）网站客户后台首页横幅不连库那一半：网站跳转清单（web_ 开头、跟 App 不重名、页面都在客户后台菜单里）、
+      # App 图只认 App 键 / 网站图只认网站键、投放位置乱填拒绝、/client/web-banners 代理名下客户回空列表 / 员工管理员代理 403（都没碰库）、
+      # 迁移只加 placement 一列加 CHECK、首页横幅组件（非直属客户不发请求不占位、没图不占位、一张不轮播、不跳转的不是链接、减少动态效果不自动轮播）
+      - name: Test Double H web client banners (source)
+        run: npm run test:web-banners
       # Double H App 尾货清仓第 70 轮（2026-12-14）不连库那一半：新建商品每个栏目的反面都挡、图片只收 JPG / PNG / WebP 且按文件开头认、
       # 后台入口先过 admin / staff 再现读权限、开关权限和分类改动只给 admin、客户入口只给 client、不用登录的只有一个（限流、不看请求里的公司、五个字段）、
       # 客户详情没有内部备注等、改数据的入口归 clearance、迁移 / 设计图 / 体检清单逐列一致、三把排队锁登记且不撞号、冻结数量和卖完下架留好了
@@ -918,6 +923,11 @@ jobs:
       # 员工客户代理碰不了管理员入口、塞别家公司编号无效；客户只拿本公司上架的、只有图片地址和跳转键；每个改动各一条审计
       - name: Test Double H app home banners (real DB)
         run: bash .github/scripts/run-db-test.sh test:app-banners-db
+      # 第 104 轮（2026-12-22）网站客户后台横幅：迁移连跑两遍零差异、老图全变 app、CHECK 挡别的值；/client/app-banners 只出 App 图、
+      # /client/web-banners 只出网站图、代理名下客户空列表（改归代理当场生效）；跳转和投放位置对不上拒绝且表不变、同时重选能换位置；
+      # 张数和顺序按位置各算各的；审计记下投放位置
+      - name: Test Double H web client banners (real DB)
+        run: bash .github/scripts/run-db-test.sh test:web-banners-db
       # Double H App 尾货清仓第 70 轮（2026-12-14）：迁移连跑两遍零差异、体检不报、每家公司 5 个默认分类；员工权限（没勾拒、勾了能、admin 默认有、关掉当场生效、
       # 只有 admin 能开关、别家公司编号无效）；新建每个栏目反面都拒且表不多；图片 JPG / PNG / WebP 收、GIF / 文本 / 对不上 / 超 2MB / 第 10 张拒且磁盘不多、
       # 删图调顺序、5 个同时传只进 1 张；提交审核、通过、退回、自己不能审自己；上架中改品名拒改价库存行、库存 0 自动下架；谁看得到；分类增改删排序、在用的删不掉；

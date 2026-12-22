@@ -38,6 +38,8 @@ const OTHER_CO = "zz_banner_other";
 const ROOT = path.join(__dirname, "..");
 const SCHEMA = path.join(ROOT, "apps/api/prisma/schema.prisma");
 const MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261213_app_banners/migration.sql");
+/** 第 104 轮给 app_banners 加 placement 的那份（建完表接着跑，库才跟 schema.prisma 对得上；它自己的检查在 test-web-banners-db.ts） */
+const MIGRATION_R104 = path.join(ROOT, "apps/api/prisma/migrations/20261228_app_banner_placement/migration.sql");
 const DRIFT = path.join(ROOT, "scripts/check-schema-drift.sql");
 const MB2 = 2 * 1024 * 1024;
 
@@ -120,6 +122,7 @@ async function main(): Promise<void> {
     const tablesBefore = (await raw.$queryRawUnsafe<Row[]>(`SELECT table_name::text AS t FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1`)).map((r) => r.t);
     const migrationRuns: Array<{ code: number; out: string }> = [];
     for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION], tmpUrl));
+    for (let n = 0; n < 2; n++) migrationRuns.push(runPrisma(["db", "execute", `--schema=${SCHEMA}`, "--file", MIGRATION_R104], tmpUrl));
 
     process.env.DATABASE_URL = tmpUrl;
     process.env.NODE_ENV = "test";
@@ -220,7 +223,8 @@ async function main(): Promise<void> {
       const list = (await must("GET", LIST, ADMIN)).items;
       assert.deepEqual(list.map((i: Row) => i.id), ids);
       assert.deepEqual(list.map((i: Row) => i.sortOrder), [1, 2, 3]);
-      assert.deepEqual(Object.keys(list[0]).sort(), ["createdAt", "createdBy", "id", "imageUrl", "linkTarget", "published", "sortOrder", "updatedAt"]);
+      assert.deepEqual(Object.keys(list[0]).sort(), ["createdAt", "createdBy", "id", "imageUrl", "linkTarget", "placement", "published", "sortOrder", "updatedAt"]);
+      assert.ok(list.every((i: Row) => i.placement === "app"), "没带投放位置传的都是 App 图（第 104 轮）");
       const exts = { jpeg: ".jpg", png: ".png", webp: ".webp" };
       for (const [i, kind] of (["jpeg", "png", "webp"] as const).entries()) {
         assert.ok(list[i].imageUrl.endsWith(exts[kind]));

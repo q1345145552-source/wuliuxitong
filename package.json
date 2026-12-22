@@ -185,6 +185,8 @@
     "test:app-banners": "tsx scripts/test-app-banners.ts",
     "test:app-banners-db": "tsx scripts/test-app-banners-db.ts",
     "test:admin-app-banners-page": "tsx scripts/test-admin-app-banners-page.ts",
+    "test:web-banners": "tsx scripts/test-web-banners.ts",
+    "test:web-banners-db": "tsx scripts/test-web-banners-db.ts",
     "test:sourcing": "tsx scripts/test-sourcing.ts",
     "test:sourcing-admin-pages": "tsx scripts/test-sourcing-admin-pages.ts",
     "test:sourcing-inquiries": "tsx scripts/test-sourcing-inquiries.ts",

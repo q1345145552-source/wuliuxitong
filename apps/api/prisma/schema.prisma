@@ -1092,7 +1092,8 @@ model AppBanner {
   sortOrder  Int       @map("sort_order")
   /// 上架 true / 下架 false；新传的默认下架
   published  Boolean   @default(false)
-  /// 点了跳到哪：只存 packages/shared-types/app-banner-links.ts 清单里的键，默认 none（不跳转）
+  /// 点了跳到哪：只存清单里的键，默认 none（不跳转）。App 图用 packages/shared-types/app-banner-links.ts，
+  /// 网站图用 web-banner-links.ts（键一律 web_ 开头）；哪张图能用哪份由接口核（第 104 轮）
   linkTarget String    @default("none") @map("link_target")
   /// 谁传的（管理员账号）
   createdBy  String    @map("created_by")
@@ -1100,6 +1101,8 @@ model AppBanner {
   updatedAt  DateTime  @updatedAt @map("updated_at")
   /// 删除时间；空 = 没删
   deletedAt  DateTime? @map("deleted_at")
+  /// 投放位置：app = App 首页轮播图，web_client = 网站客户后台首页横幅（第 104 轮加；库里 CHECK 只认这两个）
+  placement  String    @default("app")
 
   @@index([companyId, sortOrder])
   @@map("app_banners")

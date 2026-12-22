@@ -5,7 +5,7 @@
  * ⚠️ 这些类型是手写的，TypeScript 不会去核对后端（CLAUDE.md #22）：后端 service.ts 的 AdminAppBanner 改了，回来同步改这里。
  * 失败时后端给的 message 是中文原因（最多 5 张、类型不对、太大等），apiRequest 原样抛出来，页面直接显示。
  */
-import type { AppBannerLinkTarget } from "../../../../packages/shared-types/app-banner-links";
+import type { BannerLinkTarget, BannerPlacement } from "../../../../packages/shared-types/web-banner-links";
 import { apiBaseUrl, apiRequest } from "./core-api";
 
 export interface AdminAppBannerItem {
@@ -14,7 +14,10 @@ export interface AdminAppBannerItem {
   imageUrl: string | null;
   sortOrder: number;
   published: boolean;
-  linkTarget: AppBannerLinkTarget;
+  /** App 图是 App 清单的键，网站图是网站清单的键（web_ 开头） */
+  linkTarget: BannerLinkTarget;
+  /** 投放位置（第 104 轮）：app = App 首页，web_client = 网站客户后台 */
+  placement: BannerPlacement;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -27,26 +30,26 @@ export async function fetchAdminAppBanners(): Promise<AdminAppBannerItem[]> {
   return data.items ?? [];
 }
 
-/** base64 不带 data: 前缀 */
-export async function uploadAdminAppBanner(image: { mime: string; base64: string }): Promise<AdminAppBannerItem> {
+/** base64 不带 data: 前缀；placement 决定传到哪个投放位置 */
+export async function uploadAdminAppBanner(image: { mime: string; base64: string }, placement: BannerPlacement = "app"): Promise<AdminAppBannerItem> {
   const data = await apiRequest<{ item: AdminAppBannerItem }>(`${apiBaseUrl()}/admin/app-banners/upload`, {
-    method: "POST", headers: jsonPost, body: JSON.stringify({ image }),
+    method: "POST", headers: jsonPost, body: JSON.stringify({ image, placement }),
   });
   return data.item;
 }
 
 /** 只改带上来的那一项 */
-export async function updateAdminAppBanner(patch: { id: string; published?: boolean; linkTarget?: AppBannerLinkTarget }): Promise<AdminAppBannerItem> {
+export async function updateAdminAppBanner(patch: { id: string; published?: boolean; linkTarget?: BannerLinkTarget; placement?: BannerPlacement }): Promise<AdminAppBannerItem> {
   const data = await apiRequest<{ item: AdminAppBannerItem }>(`${apiBaseUrl()}/admin/app-banners/update`, {
     method: "POST", headers: jsonPost, body: JSON.stringify(patch),
   });
   return data.item;
 }
 
-/** ids：本公司没删的全部图，按新顺序 */
-export async function reorderAdminAppBanners(ids: string[]): Promise<AdminAppBannerItem[]> {
+/** ids：本公司这个投放位置没删的全部图，按新顺序；返回本公司全部图（两个位置都在） */
+export async function reorderAdminAppBanners(ids: string[], placement: BannerPlacement = "app"): Promise<AdminAppBannerItem[]> {
   const data = await apiRequest<{ items: AdminAppBannerItem[] }>(`${apiBaseUrl()}/admin/app-banners/reorder`, {
-    method: "POST", headers: jsonPost, body: JSON.stringify({ ids }),
+    method: "POST", headers: jsonPost, body: JSON.stringify({ ids, placement }),
   });
   return data.items ?? [];
 }

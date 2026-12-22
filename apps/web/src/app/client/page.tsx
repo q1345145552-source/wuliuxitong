@@ -9,6 +9,7 @@ import Toast from "../../modules/layout/Toast";
 // 2026-08-31 收尾清理：formatCny 引入了但全文件没用过（历史遗留死 import），删掉
 import { sendAiMessage } from "../../services/ai-client";
 import { useCurrentSessionBrand } from "../../modules/branding/useWorkbenchBrand";
+import ClientWebBanner from "../../modules/client-banner/ClientWebBanner";
 import { productDim, volumeM3FromDimensionsCm, formatVolumeM3String, formatBeijingTimeShort, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
 import ShipmentDetailBody from "../../modules/shipment/ShipmentDetailBody";
 import { domesticNosLabel, productNamesLabel } from "../../../../../packages/shared-types/product-names";
@@ -1008,6 +1009,8 @@ export default function ClientHomePage() {
         style={{ display: activeSection === "client-main" ? "block" : "none" }}
       >
         <h2 style={{ marginTop: 0, fontSize: 20 }}>主页</h2>
+        {/* 第 104 轮：首页顶部横幅，只给湘泰直属客户（品牌 === null；还不知道品牌 / 代理名下的客户整块没有，接口那边也兜底回空） */}
+        <ClientWebBanner enabled={sessionBrand === null} />
         {/* 2026-08-31：原来这里还有一块「中泰线路时效分析图」，数据是公式编的假曲线，已整块删掉（见上面 clientEtaTrend 的删除说明） */}
         <div className="dashboard-grid-2" style={{ marginBottom: 12 }}>
           <div className="dashboard-panel">

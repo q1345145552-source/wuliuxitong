@@ -6,7 +6,13 @@
  * APP_BANNER_MIMES）。网页不能引后端的文件，所以这里抄一份；后端改了这里跟着改。页面这边只是「先挡一道、少传一次」，
  * 说了算的还是后端（后端还按文件开头认类型）。
  */
-import type { AppBannerLinkTarget } from "../../../../../packages/shared-types/app-banner-links";
+import { APP_BANNER_LINK_TARGETS, type AppBannerLinkTarget } from "../../../../../packages/shared-types/app-banner-links";
+import {
+  WEB_BANNER_LINK_LABELS,
+  WEB_BANNER_LINK_TARGETS,
+  type BannerLinkTarget,
+  type BannerPlacement,
+} from "../../../../../packages/shared-types/web-banner-links";
 
 /** 每家公司没删的最多几张 */
 export const ADMIN_BANNER_MAX = 5;
@@ -34,6 +40,50 @@ export const APP_BANNER_LINK_LABELS: Record<AppBannerLinkTarget, string> = {
   sourcing: "工厂货源",
 };
 
+/**
+ * 管理页按投放位置分的两个页签（第 104 轮）：页签名、说明、缩略图比例、跳转下拉（只出这个位置的清单）。
+ */
+export interface BannerTabConfig {
+  placement: BannerPlacement;
+  label: string;
+  description: string;
+  /** 缩略图比例（CSS aspect-ratio） */
+  aspectRatio: string;
+  /** 表头「图片」那一列的说明 */
+  imageHeader: string;
+  links: ReadonlyArray<{ key: BannerLinkTarget; label: string }>;
+}
+
+export const BANNER_TABS: readonly BannerTabConfig[] = [
+  {
+    placement: "app",
+    label: "App 首页",
+    description:
+      "这里的图片会显示在 Double H App 首页中间，最多 5 张，按顺序轮播。建议尺寸 1200×600（宽是高的 2 倍），JPG、PNG 或 WebP，每张不超过 2MB。比例不对会居中裁剪。一张都没上架时，App 显示原来的默认横幅。",
+    aspectRatio: "2 / 1",
+    imageHeader: "图片（App 里按 2:1 显示）",
+    links: APP_BANNER_LINK_TARGETS.map((key) => ({ key, label: APP_BANNER_LINK_LABELS[key] })),
+  },
+  {
+    placement: "web_client",
+    label: "网站客户后台",
+    description:
+      "这里的图片会显示在网站客户后台首页顶部，只有湘泰直属客户看得到（代理名下的客户、员工、代理都看不到），最多 5 张，按顺序轮播。建议尺寸 1200×240（宽是高的 5 倍），JPG 或 PNG（WebP 也收），每张不超过 2MB，文字直接画在图里。比例不对会居中裁剪。一张都没上架时，客户后台首页不显示横幅。",
+    aspectRatio: "5 / 1",
+    imageHeader: "图片（网站里按 5:1 显示）",
+    links: WEB_BANNER_LINK_TARGETS.map((key) => ({ key, label: WEB_BANNER_LINK_LABELS[key] })),
+  },
+];
+
+export function bannerTab(placement: BannerPlacement): BannerTabConfig {
+  return BANNER_TABS.find((t) => t.placement === placement) ?? BANNER_TABS[0];
+}
+
+/** 任意一份清单里的键的中文名（提示语用） */
+export function bannerLinkLabel(key: BannerLinkTarget): string {
+  return (APP_BANNER_LINK_LABELS as Record<string, string>)[key] ?? (WEB_BANNER_LINK_LABELS as Record<string, string>)[key] ?? key;
+}
+
 /** 列表里的一张（只用到的几项） */
 export interface BannerLike {
   id: string;
@@ -59,9 +109,10 @@ export function liveBannerCount(items: readonly BannerLike[]): number {
   return items.filter((b) => b.published && b.imageUrl).length;
 }
 
-/** 页面上方那句当前状态 */
-export function bannerStatusSentence(items: readonly BannerLike[]): string {
+/** 页面上方那句当前状态（items 只放这个投放位置的图） */
+export function bannerStatusSentence(items: readonly BannerLike[], placement: BannerPlacement = "app"): string {
   const n = liveBannerCount(items);
+  if (placement === "web_client") return n > 0 ? `网站客户后台现在显示 ${n} 张横幅` : "网站客户后台现在不显示横幅（没有上架的图）";
   return n > 0 ? `App 现在显示 ${n} 张轮播图` : "App 现在显示默认横幅（没有上架的图）";
 }
 
