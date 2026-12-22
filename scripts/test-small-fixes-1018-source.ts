@@ -12,7 +12,7 @@
  *   F4  员工集货详情：先认主人再领号（不是当前选中的任务不拉）（#26 F-11）
  *   F5  整柜询价「接受」以后按现在的页码重拉（#26 F-18）；集货余额页：三样都刷上了才清掉旧的「没加载出来」（#26 F-19）
  *   F6  员工页刷新被更晚的那次盖过时，给调用方的是屏幕上那份新的（拿来重建草稿的不能是旧的）
- *   F7  员工页「订单详情」：到仓日期当 shipDate 发（#16），「发货时间」「到仓日期」两格联动
+ *   F7  员工页「订单详情」：到仓日期当 shipDate 发（#16）；「发货时间」那格 12-22 去掉了（存的就是到仓日期），草稿里那份照样跟着到仓日期变
  *   F8  产品图三个入口都先用 photoTypeIssue 挡格式（#21）；后端跟到货通知用同一份白名单
  *   F9  客户改密码：页面只对员工 / 管理员 / 代理卡 8 位（#24）
  *   F10 尾端派送候选（普通和整柜共用 toLastmileCandidate，#22）：真跑那个函数 —— 品名带全部产品名（按第二个产品名也搜得到）、
@@ -470,10 +470,12 @@ check("F6b 客户集货两页的余额：被更晚的盖过时给调用方屏幕
   assert.match(loading, /setError\(success > 0 \? `已添加 \$\{success\} 个，只是装柜详情 \/ 运单列表这次没刷新上：\$\{why\}` : `装柜详情 \/ 运单列表这次没刷新上：\$\{why\}`\);/);
 });
 
-check("F7 员工页「订单详情」：到仓日期当 shipDate 发，两格联动；后端不再写订单创建时间", () => {
+check("F7 员工页「订单详情」：到仓日期当 shipDate 发；「发货时间」那格去掉了（12-22），草稿里那份照样跟着变；后端不再写订单创建时间", () => {
   const src = read("apps/web/src/app/staff/page.tsx");
   assert.match(src, /shipDate: draft\.orderCreatedDate\.trim\(\) \|\| \(draft\.shipLocal\.trim\(\) \? draft\.shipLocal\.trim\(\)\.slice\(0, 10\) : null\),/);
-  assert.match(src, /mergeShipmentOrderDraft\(item\.id, item, v \? \{ shipLocal: v, orderCreatedDate: v\.slice\(0, 10\) \} : \{ shipLocal: v \}\);/);
+  // 「发货时间」那一格 12-22 老板「那两处也改了吧」去掉了：存的就是到仓日期，跟「到仓日期」重复（scripts/test-arrival-date-labels.ts 盯页面）
+  assert.ok(!/label="发货时间"/.test(src), "员工详情里「发货时间」那格又回来了");
+  assert.ok(!/value=\{draft\.shipLocal\}/.test(src), "还有输入框直接绑着 shipLocal（原「发货时间」那格）");
   assert.match(src, /mergeShipmentOrderDraft\(item\.id, item, \{ orderCreatedDate: v, shipLocal: v \? `\$\{v\}T\$\{draft\.shipLocal\.slice\(11, 16\) \|\| "00:00"\}` : draft\.shipLocal \}\);/);
   const api = read("apps/api/src/modules/orders/routes.ts");
   const bundleAt = api.indexOf('app.post("/staff/orders/patch-shipment-bundle"');

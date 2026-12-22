@@ -73,6 +73,7 @@
     "test:dims-check-export": "tsx scripts/test-dims-check-export.ts",
     "test:waybill-excel-export": "tsx scripts/test-waybill-excel-export.ts",
     "test:remove-customer-prices": "tsx scripts/test-remove-customer-prices.ts",
+    "test:arrival-date-labels": "tsx scripts/test-arrival-date-labels.ts",
     "test:container-customer-export": "tsx scripts/test-container-customer-export.ts",
     "test:container-customer-export-db": "tsx scripts/test-container-customer-export-db.ts",
     "test:customs-sheet": "tsx scripts/test-customs-sheet.ts",

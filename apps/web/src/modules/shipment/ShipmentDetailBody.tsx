@@ -76,7 +76,9 @@ export default function ShipmentDetailBody({ item, images, onPreview, extraField
         ) : null}
         <div><span style={{ color: "var(--t-muted)", fontSize: 12 }}>运输方式：</span>{item.transportMode === "sea" ? "海运" : item.transportMode === "land" ? "陆运" : item.transportMode || "—"}</div>
         <div><span style={{ color: "var(--t-muted)", fontSize: 12 }}>国内单号：</span>{(item.products?.length ?? 0) > 0 ? (item.products ?? []).map((p) => p.domesticTrackingNo || "—").filter(Boolean).join("、") || "—" : (item.domesticTrackingNo || "—")}</div>
-        <div><span style={{ color: "var(--t-muted)", fontSize: 12 }}>发货日期：</span>{item.shipDate || "—"}</div>
+        {/* 原来叫「发货日期」：shipDate 是订单的 ship_date，存的一直是到仓日期（客户「运单查询」表里「到仓日期」那一列就是它）。
+            12-22 老板「那两处也改了吧」改叫「到仓日期」，值不变 */}
+        <div><span style={{ color: "var(--t-muted)", fontSize: 12 }}>到仓日期：</span>{item.shipDate || "—"}</div>
         <div><span style={{ color: "var(--t-muted)", fontSize: 12 }}>货型：</span>{cargoTypeLabel}</div>
         <div><span style={{ color: "var(--t-muted)", fontSize: 12 }}>收货地址：</span>{item.receiverAddressTh || "—"}</div>
       </div>

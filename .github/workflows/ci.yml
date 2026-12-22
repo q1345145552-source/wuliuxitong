@@ -281,6 +281,11 @@ jobs:
       - name: Test remove customer prices
         run: npm run test:remove-customer-prices
 
+      # 「发货时间 / 发货日期」那两格（2026-12-22 老板「那两处也改了吧」）：存的一直是到仓日期。客户运单详情（客服对话里点运单卡片也是它）
+      # 改叫「到仓日期」、值不变；员工「运单详情」去掉跟「到仓日期」重复的「发货时间」；「编辑运单」框不许冒出这两个字。不连库。
+      - name: Test arrival date labels
+        run: npm run test:arrival-date-labels
+
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
         run: npm run test:container-customer-export

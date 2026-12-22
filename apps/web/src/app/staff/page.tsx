@@ -757,7 +757,7 @@ export default function StaffHomePage() {
         orderCreatedDate: draft.orderCreatedDate,
         transportMode: draft.transportMode,
         /* 到仓日期写进订单的 ship_date（2026-10-18 全系统审查 dsh 第 3 条）：原来「到仓日期」这一格被后端写进了创建时间、改了不生效。
-           「发货时间」那一格跟它是同一个字段（系统里没有单独的发货时间），两格已经联动；以到仓日期为准 */
+           「发货时间」那一格跟它是同一个字段（系统里没有单独的发货时间），12-22 从详情里去掉了；以到仓日期为准 */
         shipDate: draft.orderCreatedDate.trim() || (draft.shipLocal.trim() ? draft.shipLocal.trim().slice(0, 10) : null),
         receiverAddressTh: draft.receiverAddressTh,
         containerNo: draft.containerNo.trim() || null,
@@ -2398,25 +2398,14 @@ export default function StaffHomePage() {
                                               style={{ ...inputInCard, resize: "vertical", minHeight: 48 }}
                                             />
                                           </ShipmentEditFormField>
-                                          <ShipmentEditFormField label="发货时间">
-                                            <input
-                                              type="datetime-local"
-                                              value={draft.shipLocal}
-                                              onChange={(e) => {
-                                                // 跟「到仓日期」是同一个字段（订单的 ship_date），两格一起变（2026-10-18 全系统审查 dsh 第 3 条）
-                                                const v = e.target.value;
-                                                mergeShipmentOrderDraft(item.id, item, v ? { shipLocal: v, orderCreatedDate: v.slice(0, 10) } : { shipLocal: v });
-                                              }}
-                                              disabled={formDisabled}
-                                              style={inputInCard}
-                                            />
-                                          </ShipmentEditFormField>
+                                          {/* 原来这里还有一格「发货时间」：存的就是这个到仓日期（订单的 ship_date，系统里没有单独的发货时间），
+                                              时分没存过、显示的「12:00」是凑的，跟下面「到仓日期」重复。12-22 老板「那两处也改了吧」去掉（同员工导出 Excel 那列） */}
                                           <ShipmentEditFormField label="到仓日期">
                                             <input
                                               type="date"
                                               value={draft.orderCreatedDate}
                                               onChange={(e) => {
-                                                // 跟上面「发货时间」是同一个字段，两格一起变（时分照旧）
+                                                // 草稿里的 shipLocal（原「发货时间」那格的值）照样跟着变：保存时到仓日期空着才退到它（时分照旧）
                                                 const v = e.target.value;
                                                 mergeShipmentOrderDraft(item.id, item, { orderCreatedDate: v, shipLocal: v ? `${v}T${draft.shipLocal.slice(11, 16) || "00:00"}` : draft.shipLocal });
                                               }}
