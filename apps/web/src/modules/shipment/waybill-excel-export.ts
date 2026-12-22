@@ -8,6 +8,8 @@
  *     产品自己的（品名、货型、件数、长宽高、单件重量、国内单号）一行写一行的；
  *   · 「然后，好像导出来的单子没唛头」→「不需要客户名字，只要唛头就可以了」：原来的「归属用户」（写客户名字，9-18 老板说保留名字）
  *     改成「唛头」、只写唛头（客户账号），同一个位置。
+ *   · 12-22「重复了吧？发货日期好像不对哦」→「直接去掉就好了」：「发货时间」那列写的其实是到仓日期（订单上那格叫 shipDate、
+ *     一直存的是到仓日期，员工列表的 arrivedAt 也是它），跟「到仓日期」一模一样 → 去掉。
  * 只改员工这一份；超管「导出 Excel」没动（老板没说要改，按建议先不动）。
  *
  * 整票的数跟原来一样：件数 / 重量 / 体积用 totalPackageCountOf / totalWeightOf / totalVolumeOf（拆过柜的父单按整票，不是剩余量，
@@ -27,7 +29,7 @@ import { knownPackageCount, totalPackageCountOf, totalVolumeOf, totalWeightOf } 
 export type WaybillExcelItem = Pick<
   ShipmentItem,
   | "trackingNo" | "itemName" | "cargoType" | "clientId" | "receivableAmountCny" | "receivableCurrency"
-  | "transportMode" | "shipDate" | "arrivedAt" | "packageCount" | "totalPackageCount" | "weightKg" | "totalWeightKg"
+  | "transportMode" | "arrivedAt" | "packageCount" | "totalPackageCount" | "weightKg" | "totalWeightKg"
   | "volumeM3" | "totalVolumeM3" | "warehouseId" | "domesticTrackingNo" | "orderId" | "currentStatus" | "updatedAt" | "products"
 >;
 
@@ -45,7 +47,6 @@ export const WAYBILL_EXCEL_COLUMNS = [
   { key: "mark", header: "唛头", level: "waybill", width: 14 },
   { key: "receivable", header: "加收金额", level: "waybill", width: 11 },
   { key: "transport", header: "运输方式", level: "waybill", width: 9 },
-  { key: "shipDate", header: "发货时间", level: "waybill", width: 12 },
   { key: "totalPieces", header: "总件数", level: "waybill", width: 8 },
   { key: "totalWeight", header: "总重量", level: "waybill", width: 9 },
   { key: "totalVolume", header: "总体积", level: "waybill", width: 9 },
@@ -91,7 +92,6 @@ function waybillCells(item: WaybillExcelItem, minVolumeMap: Readonly<Record<stri
     mark: item.clientId ?? "-",
     receivable: item.receivableAmountCny != null ? `${item.receivableCurrency === "THB" ? "THB" : "CNY"} ${item.receivableAmountCny}` : "0",
     transport: transportModeLabel(item.transportMode),
-    shipDate: item.shipDate ?? formatDateTime(item.arrivedAt, "-"),
     totalPieces: totalPackageCountOf(item) ?? "-",
     totalWeight: totalWeightOf(item) ?? "-",
     totalVolume: volume ?? "-",
