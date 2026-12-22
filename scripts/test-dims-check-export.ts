@@ -161,16 +161,30 @@ check("A7 国内仓待转出 / 已转出的票不进核对表（发给客户的�
   }
 });
 
-check("A8 产品行品名空着（异常老数据）：只有第一行退回整票的品名（整票存的就是第一款的名字），第二行以后空着，不把第一款的名字安到别的款上", () => {
+check("A8 产品行品名空着（异常老数据）：只有第一行退回整票的品名（整票存的一般是第一款的名字），第二行以后写「-」，不把第一款的名字安到别的款上", () => {
   const one = (products: Array<Record<string, unknown>>, itemName: string) =>
     buildDimsCheckBlocks([{ trackingNo: "NM-1", clientId: "ZZ-0009", transportMode: "sea", packageCount: 2, volumeM3: 1, itemName, products }])[0];
   const second = one([{ itemName: "第一款", packageCount: 1 }, { itemName: " ", packageCount: 1 }], "第一款");
-  assert.deepEqual(second.lines.map((l) => l.itemName), ["第一款", ""]);
-  assert.equal(second.sameItemName, false, "两行品名不一样（第二行空着），不能合并成「第一款」");
+  assert.deepEqual(second.lines.map((l) => l.itemName), ["第一款", "-"]);
+  assert.equal(second.sameItemName, false, "两行品名不一样（第二行没填），不能合并成「第一款」");
   const first = one([{ itemName: "", packageCount: 1 }, { itemName: "第二款", packageCount: 1 }], "整票品名");
   assert.deepEqual(first.lines.map((l) => l.itemName), ["整票品名", "第二款"]);
+  assert.equal(first.sameItemName, false);
+  const both = one([{ itemName: "", packageCount: 1 }, { itemName: "", packageCount: 1 }], "整票品名");
+  assert.deepEqual(both.lines.map((l) => l.itemName), ["整票品名", "-"], "两行都空：第一行用整票的，第二行写「-」");
   const single = one([{ itemName: "", packageCount: 2 }], "单款");
   assert.deepEqual(single.lines.map((l) => l.itemName), ["单款"]);
+  const none = one([{ itemName: "", packageCount: 2 }], "");
+  assert.deepEqual(none.lines.map((l) => l.itemName), ["-"], "整票也没品名就写「-」");
+});
+
+check("A8b 读回文件：第二行品名没填的那张，品名那列不合并、第二行写「-」", async () => {
+  const blocks = buildDimsCheckBlocks([{ trackingNo: "NM-2", clientId: "ZZ-0009", transportMode: "sea", packageCount: 2, volumeM3: 1, itemName: "第一款",
+    products: [{ itemName: "第一款", packageCount: 1 }, { itemName: "", packageCount: 1 }] }]);
+  const { ws } = await readBack(await writeDimsCheckWorkbook(blocks));
+  assert.equal(ws.getCell("K2").value, "第一款");
+  assert.equal(ws.getCell("K3").value, "-");
+  assert.ok(!mergedRanges(ws).some((m) => m.startsWith("K2:")), `品名那列不能合并：${mergedRanges(ws).join(",")}`);
 });
 
 check("B1 表头：15 列、顺序照同事那张（去掉「比重」）；宋体 11、居中、细边框、浅粉底；列宽、行高 30", async () => {
