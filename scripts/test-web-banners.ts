@@ -161,7 +161,7 @@ async function main(): Promise<void> {
     assert.ok(!/\bUPDATE\s+"?\w+"?\s+SET\b/i.test(plain), "迁移里改了已有数据");
     assert.equal((plain.match(/ADD COLUMN/g) ?? []).length, 1);
     const dirs = fs.readdirSync(path.join(ROOT, "apps/api/prisma/migrations")).filter((d) => /^\d/.test(d)).sort();
-    assert.ok(dirs.indexOf(MIGRATION_DIR) > dirs.indexOf("20261226_finance2_arrived_on"));
+    assert.ok(dirs.indexOf(MIGRATION_DIR) > dirs.indexOf("20261227_data_sanity_confirmations"));
     assert.ok(dirs.indexOf(MIGRATION_DIR) > dirs.indexOf("20261213_app_banners"));
     const body = read("apps/api/prisma/schema.prisma").match(/^model AppBanner \{([\s\S]*?)^\}/m)?.[1] ?? "";
     assert.match(body, /^\s+placement\s+String\s+@default\("app"\)\s*$/m);
