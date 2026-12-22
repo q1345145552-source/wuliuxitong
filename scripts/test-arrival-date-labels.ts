@@ -64,7 +64,8 @@ check("L2 员工「运单详情」：没有「发货时间」那格了；「到�
   assert.match(modal, /<ShipmentEditFormField label="到仓日期">\s*<input\s*type="date"\s*value=\{draft\.orderCreatedDate\}/, "「到仓日期」那格没了或者不再读 orderCreatedDate");
   // 那格的值：草稿按运单行建，到仓日期取 arrivedAt（员工列表接口给的是订单的 ship_date），真跑一遍
   const { mod } = loadTsx("apps/web/src/modules/staff/utils.ts");
-  const draft = mod.buildShipmentOrderEditDraft({ id: "s1", arrivedAt: "2026-11-28", shipDate: "2026-11-28" });
+  // 两个故意写成不一样（接口里它俩同源，这里只为钉住「那格读 arrivedAt」）
+  const draft = mod.buildShipmentOrderEditDraft({ id: "s1", arrivedAt: "2026-11-28", shipDate: "2026-11-01" });
   assert.equal(draft.orderCreatedDate, "2026-11-28");
 });
 

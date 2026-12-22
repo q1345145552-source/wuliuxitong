@@ -2405,7 +2405,7 @@ export default function StaffHomePage() {
                                               type="date"
                                               value={draft.orderCreatedDate}
                                               onChange={(e) => {
-                                                // 草稿里的 shipLocal（原「发货时间」那格的值）照样跟着变：保存时到仓日期空着才退到它（时分照旧）
+                                                // 草稿里的 shipLocal（原「发货时间」那格的值）照样跟着变（时分照旧）；保存发的是 orderCreatedDate，到仓日期空着在保存前就拦了
                                                 const v = e.target.value;
                                                 mergeShipmentOrderDraft(item.id, item, { orderCreatedDate: v, shipLocal: v ? `${v}T${draft.shipLocal.slice(11, 16) || "00:00"}` : draft.shipLocal });
                                               }}
