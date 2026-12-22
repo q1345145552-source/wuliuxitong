@@ -6,7 +6,8 @@
  *   B2 上传图片怎么收：JPG / PNG / WebP 按文件开头认、必须和声明的一样；GIF、文字、声明对不上、空的、超过 2MB 一律拒绝；正好 2MB 收
  *   B3 改一张怎么收：只认 published（真假值）和 linkTarget（清单里的键），只带上来的那一项；别的字段不看；一项没带拒绝
  *   B4 排序怎么收：要非空数组、不许重复、编号要是文字；删除要带编号
- *   B5 六个入口都注册了、只有这六个；不登录 401；管理员入口员工 / 客户 / 代理 403，客户入口员工 / 管理员 / 代理 403，都还没碰库就挡回去；
+ *   （2026-12-22 第 104 轮加了投放位置和 /client/web-banners，这份跟着改了几处口径；网站横幅自己的检查在 test-web-banners.ts）
+ *   B5 六个入口都注册了、只有这六个（第 104 轮起七个，多一个 /client/web-banners）；不登录 401；管理员入口员工 / 客户 / 代理 403，客户入口员工 / 管理员 / 代理 403，都还没碰库就挡回去；
  *      代理过不了统一闸，代理名下的客户能取图
  *   B6 接线：main.ts 注册了；四个改数据的入口归到「config」（不是「不推」）；谁传的那一列列进了「记账号的列」；
  *      体检清单 / 迁移 / 设计图三处逐列一致；迁移只建不删；排队锁登记进了加锁顺序检查
@@ -120,8 +121,8 @@ async function main(): Promise<void> {
   });
 
   await check("B4 排序：要非空数组、编号是文字、不许重复（重复的点名说）；删除要带编号", () => {
-    assert.deepEqual(svc.parseBannerOrder({ ids: ["a", "b", "c"] }), { ids: ["a", "b", "c"] });
-    assert.deepEqual(svc.parseBannerOrder({ ids: [" a ", "b"] }), { ids: ["a", "b"] });
+    assert.deepEqual(svc.parseBannerOrder({ ids: ["a", "b", "c"] }), { ids: ["a", "b", "c"], placement: "app" }, "没带投放位置 = App（第 104 轮）");
+    assert.deepEqual(svc.parseBannerOrder({ ids: [" a ", "b"] }), { ids: ["a", "b"], placement: "app" });
     for (const bad of [{ ids: [] }, { ids: "a,b" }, { ids: ["a", 1] }, { ids: ["a", ""] }, { ids: [null] }, {}, null, { ids: Array.from({ length: 51 }, (_, i) => `x${i}`) }]) {
       assert.ok("error" in svc.parseBannerOrder(bad), `${JSON.stringify(bad)?.slice(0, 60)} 没被拒绝`);
     }
@@ -141,6 +142,7 @@ async function main(): Promise<void> {
   registerAppBannerRoutes(fake);
   const ADMIN_KEYS = ["GET /admin/app-banners/list", "POST /admin/app-banners/delete", "POST /admin/app-banners/reorder", "POST /admin/app-banners/update", "POST /admin/app-banners/upload"];
   const CLIENT_KEY = "GET /client/app-banners";
+  const WEB_CLIENT_KEY = "GET /client/web-banners";
   async function call(key: string, auth: unknown, body: unknown): Promise<{ status: number; out: any }> {
     let status = 0; let out: any;
     const res: any = { status(s: number) { status = s; return res; }, json(p: unknown) { out = p; } };
@@ -149,8 +151,8 @@ async function main(): Promise<void> {
     return { status, out };
   }
 
-  await check("B5 六个入口、只有这六个；不登录 401；管理员入口员工 / 客户 / 代理 403、客户入口员工 / 管理员 / 代理 403，都没碰库；请求不合格 400 也没碰库", async () => {
-    assert.deepEqual([...routes.keys()].sort(), [...ADMIN_KEYS, CLIENT_KEY].sort());
+  await check("B5 七个入口（第 104 轮加 /client/web-banners）、只有这七个；不登录 401；管理员入口员工 / 客户 / 代理 403、客户入口员工 / 管理员 / 代理 403，都没碰库；请求不合格 400 也没碰库", async () => {
+    assert.deepEqual([...routes.keys()].sort(), [...ADMIN_KEYS, CLIENT_KEY, WEB_CLIENT_KEY].sort());
     const bodies: Record<string, unknown> = {
       "POST /admin/app-banners/upload": { image: { mime: "image/png", base64: b64(fakeImage("png")) } },
       "POST /admin/app-banners/update": { id: "b1", published: true },
@@ -196,14 +198,15 @@ async function main(): Promise<void> {
     const cols = [...tables[0][2].matchAll(/^\s+"(\w+)" [A-Z]/gm)].map((m) => m[1]);
     assert.deepEqual(cols, ["id", "company_id", "image_path", "sort_order", "published", "link_target", "created_by", "created_at", "updated_at", "deleted_at"]);
     const drift = read("scripts/check-schema-drift.sql");
-    assert.deepEqual([...drift.matchAll(/\('app_banners','(\w+)'\)/g)].map((m) => m[1]), cols, "体检清单跟迁移对不上");
+    // 第 104 轮 20261227_app_banner_placement 在末尾加了 placement 一列
+    assert.deepEqual([...drift.matchAll(/\('app_banners','(\w+)'\)/g)].map((m) => m[1]), [...cols, "placement"], "体检清单跟迁移对不上");
     assert.match(drift, /共 77 张表 \/ 918 个字段/);
     const schema = read("apps/api/prisma/schema.prisma");
     const body = schema.match(/^model AppBanner \{([\s\S]*?)^\}/m)?.[1] ?? "";
     assert.match(body, /@@map\("app_banners"\)/);
     const want = body.split("\n").map((l) => l.match(/^\s+(\w+)\s+(String|Boolean|DateTime|Int)\??\s*(.*)$/)).filter(Boolean)
       .map((m) => m![3].match(/@map\("(\w+)"\)/)?.[1] ?? m![1]);
-    assert.deepEqual(want, cols, "设计图的列跟迁移对不上");
+    assert.deepEqual(want, [...cols, "placement"], "设计图的列跟迁移对不上");
     assert.match(body, /published\s+Boolean\s+@default\(false\)/);
     assert.match(body, /linkTarget\s+String\s+@default\("none"\)/);
     assert.match(sql, /"published" BOOLEAN NOT NULL DEFAULT false/);
@@ -233,17 +236,18 @@ async function main(): Promise<void> {
     const routesSrc = code("apps/api/src/modules/app-banners/routes.ts");
     const client = service.slice(service.indexOf("export async function listClientBanners"));
     assert.match(client, /select: \{ imagePath: true, linkTarget: true \}/);
-    assert.match(client, /where: \{ companyId, deletedAt: null, published: true \}/);
+    assert.match(client, /where: \{ companyId, deletedAt: null, published: true, placement: "app" \}/, "App 取图只出 App 图（第 104 轮）");
     assert.match(client, /out\.push\(\{ imageUrl, linkTarget: safeLink\(r\.linkTarget\) \}\)/);
     assert.match(service, /export interface ClientAppBanner \{\s+imageUrl: string;\s+linkTarget: AppBannerLinkTarget;\s+\}/);
     for (const k of ["published", "linkTarget", "sortOrder", "imageUrl", "id"]) assert.match(service.slice(service.indexOf("export interface AdminAppBanner"), service.indexOf("export interface ClientAppBanner")), new RegExp(`\\b${k}:`));
     // 公司只从登录信息里取
     assert.ok(!/req\.(body|query)[^\n]*companyId/.test(routesSrc), "入口读了请求里的公司");
-    assert.equal((routesSrc.match(/auth\.companyId/g) ?? []).length, 6);
+    assert.equal((routesSrc.match(/auth\.companyId/g) ?? []).length, 7);
     // 不写日志；删除不删文件（deleteImageFile 只在「上传失败把刚落盘的删掉」那一处）
     for (const src of [service, routesSrc]) assert.ok(!/\b(logger|console)\./.test(src));
     assert.equal((service.match(/deleteImageFile\(/g) ?? []).length, 1);
     const del = service.slice(service.indexOf("export async function deleteBanner"), service.indexOf("export async function listClientBanners"));
+    assert.ok(del.length > 100, "没切到删除那段");
     assert.ok(!/deleteImageFile|\.delete\(|deleteMany/.test(del), "删除去删了行或文件");
     assert.match(del, /data: \{ deletedAt: new Date\(\) \}/);
     for (const key of ADMIN_KEYS) assert.notEqual(key.split(" ")[1], "/admin/app-banners");

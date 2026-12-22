@@ -14,12 +14,15 @@
  *   B6 删除：先出页面里的确认框，取消什么都不发；确认后这一行没了；失败这行还在并提示；删到一半连点只发一次
  *   B7 源码：页面里没有浏览器自带的弹窗；菜单只在管理员那组、员工那组没有；/admin 外壳只许 admin；顶栏标题登记了
  *   B8 规则：类型 / 大小检查、状态句、移动、跳转中文名覆盖清单全部键
+ *   B9 第 104 轮「网站客户后台」页签：说明写 1200×240、下拉只出网站清单、上传带 web_client、两个页签各自排序互不影响、
+ *      切页签清掉提示；App 页签看不到网站图
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import * as linkModule from "../packages/shared-types/app-banner-links";
+import * as webLinkModule from "../packages/shared-types/web-banner-links";
 import * as rules from "../apps/web/src/modules/app-banners/admin-banner-rules";
 import { roleFunctionGroups } from "../apps/web/src/modules/layout/menu-config";
 
@@ -56,11 +59,14 @@ const react = {
 const jsx = (type: any, props: any, key?: string) => ({ type, props, key });
 
 // ---------- 假接口 ----------
-type Banner = { id: string; imageUrl: string | null; sortOrder: number; published: boolean; linkTarget: string; createdBy: string; createdAt: string; updatedAt: string };
-const mk = (id: string, sortOrder: number, published = false, linkTarget = "none"): Banner => ({
-  id, imageUrl: `/images/${id}.png`, sortOrder, published, linkTarget, createdBy: "u_admin_001", createdAt: "2026-12-13T00:00:00.000Z", updatedAt: "2026-12-13T00:00:00.000Z",
+type Banner = { id: string; imageUrl: string | null; sortOrder: number; published: boolean; linkTarget: string; placement: string; createdBy: string; createdAt: string; updatedAt: string };
+const mk = (id: string, sortOrder: number, published = false, linkTarget = "none", placement = "app"): Banner => ({
+  id, imageUrl: `/images/${id}.png`, sortOrder, published, linkTarget, placement, createdBy: "u_admin_001", createdAt: "2026-12-13T00:00:00.000Z", updatedAt: "2026-12-13T00:00:00.000Z",
 });
+const mkWeb = (id: string, sortOrder: number, published = false, linkTarget = "web_none") => mk(id, sortOrder, published, linkTarget, "web_client");
 let server: Banner[] = [];
+let uploadPlacements: string[] = [];
+let reorderPlacements: string[] = [];
 let calls: Array<{ op: string; body: any }> = [];
 let failNext: string | null = null;
 let gate: Promise<void> | null = null;
@@ -74,9 +80,10 @@ async function handle<T>(op: string, body: any, work: () => T): Promise<T> {
 }
 const api = {
   fetchAdminAppBanners: () => handle("list", null, () => structuredClone(server)),
-  uploadAdminAppBanner: (image: { mime: string; base64: string }) => handle("upload", image, () => {
-    if (server.length >= 5) throw new Error("最多 5 张");
-    const b = mk(`new${server.length + 1}`, server.length);
+  uploadAdminAppBanner: (image: { mime: string; base64: string }, placement = "app") => handle("upload", image, () => {
+    uploadPlacements.push(placement);
+    if (server.filter((x) => x.placement === placement).length >= 5) throw new Error("最多 5 张");
+    const b = placement === "web_client" ? mkWeb(`new${server.length + 1}`, server.length) : mk(`new${server.length + 1}`, server.length);
     server.push(b);
     return structuredClone(b);
   }),
@@ -86,8 +93,10 @@ const api = {
     if (patch.linkTarget !== undefined) b.linkTarget = patch.linkTarget;
     return structuredClone(b);
   }),
-  reorderAdminAppBanners: (ids: string[]) => handle("reorder", ids, () => {
-    server = ids.map((id, i) => ({ ...server.find((x) => x.id === id)!, sortOrder: i }));
+  reorderAdminAppBanners: (ids: string[], placement = "app") => handle("reorder", ids, () => {
+    reorderPlacements.push(placement);
+    // 跟后端一样：只排这个位置的图，另一个位置的原样留着
+    server = [...server.filter((x) => x.placement !== placement), ...ids.map((id, i) => ({ ...server.find((x) => x.id === id)!, sortOrder: i }))];
     return structuredClone(server);
   }),
   deleteAdminAppBanner: (id: string) => handle("delete", id, () => {
@@ -104,6 +113,7 @@ new Function("exports", "require", "module", compiled)(mod.exports, (name: strin
   if (name === "react") return react;
   if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" };
   if (name.endsWith("packages/shared-types/app-banner-links")) return linkModule;
+  if (name.endsWith("packages/shared-types/web-banner-links")) return webLinkModule;
   if (name.endsWith("modules/app-banners/admin-banner-rules")) return rules;
   if (name.endsWith("services/app-banners-admin-api")) return api;
   if (name.endsWith("components/admin/agents/agent-ui")) {
@@ -146,7 +156,7 @@ function pick(file: { type: string; size: number; bytes?: Uint8Array }) {
 }
 async function fresh(initial: Banner[]) {
   hooks.forEach((h) => h?.cleanup?.());
-  hooks = []; effects = []; calls = []; failNext = null; gate = null; release = null;
+  hooks = []; effects = []; calls = []; failNext = null; gate = null; release = null; uploadPlacements = []; reorderPlacements = [];
   server = structuredClone(initial);
   render(); await settle();
 }
@@ -364,14 +374,14 @@ async function main() {
     const adminItems = roleFunctionGroups.admin.flatMap((g) => g.items);
     const entry = adminItems.find((i) => i.href === "/admin/app-banners");
     assert.ok(entry, "管理员菜单里要有入口");
-    assert.equal(entry!.label, "App 首页轮播图");
+    assert.equal(entry!.label, "轮播图 / 横幅", "第 104 轮菜单改名");
     for (const role of ["staff", "client", "agent"] as const) {
       assert.ok(!roleFunctionGroups[role].flatMap((g) => g.items).some((i) => /app-banners/.test(i.href)), `${role} 菜单里不该有`);
     }
     // 外壳文件带页面组件，不直接引（引了会把 RoleShell、next 一起拉进来），读源码看那两张表
     const frame = fs.readFileSync(path.join(ROOT, "apps/web/src/modules/layout/WorkbenchFrame.tsx"), "utf8");
     assert.match(frame, /\n\s*admin: \["admin"\],/, "/admin 开头的页面只许 admin 进（员工直接开网址进不去）");
-    assert.match(frame, /"\/admin\/app-banners": "App 首页轮播图",/, "顶栏标题要登记");
+    assert.match(frame, /"\/admin\/app-banners": "轮播图 \/ 横幅",/, "顶栏标题要登记");
   });
 
   await check("B8 规则：类型 / 大小、状态句、移动、跳转中文名", () => {
@@ -393,6 +403,51 @@ async function main() {
     assert.equal(rules.uploadBlockedReason(4), null);
     assert.ok(rules.uploadBlockedReason(5));
     assert.deepEqual(Object.keys(rules.APP_BANNER_LINK_LABELS).sort(), [...linkModule.APP_BANNER_LINK_TARGETS].sort());
+  });
+
+  await check("B9 网站客户后台页签：说明、下拉只出网站清单、上传带 web_client、两边排序互不影响、App 页签看不到网站图", async () => {
+    await fresh([mk("a", 0, true, "orders"), mk("b", 1), mkWeb("w1", 1, true, "web_my_clearance"), mkWeb("w2", 2)]);
+    const tabs = find((n) => n.type === "button" && n.props.role === "tab");
+    assert.deepEqual(tabs.map((t) => text(t)), ["App 首页", "网站客户后台"]);
+    assert.equal(tabs[0].props["aria-selected"], true);
+    assert.deepEqual(rowIds(), ["a", "b"], "App 页签只看到 App 图");
+    assert.equal(statusLine(), "App 现在显示 1 张轮播图");
+    find((n) => n.props?.["data-banner-tab"] === "web_client")[0].props.onClick(); render();
+    assert.deepEqual(rowIds(), ["w1", "w2"]);
+    assert.match(text(find((n) => n.props?.["data-banner-description"] !== undefined)[0]), /网站客户后台首页顶部.*1200×240（宽是高的 5 倍）.*文字直接画在图里/);
+    assert.equal(statusLine(), "网站客户后台现在显示 1 张横幅");
+    assert.equal(select("w1").props.value, "web_my_clearance");
+    const options = find((n) => n.type === "option", select("w2"));
+    assert.deepEqual(options.map((o) => text(o)), ["不跳转", "我的尾货", "我的账单", "运单查询", "地址库", "余额", "在线客服"]);
+    assert.deepEqual(options.map((o) => o.props.value), [...webLinkModule.WEB_BANNER_LINK_TARGETS]);
+    const frame = find((n) => n.type === "div" && n.props.style?.aspectRatio, rowOf("w1"))[0];
+    assert.equal(frame.props.style.aspectRatio, "5 / 1");
+    // App 的键选不进网站图
+    calls = [];
+    select("w2").props.onChange({ target: { value: "orders" } }); await settle();
+    assert.equal(calls.length, 0, "网站图选 App 键不该发");
+    select("w2").props.onChange({ target: { value: "web_bills" } }); await settle();
+    assert.deepEqual(calls.map((c) => c.body), [{ id: "w2", linkTarget: "web_bills" }]);
+    assert.match(toastText(), /我的账单/);
+    // 上传按当前页签定位置
+    pick({ type: "image/png", size: 1000 }); await settle();
+    assert.deepEqual(uploadPlacements, ["web_client"]);
+    assert.deepEqual(rowIds(), ["w1", "w2", "new5"]);
+    // 排序：只发网站这几张、带 web_client；App 那边顺序不变
+    calls = [];
+    click(btn("上移", rowOf("w2"))); await settle();
+    assert.deepEqual(calls.map((c) => c.body), [["w2", "w1", "new5"]]);
+    assert.deepEqual(reorderPlacements, ["web_client"]);
+    assert.deepEqual(rowIds(), ["w2", "w1", "new5"]);
+    find((n) => n.props?.["data-banner-tab"] === "app")[0].props.onClick(); render();
+    assert.deepEqual(rowIds(), ["a", "b"], "App 的顺序没被动");
+    assert.equal(toastText(), "", "切页签清掉提示");
+    // 网站满 5 张不影响 App 上传
+    await fresh([mk("a", 0), ...["w1", "w2", "w3", "w4", "w5"].map((id, i) => mkWeb(id, i))]);
+    assert.equal(uploadBtn().props.disabled, false, "App 只有 1 张，能传");
+    find((n) => n.props?.["data-banner-tab"] === "web_client")[0].props.onClick(); render();
+    assert.equal(uploadBtn().props.disabled, true, "网站满 5 张");
+    assert.match(text(tree), /已经有 5 张了/);
   });
 
   hooks.forEach((h) => h?.cleanup?.());

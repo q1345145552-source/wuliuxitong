@@ -149,7 +149,8 @@ export const roleFunctionGroups: Record<AuthRole, MenuGroup[]> = {
         { id: "admin-func-lmp", label: "渠道与价格管理", href: "/admin/lmp" },
         { id: "admin-func-customs", label: "关务监控", href: "/admin/customs" },
         // App 首页轮播图（2026-12-13，首页轮播图第 64 轮）：只给管理员，员工菜单里没有（老板选 1B）
-        { id: "admin-func-app-banners", label: "App 首页轮播图", href: "/admin/app-banners" },
+        // 第 104 轮：同一页加了「网站客户后台」横幅页签，菜单名改成「轮播图 / 横幅」（网址、编号不变）
+        { id: "admin-func-app-banners", label: "轮播图 / 横幅", href: "/admin/app-banners" },
       ],
     },
   ],
