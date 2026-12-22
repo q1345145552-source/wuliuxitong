@@ -187,6 +187,18 @@ check("A8b 读回文件：第二行品名没填的那张，品名那列不合并
   assert.ok(!mergedRanges(ws).some((m) => m.startsWith("K2:")), `品名那列不能合并：${mergedRanges(ws).join(",")}`);
 });
 
+check("A8c 没有产品行、整票也没品名写「-」；几行品名全没填（整票也没有）时都写「-」、品名那列合并成一格「-」（合的是占位，不会把别的款的名字安上去）", async () => {
+  const old = buildDimsCheckBlocks([{ trackingNo: "NM-3", clientId: "ZZ-0009", transportMode: "sea", packageCount: 2, volumeM3: 1, itemName: "", products: [] }])[0];
+  assert.deepEqual(old.lines.map((l) => l.itemName), ["-"]);
+  const blocks = buildDimsCheckBlocks([{ trackingNo: "NM-4", clientId: "ZZ-0009", transportMode: "sea", packageCount: 2, volumeM3: 1, itemName: "",
+    products: [{ itemName: "", packageCount: 1 }, { itemName: " ", packageCount: 1 }] }]);
+  assert.deepEqual(blocks[0].lines.map((l) => l.itemName), ["-", "-"]);
+  assert.equal(blocks[0].sameItemName, true);
+  const { ws } = await readBack(await writeDimsCheckWorkbook(blocks));
+  assert.equal(ws.getCell("K2").value, "-");
+  assert.ok(mergedRanges(ws).includes("K2:K3"), `品名那列应合并成一格「-」：${mergedRanges(ws).join(",")}`);
+});
+
 check("B1 表头：15 列、顺序照同事那张（去掉「比重」）；宋体 11、居中、细边框、浅粉底；列宽、行高 30", async () => {
   const { ws } = await readBack(await writeDimsCheckWorkbook(buildDimsCheckBlocks(sample())));
   const headers = (ws.getRow(1).values as unknown[]).slice(1);

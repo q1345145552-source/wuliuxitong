@@ -160,7 +160,7 @@ export function buildDimsCheckBlocks(items: ReadonlyArray<DimsCheckSourceItem>):
         unitVolumeM3: null,
         unitWeightKg: null,
         cargo: cargoTypeLabel([], item.cargoType),
-        itemName: text(item.itemName),
+        itemName: text(item.itemName) || "-", // 没有产品行、整票也没品名：写「-」，跟上面产品行、员工导出 Excel 一样
         domesticNo: text(item.domesticTrackingNo),
       }];
     const same = (key: "cargo" | "itemName" | "domesticNo") => lines.every((line) => line[key] === lines[0][key]);
