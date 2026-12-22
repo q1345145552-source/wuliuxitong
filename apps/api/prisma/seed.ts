@@ -424,26 +424,7 @@ async function main() {
   });
   console.log("✔ 库位示范 seed 完成");
 
-  // ---------------- 计费规则 ----------------
-  const pricingFrom = new Date(now.getFullYear(), 0, 1);
-  await Promise.all(
-    (["normal", "inspection", "sensitive"] as const).map((cargoType, idx) =>
-      prisma.pricingRule.upsert({
-        where: {
-          id: `seed_price_${cargoType}`,
-        },
-        update: {},
-        create: {
-          id: `seed_price_${cargoType}`,
-          companyId: COMPANY_ID,
-          cargoType,
-          unitPriceCny: cargoType === "normal" ? 75 : cargoType === "inspection" ? 95 : 120,
-          effectiveFrom: pricingFrom,
-        },
-      }),
-    ),
-  );
-  console.log("✔ 计费规则 seed 完成（普货 75 / 商检 95 / 敏感 120 CNY/m³）");
+  // 计费规则（pricing_rules）原来在这里造三条通用价；那块「客户价格管理」2026-12-21 删了，物流系统不算运费，不再造。
 
   // ---------------- 客户分级（u_client_001 默认 C 级）----------------
   await prisma.customerCredit.upsert({

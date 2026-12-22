@@ -45,7 +45,6 @@ import {
   gridTdStyle,
 } from "../../modules/shipment/ShipmentTableGrid";
 import { apiBaseUrl, authHeaders, parseApiResponse, fetchWithSession as fetch } from "../../services/core-api";
-import { DEFAULT_SHIPPING_PRICES, INSPECTION_SURCHARGE, SENSITIVE_SURCHARGE } from "../../../../../packages/shared-types/constants";
 import { formatBeijingTime, formatBeijingTimeShort, formatMetric, shipmentStatusWithPartialZh, shipmentStatusZh, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
 import { normalizeWarehouseId, strictPackageUnit, strictTransport, WAREHOUSE_NAME_HINT } from "../../modules/staff/batchOrderImport";
 import { SHIPMENT_STATUS_FILTER_OPTIONS } from "../../modules/shipment/shipment-status";
@@ -88,11 +87,7 @@ import {
   type AdminAiSessionMemoryItem,
   type AdminAiKnowledgeGapItem,
   fetchAdminOpsOverview,
-  updateShippingConfig,
   fetchShippingConfig,
-  fetchAdminShippingRates,
-  fetchClientShippingConfig,
-  saveClientShippingConfig,
   // 员工端共享功能
   uploadStaffOrderProductImage,
   deleteStaffOrderProductImage,
@@ -319,16 +314,6 @@ export default function AdminHomePage() {
   const [shippingConfigSea, setShippingConfigSea] = useState("0.5");
   const [shippingConfigLand, setShippingConfigLand] = useState("0.3");
   const [configSaving, setConfigSaving] = useState(false);
-  const [rateItems, setRateItems] = useState<Array<{
-    id: string; transportMode: string; cargoType: string; customerId: string | null;
-    customerName: string | null; unitPriceCny: number; disableMinVolume: boolean;
-  }>>([]);
-  const [rateDefaults, setRateDefaults] = useState<Array<{ transportMode: string; cargoType: string; unitPriceCny: number }>>([]);
-  const [rateEditForm, setRateEditForm] = useState({ transportMode: "sea", cargoType: "normal", customerId: "", unitPriceCny: "", disableMinVolume: false });
-  const [expandedClientId, setExpandedClientId] = useState<string | null>(null);
-  const [clientPrices, setClientPrices] = useState<Record<string, number>>({});
-  const [clientMinVolumeDisabled, setClientMinVolumeDisabled] = useState(false);
-  const [defaultEditPrices, setDefaultEditPrices] = useState<Record<string, number>>({});
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [staffPanelCollapsed, setStaffPanelCollapsed] = useState(false);
@@ -1646,55 +1631,14 @@ export default function AdminHomePage() {
     }
   };
 
-  const loadRates = async () => {
-    try {
-      const data = await fetchAdminShippingRates();
-      setRateItems(data.items ?? []); // 【审查问题 13】同上
-      setRateDefaults(data.defaults);
-      // 初始化默认价格编辑值
-      const initPrices: Record<string, number> = {};
-      for (const d of data.defaults) {
-        const override = data.items.find((r) => r.transportMode === d.transportMode && r.cargoType === d.cargoType && !r.customerId);
-        initPrices[`${d.transportMode}|${d.cargoType}`] = override?.unitPriceCny ?? d.unitPriceCny;
-      }
-      setDefaultEditPrices(initPrices);
-    } catch { /* ignore */ }
-  };
-
-  const priceDefaults = rateDefaults.length > 0 ? rateDefaults : [
-    { transportMode: "sea", cargoType: "normal", unitPriceCny: DEFAULT_SHIPPING_PRICES.sea },
-    { transportMode: "sea", cargoType: "inspection", unitPriceCny: DEFAULT_SHIPPING_PRICES.sea + INSPECTION_SURCHARGE },
-    { transportMode: "sea", cargoType: "sensitive", unitPriceCny: DEFAULT_SHIPPING_PRICES.sea + SENSITIVE_SURCHARGE },
-    { transportMode: "land", cargoType: "normal", unitPriceCny: DEFAULT_SHIPPING_PRICES.land },
-    { transportMode: "land", cargoType: "inspection", unitPriceCny: DEFAULT_SHIPPING_PRICES.land + INSPECTION_SURCHARGE },
-    { transportMode: "land", cargoType: "sensitive", unitPriceCny: DEFAULT_SHIPPING_PRICES.land + SENSITIVE_SURCHARGE },
-  ];
-
-  const loadClientPrices = async (clientId: string) => {
-    try {
-      const data = await fetchClientShippingConfig(clientId);
-      setClientPrices(data.prices);
-      setClientMinVolumeDisabled(data.disableMinVolume);
-    } catch { /* ignore */ }
-  };
-
-  const toggleClientExpand = async (clientId: string) => {
-    if (expandedClientId === clientId) {
-      setExpandedClientId(null);
-      return;
-    }
-    setExpandedClientId(clientId);
-    await loadClientPrices(clientId);
-  };
-
   useEffect(() => {
-    if (activeSection === "shipping-config" && clientList.length > 0) void loadRates();
     // 2026-08-06：原来只在搜索框 onFocus 时才去加载可选运单，
     // 进到「尾端派送」不点那个框，列表就一直是空的，看起来像没数据。
     // 改成进这个页面就连派送单一起加载。
     if (activeSection === "lastmile") { loadLastmileOrders(); void loadLmShipments(); }
+    // 原来还跟着 clientList 变：那是给「运费配置 → 客户价格管理」进来就拉价格用的，2026-12-21 那块删了，尾端派送不看客户名单
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSection, clientList]);
+  }, [activeSection]);
 
   // 【审查问题 5】充值审核的状态筛选原来写在 onClick 里：
   // setRechargeStatusFilter(s) 之后紧接着 setTimeout(loadRecharges, 0)，
@@ -1718,14 +1662,9 @@ export default function AdminHomePage() {
     enabled: activeSection === "wallet-recharges",
     refresh: () => loadRecharges(),
   });
-  /* 配置类（dsh / Codex 复查 2026-10-05）：别的管理员改了运费，停在这一栏的人也跟着变；知识库、知识缺口订 ai 那一类
-     （客户问 AI 也会新增知识缺口）。只换列表 / 显示用的数据（loadRates 只写 rateItems / rateDefaults；
-     运费配置的输入框不在这里重拉，不会冲掉正在改的）。单独按栏订，别塞进上面那条一次拉 6 个接口的主刷新。 */
-  useLiveRefresh({
-    topics: ["config"],
-    enabled: activeSection === "shipping-config",
-    refresh: () => loadRates(),
-  });
+  /* 配置类（dsh / Codex 复查 2026-10-05）：知识库、知识缺口订 ai 那一类（客户问 AI 也会新增知识缺口）。
+     单独按栏订，别塞进上面那条一次拉 6 个接口的主刷新。（运费配置原来也订 config 重拉「客户价格管理」那份列表，
+     2026-12-21 那块删了；两个低消的输入框本来就不跟着重拉，免得冲掉正在改的。） */
   useLiveRefresh({
     topics: ["ai"],
     enabled: activeSection === "knowledge-list" || activeSection === "knowledge-feed",
@@ -3002,11 +2941,7 @@ export default function AdminHomePage() {
         shippingConfigLand={shippingConfigLand}
         onLandChange={setShippingConfigLand}
         configSaving={configSaving}
-        clientList={clientList}
-        rateItems={rateItems}
-        rateDefaults={rateDefaults}
         onToast={setToast}
-        onRatesReload={loadRates}
       />
 
       {orderListNotice ? (

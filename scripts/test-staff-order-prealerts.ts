@@ -5,6 +5,7 @@ import ts from "typescript";
 import { requireRole, ok, fail } from "../apps/api/src/modules/core/http-utils";
 import { BusinessError } from "../apps/api/src/modules/core/business-error";
 import { buildNewOrderRows } from "../apps/api/src/modules/orders/new-order-rows";
+import { checkSanityAck, orderSanityIssues, recordSanityConfirmation } from "../apps/api/src/modules/core/data-sanity";
 process.env.DATABASE_URL = "postgresql://blocked:blocked@127.0.0.1:1/never";
 process.env.NODE_ENV = "test";
 type Row = Record<string, any>;
@@ -53,6 +54,8 @@ async function main() {
     RECEIVE_WAREHOUSE_IDS: ["wh_yiwu_01", "wh_shenzhen_01"], orderTotalsIssue: () => null,
     followStaleArrivalNoticeHolding: async () => {}, lockTrackingNoForArrivalNotice: async () => {},
     arrivalNoticeHoldingMessage: async () => null, assertClientNotBanned: async () => {},
+    // 录入数不正常提醒（2026-12-22）：用真的；这里的单都没填尺寸 / 重量，不会碰到
+    checkSanityAck, orderSanityIssues, recordSanityConfirmation,
     Prisma: { PrismaClientKnownRequestError: class extends Error {} },
   });
   const body: Row = { clientId: "client1", warehouseId: "wh_yiwu_01", trackingNo: "DEMO-new", arrivedAt: "2026-12-09", itemName: "鞋", packageCount: 2, packageUnit: "box", transportMode: "sea", domesticTrackingNo: " sfTEST44001 " };

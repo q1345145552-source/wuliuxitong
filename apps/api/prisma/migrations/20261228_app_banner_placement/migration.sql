@@ -7,7 +7,7 @@
 --   link_target 原来没有库级 CHECK，这次也不加：两份跳转清单（packages/shared-types/app-banner-links.ts、web-banner-links.ts）
 --   的键不重名（网站的一律 web_ 开头），哪张图能用哪份清单由接口在排队锁里核（modules/app-banners/service.ts）。
 --
--- 全部 IF NOT EXISTS / 先查再加，重复执行不会出错。必须排在 20261226_finance2_arrived_on 后面（目录名按字母排）。
+-- 全部 IF NOT EXISTS / 先查再加，重复执行不会出错。必须排在 20261227_data_sanity_confirmations 后面（目录名按字母排）。
 -- ⚠️ 手写迁移，不许用 migrate dev / db push / 影子库 diff 生成。加列照 `prisma migrate diff` 的输出抄的。
 BEGIN;
 

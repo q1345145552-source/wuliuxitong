@@ -198,7 +198,7 @@ async function main(): Promise<void> {
     const cols = [...tables[0][2].matchAll(/^\s+"(\w+)" [A-Z]/gm)].map((m) => m[1]);
     assert.deepEqual(cols, ["id", "company_id", "image_path", "sort_order", "published", "link_target", "created_by", "created_at", "updated_at", "deleted_at"]);
     const drift = read("scripts/check-schema-drift.sql");
-    // 第 104 轮 20261227_app_banner_placement 在末尾加了 placement 一列
+    // 第 104 轮 20261228_app_banner_placement 在末尾加了 placement 一列
     assert.deepEqual([...drift.matchAll(/\('app_banners','(\w+)'\)/g)].map((m) => m[1]), [...cols, "placement"], "体检清单跟迁移对不上");
     assert.match(drift, /共 77 张表 \/ 918 个字段/);
     const schema = read("apps/api/prisma/schema.prisma");

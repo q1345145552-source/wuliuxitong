@@ -26,7 +26,7 @@ process.env.AUTH_SECRET ||= "test-only-fake-secret-not-a-real-key-do-not-use-in-
 const ROOT = path.resolve(__dirname, "..");
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 const code = (rel: string) => read(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
-const MIGRATION_DIR = "20261227_app_banner_placement";
+const MIGRATION_DIR = "20261228_app_banner_placement";
 
 let passed = 0, failed = 0;
 async function check(name: string, fn: () => void | Promise<void>): Promise<void> {

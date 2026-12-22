@@ -85,6 +85,8 @@ export const OPERATOR_IDENTITY_FIELDS = [
   "authorId", "authorName",
   // 预装柜清单（2026-12-20）：谁建的、谁确认装柜 / 取消的（建的人名字走上面的 createdByName）。列表、详情只给超管带，这里登记兜底
   "createdById", "closedById", "closedByName",
+  // 录入数不正常提醒（2026-12-22）：谁点了「我核对过，确实是这个数」（data_sanity_confirmations.actor_name）。现在没有接口往外给，这里登记兜底
+  "actorName",
 ] as const;
 
 export type OperatorIdentityField = (typeof OPERATOR_IDENTITY_FIELDS)[number];

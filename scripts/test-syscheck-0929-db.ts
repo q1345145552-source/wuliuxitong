@@ -10,7 +10,7 @@
  *   S7 两个人同时删同一件货物（普通版、仓库版）、同一张订单：后一个不许 500
  *   S8 整柜装柜日期按北京时间的今天卡；看板「本月」按北京时间 1 号零点算
  *   S9 同一客户同时新增两个默认地址：只能有一个默认
- *   S10 客户专属价格：写一半出错不许丢旧价格；同时保存不许存出两套
+ *   S10 （客户专属价格那项 2026-12-21 跟「客户价格管理」一起删了）
  *   S11 没填体积的货装柜 / 卸柜：体积保持没填，不写成 0
  *   S12 仓库版计划详情带上每张预报单一共几条日志（页面要说「只显示最近 50 条，共 N 条」）
  *
@@ -98,7 +98,7 @@ async function main(): Promise<void> {
     await pm.whrConsolidationPlanCustomer.deleteMany({ where: { planId: { in: planIds } } });
     await pm.whrConsolidationPlan.deleteMany({ where: { id: { in: planIds } } });
     await pm.clientAddress.deleteMany({ where: { companyId: CO } });
-    await pm.pricingRule.deleteMany({ where: { companyId: CO } });
+    await pm.pricingRule.deleteMany({ where: { companyId: CO } }); // 表还在，老版本 S10 跑过会留旧价格行，照旧清掉
     await pm.consolidationBalanceLedger.deleteMany({ where: { companyId: CO } });
     await pm.clientWalletAccount.deleteMany({ where: { companyId: CO } });
     await pm.auditLog.deleteMany({ where: { companyId: CO } });
@@ -408,21 +408,7 @@ async function main(): Promise<void> {
     });
 
     // ---------- S10 ----------
-    await check("S10 客户专属价格：有一个价格存不下 → 整次不存、旧价格还在；同时保存两次 → 不会存出两套", async () => {
-      const ok1 = await call("POST /admin/shipping/client-config", ADMIN, { clientId: C1.userId, prices: { "sea|normal": 321 } });
-      assert.equal(ok1.status, 200, ok1.message);
-      const bad = await call("POST /admin/shipping/client-config", ADMIN, { clientId: C1.userId, prices: { "sea|normal": 111, "land|normal": 1e20 } });
-      assert.equal(bad.status, 400, `存不下的价格没挡住（${bad.status}）：${bad.message}`);
-      const rows = await pm.pricingRule.findMany({ where: { companyId: CO, customerId: C1.userId } });
-      assert.deepEqual(rows.map((r: Row) => `${r.transportMode}|${r.cargoType}=${Number(r.unitPriceCny)}`), ["sea|normal=321"], `旧价格没了：${JSON.stringify(rows)}`);
-      const prices = { "sea|normal": 1, "sea|inspection": 2, "sea|sensitive": 3, "land|normal": 4, "land|inspection": 5, "land|sensitive": 6 };
-      const both = await Promise.all([
-        call("POST /admin/shipping/client-config", ADMIN, { clientId: C1.userId, prices }),
-        call("POST /admin/shipping/client-config", ADMIN, { clientId: C1.userId, prices }),
-      ]);
-      both.forEach((r) => assert.equal(r.status, 200, r.message));
-      assert.equal(await pm.pricingRule.count({ where: { companyId: CO, customerId: C1.userId } }), 6, "同时保存存出了两套价格");
-    });
+    // 原来测「客户专属价格」存不下整次不存、同时保存不存两套；2026-12-21 那块「客户价格管理」连接口一起删了（老板「省得以后误导了」），这一项跟着删。
 
     // ---------- S11 ----------
     await check("S11 没填体积的货：整票装柜 / 部分装柜 / 部分卸 / 整票卸，体积一直是「没填」，不被写成 0", async () => {

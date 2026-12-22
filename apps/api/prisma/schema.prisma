@@ -2777,3 +2777,28 @@ model OriginTransfer {
   @@index([companyId, shipmentId, requestedAt])
   @@map("origin_transfers")
 }
+
+/// 录入「数不太正常」时录入员点了「我核对过，确实是这个数」的记录（2026-12-22 老板：记下谁、什么时候确认的）。
+/// 数和说法见 packages/shared-types/waybill-sanity.ts；写入见 apps/api/src/modules/core/data-sanity.ts。只增不改，不挂外键（单 / 柜删了记录照样留着）。
+model DataSanityConfirmation {
+  id         String   @id
+  companyId  String   @map("company_id")
+  /// order（运单 / 预报单）| arrival_notice（到货通知）| container（柜子合计）
+  targetType String   @map("target_type")
+  targetId   String   @map("target_id")
+  /// 运单号 / 柜号，给人看的
+  label      String
+  /// 当时的提醒：[{ code, value, limit, itemName? }]
+  issues     Json     @db.JsonB
+  sanityKey  String   @map("sanity_key")
+  actorId    String   @map("actor_id")
+  actorRole  String   @map("actor_role")
+  actorName  String   @default("") @map("actor_name")
+  /// 从哪个入口存的（staff_orders / admin_orders_update / client_prealerts / …）
+  source     String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([companyId, targetType, targetId])
+  @@index([companyId, createdAt])
+  @@map("data_sanity_confirmations")
+}

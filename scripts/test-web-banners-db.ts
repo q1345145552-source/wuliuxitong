@@ -35,7 +35,7 @@ const CO = "zz_wbanner_co";
 const OTHER_CO = "zz_wbanner_other";
 const ROOT = path.join(__dirname, "..");
 const SCHEMA = path.join(ROOT, "apps/api/prisma/schema.prisma");
-const MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261227_app_banner_placement/migration.sql");
+const MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261228_app_banner_placement/migration.sql");
 const DRIFT = path.join(ROOT, "scripts/check-schema-drift.sql");
 const MISMATCH = "跳转和投放位置对不上：App 首页的图只能选 App 里的页面，网站客户后台的图只能选网站客户后台的页面。换投放位置时请同时重选跳转（选「不跳转」也行）";
 

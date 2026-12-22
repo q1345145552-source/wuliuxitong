@@ -39,7 +39,7 @@ const ROOT = path.join(__dirname, "..");
 const SCHEMA = path.join(ROOT, "apps/api/prisma/schema.prisma");
 const MIGRATION = path.join(ROOT, "apps/api/prisma/migrations/20261213_app_banners/migration.sql");
 /** 第 104 轮给 app_banners 加 placement 的那份（建完表接着跑，库才跟 schema.prisma 对得上；它自己的检查在 test-web-banners-db.ts） */
-const MIGRATION_R104 = path.join(ROOT, "apps/api/prisma/migrations/20261227_app_banner_placement/migration.sql");
+const MIGRATION_R104 = path.join(ROOT, "apps/api/prisma/migrations/20261228_app_banner_placement/migration.sql");
 const DRIFT = path.join(ROOT, "scripts/check-schema-drift.sql");
 const MB2 = 2 * 1024 * 1024;
 

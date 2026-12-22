@@ -4347,10 +4347,6 @@ table.a3-table.shipment-product-table > tbody > tr > td {
   .client-prealert-pager > :first-child { flex: 1 1 100%; }
   .client-prealert-pager button { white-space: nowrap; }
 
-  /* ---- 管理员「运费配置」每个客户那一行：按钮放不下就整组换到下一行，按钮里的字不折 ---- */
-  .client-price-row { flex-wrap: wrap; gap: 8px; }
-  .client-price-row button { white-space: nowrap; }
-
   /* ---- 员工「预报单审核」标题区：手机上标题和「折叠」一行，搜索框另起一行占满 ---- */
   .staff-prealert-head { flex-wrap: wrap; gap: 10px; }
   .staff-prealert-head > h2 { flex: 1 1 auto; white-space: nowrap; }

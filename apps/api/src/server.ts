@@ -326,7 +326,7 @@ export function createApp(): MinimalHttpApp {
            */
           if (isBusinessError(error)) {
             logger.warn("业务规则拦截", { path, requestId: res.requestId, 原因: error.message });
-            fail(res, error.httpStatus, error.code, error.message);
+            fail(res, error.httpStatus, error.code, error.message, error.data);
             return;
           }
           logger.error("unhandled error", {

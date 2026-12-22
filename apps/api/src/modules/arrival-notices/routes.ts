@@ -18,6 +18,8 @@ import { ARRIVAL_WAREHOUSE_IDS, PENDING_INBOUND } from "./rules";
 import { FCL_EDIT_ELSEWHERE_MESSAGE } from "../core/fcl-scope";
 import { logger } from "../core/logger";
 import { lockTrackingNoForArrivalNotice } from "./follow-tracking-no";
+import { checkSanityAck, orderSanityIssues, recordSanityConfirmation } from "../core/data-sanity";
+import { sanityKey, type WaybillSanityIssue } from "../../../../../packages/shared-types/waybill-sanity";
 import { CARGO_TYPES, strictestCargoType, type CargoType } from "../../../../../packages/shared-types/cargo-type";
 import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import {
@@ -1169,6 +1171,18 @@ function bodyOf(req: HttpRequest): Record<string, unknown> {
   return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : {};
 }
 
+/**
+ * 到货通知这份数有没有不正常（录入数不正常提醒，2026-12-22 老板，core/data-sanity.ts）：
+ * 整票件数 = 各款件数合计（noticeLegacySummary 存进 package_count 的就是它），重量 / 方数是整票的，单箱重在各款上
+ */
+function noticeSanityIssues(f: NoticeFields): WaybillSanityIssue[] {
+  // 整票件数用真正存进 package_count 的那个（任何一款件数没填 = null，跟 noticeData 同一个函数；dsh 第 1 轮）
+  return orderSanityIssues(
+    { packageCount: noticeLegacySummary(f.products).packageCount, weightKg: f.weightKg, volumeM3: f.volumeM3 },
+    f.products,
+  );
+}
+
 function idOf(raw: unknown): string {
   return typeof raw === "string" ? raw.trim() : "";
 }
@@ -1300,7 +1314,9 @@ export function registerArrivalNoticeRoutes(app: MinimalHttpApp): void {
           }
           // 封禁的唛头不许新登记（2026-10-17，core/client-ban.ts）
           if (f.clientId) await assertClientNotBanned(tx, auth.companyId, f.clientId);
-          return tx.arrivalNotice.create({
+          // 数不太正常就先提醒（2026-12-22 老板）：号、封禁都过了再问，免得确认完又被告知号占了；没带对 sanityAck 就 409、不插入
+          const sanity = checkSanityAck(noticeSanityIssues(f), null, body.sanityAck, f.trackingNo ?? undefined);
+          const row = await tx.arrivalNotice.create({
             data: {
               id: newId,
               companyId: auth.companyId,
@@ -1311,6 +1327,10 @@ export function registerArrivalNoticeRoutes(app: MinimalHttpApp): void {
             },
             include: NOTICE_INCLUDE,
           });
+          if (sanity) {
+            await recordSanityConfirmation(tx, { companyId: auth.companyId, auth, targetType: "arrival_notice", targetId: newId, label: f.trackingNo ?? newId, source: "arrival_notices_save", ack: sanity });
+          }
+          return row;
         });
       } catch (e) {
         translateUniqueClash(e);
@@ -1392,6 +1412,12 @@ export function registerArrivalNoticeRoutes(app: MinimalHttpApp): void {
         /* 唛头换了人（原来有唛头、这次改成别的或清空）：原来那次「已通知」通知的是旧唛头的客户，新唛头的客户没收到 ——
            改回「未通知」，回到「待通知」页签等客服重新通知（G01，2026-10-08）。原来没唛头、这次补上的不动 */
         const clientChanged = n.clientId !== null && n.clientId !== f.clientId;
+        /* 数不太正常就先提醒（2026-12-22 老板）：跟锁里读到的原来那份比，问题变了 / 新冒出来才提醒（只改备注、唛头之类不提醒）。
+           待入库那张运单上面已经同步过了 —— 这里抛 409 整个事务回滚，运单也不会被改 */
+        const sanity = checkSanityAck(noticeSanityIssues(f), noticeSanityIssues(current), body.sanityAck, f.trackingNo ?? n.trackingNo ?? undefined);
+        if (sanity) {
+          await recordSanityConfirmation(tx, { companyId: auth.companyId, auth, targetType: "arrival_notice", targetId: n.id, label: f.trackingNo ?? n.trackingNo ?? n.id, source: "arrival_notices_save", ack: sanity });
+        }
         const row = await tx.arrivalNotice.update({
           where: { id: n.id },
           data: {
@@ -1496,6 +1522,20 @@ export function registerArrivalNoticeRoutes(app: MinimalHttpApp): void {
               : "有预报单的货应在「预报单审核」点「确认收货」，这里再转会多出一张运单。确定是两票不同的货，请刷新后再点转、在确认框里确认"),
             409, "VALIDATION_ERROR",
           );
+        }
+        /* 数不太正常提醒（2026-12-22 老板，dsh 第 1 轮）：登记 / 修改时已经确认过同一份数的（有确认记录、指纹一样）不再问；
+           上线前登记的、部署那一刻老代码存的、或者确认过以后数又变了的，转的时候问一次。
+           放在「预报单撞号」确认后面（页面先弹那个、再弹这个），任何写库和拷照片之前 */
+        const convertIssues = noticeSanityIssues(f);
+        if (convertIssues.length > 0) {
+          const confirmedBefore = await tx.dataSanityConfirmation.findFirst({
+            where: { companyId: auth.companyId, targetType: "arrival_notice", targetId: n.id, sanityKey: sanityKey(convertIssues) },
+            select: { id: true },
+          });
+          const sanity = checkSanityAck(convertIssues, confirmedBefore ? convertIssues : null, body.sanityAck, f.trackingNo ?? n.trackingNo ?? undefined);
+          if (sanity) {
+            await recordSanityConfirmation(tx, { companyId: auth.companyId, auth, targetType: "arrival_notice", targetId: n.id, label: f.trackingNo ?? n.trackingNo ?? n.id, source: "arrival_notices_convert", ack: sanity });
+          }
         }
         const now = new Date();
         let shipmentId: string;

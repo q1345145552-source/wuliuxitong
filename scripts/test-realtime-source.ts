@@ -101,7 +101,7 @@ async function main(): Promise<void> {
       "/admin/agents/rebates/mark-paid": "accounts",
       "/agent/clients/price": "accounts",
       "/auth/register": "accounts",
-      "/admin/shipping/rates": "config",
+      "/admin/shipping/config": "config",
       "/admin/system/status-labels": "config",
       // 客户问 AI 会新增知识缺口 / 改会话记忆（Codex 复查）；AI 后台那几栏订的是 ai
       "/client/ai/chat": "ai",
