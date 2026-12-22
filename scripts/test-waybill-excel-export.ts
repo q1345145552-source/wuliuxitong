@@ -48,7 +48,8 @@ const col = (h: string) => HEADERS.indexOf(h);
 function waybill(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     trackingNo: "ZZ-T001", itemName: "第一款", cargoType: "normal", clientName: "测试客户", clientId: "ZZ-0001",
-    receivableAmountCny: null, receivableCurrency: null, transportMode: "sea", shipDate: "2026-11-30", arrivedAt: "2026-11-30",
+    // shipDate 故意跟 arrivedAt 不一样：导出不该再读 shipDate（「发货时间」那列 12-22 去掉了），W2 里到仓日期要是 11-30
+    receivableAmountCny: null, receivableCurrency: null, transportMode: "sea", shipDate: "2026-11-01", arrivedAt: "2026-11-30",
     packageCount: 10, totalPackageCount: 10, weightKg: 100, totalWeightKg: 100, volumeM3: 0.3, totalVolumeM3: 0.3,
     warehouseId: "wh_yiwu_01", domesticTrackingNo: "", orderId: "order-1", currentStatus: "inWarehouseCN",
     updatedAt: "2026-12-20T04:10:00.000Z", products: [],
@@ -65,7 +66,7 @@ async function main() {
   const { buildWaybillExcelSheet, writeWaybillExcel } = mod;
   console.log("员工运单导出 Excel：一种产品一行、整票信息合并（2026-12-21）");
 
-  await check("W1 列：去掉运单状态 / 收货地址 / 柜号 / 产品数量，其余照原来的顺序，产品那几格旁边多「件数」「单件重量」", () => {
+  await check("W1 列：去掉运单状态 / 收货地址 / 柜号 / 产品数量 / 发货时间，其余照原来的顺序，产品那几格旁边多「件数」「单件重量」", () => {
     const sheet = buildWaybillExcelSheet([waybill()], MIN);
     assert.deepEqual(sheet.headers, HEADERS);
     for (const gone of ["运单状态", "收货地址", "柜号", "产品数量", "归属用户", "发货时间"]) assert.ok(!sheet.headers.includes(gone), `还有「${gone}」`);
@@ -93,7 +94,7 @@ async function main() {
     ]);
   });
 
-  await check("W3 一票三种产品：三行；产品的一行写一行，整票的只写第一行、下面空着，13 列各合并成一格", () => {
+  await check("W3 一票三种产品：三行；产品的一行写一行，整票的只写第一行、下面空着，整票那几列各合并成一格", () => {
     const sheet = buildWaybillExcelSheet([waybill({
       totalPackageCount: 30, totalWeightKg: 300, totalVolumeM3: 1.25, packageCount: 30, weightKg: 300, volumeM3: 1.25,
       products: [
