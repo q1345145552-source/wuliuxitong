@@ -161,6 +161,18 @@ check("A7 国内仓待转出 / 已转出的票不进核对表（发给客户的�
   }
 });
 
+check("A8 产品行品名空着（异常老数据）：只有第一行退回整票的品名（整票存的就是第一款的名字），第二行以后空着，不把第一款的名字安到别的款上", () => {
+  const one = (products: Array<Record<string, unknown>>, itemName: string) =>
+    buildDimsCheckBlocks([{ trackingNo: "NM-1", clientId: "ZZ-0009", transportMode: "sea", packageCount: 2, volumeM3: 1, itemName, products }])[0];
+  const second = one([{ itemName: "第一款", packageCount: 1 }, { itemName: " ", packageCount: 1 }], "第一款");
+  assert.deepEqual(second.lines.map((l) => l.itemName), ["第一款", ""]);
+  assert.equal(second.sameItemName, false, "两行品名不一样（第二行空着），不能合并成「第一款」");
+  const first = one([{ itemName: "", packageCount: 1 }, { itemName: "第二款", packageCount: 1 }], "整票品名");
+  assert.deepEqual(first.lines.map((l) => l.itemName), ["整票品名", "第二款"]);
+  const single = one([{ itemName: "", packageCount: 2 }], "单款");
+  assert.deepEqual(single.lines.map((l) => l.itemName), ["单款"]);
+});
+
 check("B1 表头：15 列、顺序照同事那张（去掉「比重」）；宋体 11、居中、细边框、浅粉底；列宽、行高 30", async () => {
   const { ws } = await readBack(await writeDimsCheckWorkbook(buildDimsCheckBlocks(sample())));
   const headers = (ws.getRow(1).values as unknown[]).slice(1);

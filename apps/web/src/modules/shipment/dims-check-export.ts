@@ -133,7 +133,7 @@ export function buildDimsCheckBlocks(items: ReadonlyArray<DimsCheckSourceItem>):
     const totals = wholeShipmentTotals(item);
     const products = item.products ?? [];
     const lines: DimsCheckLine[] = products.length > 0
-      ? products.map((p) => {
+      ? products.map((p, i) => {
         const lengthCm = positive(p.lengthCm);
         const widthCm = positive(p.widthCm);
         const heightCm = positive(p.heightCm);
@@ -145,7 +145,9 @@ export function buildDimsCheckBlocks(items: ReadonlyArray<DimsCheckSourceItem>):
           unitVolumeM3: lengthCm != null && widthCm != null && heightCm != null ? tidy(lengthCm * widthCm * heightCm / 1_000_000) : null,
           unitWeightKg: positive(p.weightKg),
           cargo: cargoTypeLabel([p.cargoType], item.cargoType),
-          itemName: text(p.itemName) || text(item.itemName),
+          /* 产品行品名空着（异常老数据）：只有第一行退回整票的品名 —— 整票 itemName 存的就是第一款的名字（建单 / 到货通知都这么存），
+             第二行以后退回去会把第一款的名字安到别的款上，宁可空着（2026-12-22 老板「把核对表那个品名小毛病也改了吧」，同员工「导出 Excel」12-21 那次）。 */
+          itemName: text(p.itemName) || (i === 0 ? text(item.itemName) : ""),
           domesticNo: text(p.domesticTrackingNo) || text(item.domesticTrackingNo),
         };
       })
