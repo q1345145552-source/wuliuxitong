@@ -167,7 +167,7 @@ async function main(): Promise<void> {
     assert.match(body, /^\s+placement\s+String\s+@default\("app"\)\s*$/m);
     const drift = read("scripts/check-schema-drift.sql");
     assert.ok(drift.includes("('app_banners','placement')"));
-    assert.match(drift, /共 108 张表 \/ 1298 个字段（第 104 轮/);
+    assert.match(drift, /共 109 张表 \/ 1310 个字段（第 104 轮/);
     // 网站的键跟 App 的不重名，库里不用再给 link_target 加 CHECK；App 那份迁移原样不动
     assert.doesNotMatch(read("apps/api/prisma/migrations/20261213_app_banners/migration.sql"), /placement/);
   });
