@@ -18,6 +18,8 @@ import {
   availablePieces, itemProblem, nextPreloadNo, piecesProblem, shipmentProblem, type ShipmentFacts,
 } from "../apps/api/src/modules/container-preloads/rules";
 import { parsePasted } from "../apps/web/src/modules/staff/preload-paste";
+// 第 106 轮起页面文字走员工端词条（中文那份照抄原话）：按词条键认写法，再核中文原话
+import { PRELOADS_ZH } from "../apps/web/src/modules/staff-i18n/messages/preloads";
 
 const read = (p: string) => readFileSync(path.join(process.cwd(), p), "utf-8");
 let failures = 0;
@@ -171,7 +173,8 @@ check("W11 从预装清单带过来、只存了一部分票的那一版：查看
 });
 
 check("W6 装柜管理：直接装柜回来的预装清单提醒收起来、留在页面上（员工点了才关），有入口去预装柜清单", () => {
-  assert.match(loading, /if \(r\.warning\) preloadWarnings\.push\(r\.warning\);/);
+  // noticeNow：中文原样给，泰语对得上才换（提醒类对不上也照原话）
+  assert.match(loading, /if \(r\.warning\) preloadWarnings\.push\(noticeNow\(r\.warning\)\);/);
   assert.match(loading, /setPreloadNotice\(reminder\);/);
   assert.match(loading, /\{preloadNotice && \(/);
   assert.ok((loading.match(/href="\/staff\/container-loading\/preloads"/g) ?? []).length >= 2, "顶上的入口和提醒条里的链接");
@@ -204,14 +207,16 @@ check("W9 dsh 第 1 轮的前端几处：确认时带上屏幕上的清单；候
   assert.match(api, /expected\.size !== items\.length \|\| items\.some\(\(i\) => expected!\.get\(i\.id\) !== i\.pieces\)/);
   assert.match(page, /const CAND_SHOW = 200;/);
   assert.match(page, /cands\.items\.slice\(0, CAND_SHOW\)\.map/);
-  assert.match(page, /下面只列最新的 \$\{CAND_SHOW\} 票/);
+  assert.match(page, /limited: cands\.items\.length > CAND_SHOW \? t\("plCandLimited", \{ n: CAND_SHOW \}\) : ""/);
+  assert.equal(PRELOADS_ZH.plCandLimited, "，下面只列最新的 {n} 票");
   const select = page.slice(page.indexOf("const select = useCallback"), page.indexOf("// 实时更新：同事改了清单"));
   assert.match(select, /candGate\.begin\(\);/);
   const cands = page.slice(page.indexOf("const loadCands = async"), page.indexOf("const open = detail?.status"));
   assert.match(cands, /viewRef\.current\.seq === seq/);
   const putAll = page.slice(page.indexOf("const putAll = async"), page.indexOf("const loadCands = async"));
   assert.match(putAll, /viewRef\.current\.id !== id \|\| viewRef\.current\.seq !== seq/);
-  assert.match(page, /\{detailError && <p className=\{s\.error\} role="alert">清单刷新没成功/);
+  assert.match(page, /\{detailError && <p className=\{s\.error\} role="alert">\{t\("plRefreshFailed", \{ why: detailError \}\)\}/);
+  assert.ok(PRELOADS_ZH.plRefreshFailed.startsWith("清单刷新没成功："));
   const sel = loading.slice(loading.indexOf("const selectManifest = "), loading.indexOf("setDetail(null);", loading.indexOf("const selectManifest = ")));
   assert.match(sel, /setPreloadNotice\(""\);/);
 });

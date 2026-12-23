@@ -6,7 +6,9 @@ import { useIsPhone } from "../../modules/layout/useIsPhone";
 import { useLiveRefresh } from "../../modules/realtime/useRealtime";
 import { createQueryGate, createRequestGate } from "../../modules/shared/request-gate";
 import { beijingDate } from "../../modules/shared/beijing-date";
-import { shipmentStatusZh } from "../../modules/shipment/shipment-status";
+// 员工端「中文 / ไทย」（第 106 轮）：界面文字走词条；中文那份就是原来写死的话。单号、唛头、品名、备注这些数据不翻
+import { shipmentStatusIn, PRELOAD_STATUS_TH, WAREHOUSE_TH, LOADING_MODE_TH } from "../../modules/staff-i18n/labels";
+import { staffErrorNow as errNow, staffNoticeNow as noticeNow, staffTextNow as tn, useStaffLang } from "../../modules/staff-i18n/useStaffLang";
 import { parsePasted } from "../../modules/staff/preload-paste";
 import {
   cancelPreload, confirmPreload, createPreload, fetchPreloadCandidates, fetchPreloadDetail, fetchPreloads,
@@ -50,6 +52,11 @@ function num(n: number | null | undefined, digits: number): string {
 
 export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   const isPhone = useIsPhone();
+  const { lang, t } = useStaffLang();
+  const th = lang === "th";
+  const whName = (id: string) => (th ? WAREHOUSE_TH[id] ?? WAREHOUSE_ZH[id] ?? id : WAREHOUSE_ZH[id] ?? id);
+  const modeName = (mode: string) => (th ? (mode === "sea" ? LOADING_MODE_TH.sea : mode === "land" ? LOADING_MODE_TH.land : mode) : MODE_ZH[mode] ?? mode);
+  const preloadStatus = (status: string) => (th ? PRELOAD_STATUS_TH[status] ?? status : PRELOAD_STATUS_ZH[status] ?? status);
   // 同一句话连着出两次也要再弹一次：每次换一个号，提示条按号重新挂（号带前缀，不跟别的兄弟元素的 key 撞，教训 39）
   const [toastState, setToastState] = useState({ text: "", seq: 0 });
   const setToast = useCallback((text: string) => setToastState((t) => ({ text, seq: t.seq + 1 })), []);
@@ -73,7 +80,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
       setTotal(data.total);
       setListError("");
     } catch (e) {
-      if (!silent && filterRef.current === cond) setListError(e instanceof Error ? e.message : "清单列表读取失败");
+      if (!silent && filterRef.current === cond) setListError(errNow(e, "plListFailed"));
     }
   }, [listGate]);
   useEffect(() => { void loadList(); }, [filter, loadList]);
@@ -102,7 +109,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
       setDetailError("");
     } catch (e) {
       if (!detailGate.isCurrent(ticket) || viewRef.current.id !== id || viewRef.current.seq !== seq) return;
-      setDetailError(e instanceof Error ? e.message : "清单详情读取失败");
+      setDetailError(errNow(e, "plDetailFailed"));
     }
   }, [detailGate]);
   const refreshDetail = useCallback(() => {
@@ -112,7 +119,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
 
   // 放运单、候选、确认装柜的临时输入：换清单就清掉（不带到别的清单上）
   const [paste, setPaste] = useState("");
-  const [results, setResults] = useState<{ label: string; rows: PreloadPutResult[]; bad: string[] } | null>(null);
+  /** edit：是不是「改某一票的箱数」（标题不再写放进去几票） */
+  const [results, setResults] = useState<{ label: string; rows: PreloadPutResult[]; bad: string[]; edit: boolean } | null>(null);
   const [adding, setAdding] = useState(false);
   const [candQuery, setCandQuery] = useState("");
   const [cands, setCands] = useState<{ items: PreloadCandidate[]; truncated: boolean; limit: number } | null>(null);
@@ -156,7 +164,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     setListError("");
     try {
       const r = await createPreload(createForm);
-      setToast(`预装清单 ${r.preload.preloadNo} 已建好，接着往里放运单`);
+      setToast(tn("plCreated", { no: r.preload.preloadNo }));
       setShowCreate(false);
       setCreateForm({ warehouseId: createForm.warehouseId, transportMode: createForm.transportMode, note: "" });
       if (filterRef.current.status !== "open" || filterRef.current.q) setFilter({ status: "open", q: "" });
@@ -164,7 +172,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
       setSearch("");
       select(r.preload.id);
     } catch (e) {
-      setListError(e instanceof Error ? e.message : "新建失败");
+      setListError(errNow(e, "plCreateFailed"));
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -182,8 +190,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     try {
       await work(id);
     } catch (e) {
-      if (viewRef.current.id === id && viewRef.current.seq === seq) setActionError(e instanceof Error ? e.message : `${label}失败`);
-      else setToast(`${label}失败：${e instanceof Error ? e.message : "请稍后重试"}`);
+      if (viewRef.current.id === id && viewRef.current.seq === seq) setActionError(e instanceof Error ? errNow(e, "plRetryLater") : tn("plActFailed", { label }));
+      else setToast(tn("plActFailedToast", { label, reason: errNow(e, "plRetryLater") }));
     } finally {
       busyRef.current = false;
       setBusy("");
@@ -196,8 +204,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   };
 
   /** 放运单：超过 200 票分几次发；每票的结果都列出来（成功几票、哪几票没放进去、为什么），一票不悄悄跳过 */
-  const putAll = async (label: string, items: Array<{ trackingNo: string; pieces?: number }>, bad: string[] = []) => {
-    if (!items.length && !bad.length) { setActionError("请先填运单号或勾选要放的运单"); return; }
+  const putAll = async (label: string, items: Array<{ trackingNo: string; pieces?: number }>, bad: string[] = [], edit = false) => {
+    if (!items.length && !bad.length) { setActionError(tn("plNeedInput")); return; }
     const seq = viewRef.current.seq;
     setAdding(true);
     await act(label, async (id) => {
@@ -208,13 +216,13 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
           rows.push(...r.results);
         } catch (e) {
           // 这一批整个没发成（比如清单刚被别人确认 / 取消）：这一批每一票都写上原因，后面的不再发
-          const why = e instanceof Error ? e.message : "没放进去";
+          const why = errNow(e, "plNotPut");
           for (const it of items.slice(i)) rows.push({ trackingNo: it.trackingNo, ok: false, message: why });
           break;
         }
       }
       if (viewRef.current.id !== id || viewRef.current.seq !== seq) return;
-      setResults({ label, rows, bad });
+      setResults({ label, rows, bad, edit });
       if (rows.some((r) => r.ok)) { setPaste(""); setPicked({}); }
     });
     setAdding(false);
@@ -233,7 +241,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
       candShownRef.current = { id, q: query };
     } catch (e) {
       if (!mine()) return;
-      setCandError(e instanceof Error ? e.message : "可放的运单读取失败");
+      setCandError(errNow(e, "plCandFailed"));
     }
   };
 
@@ -248,41 +256,40 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     <div className={s.page}>
       <div className={s.head}>
         <div>
-          <h1>预装柜清单</h1>
+          <h1>{t("plTitle")}</h1>
           <p className={s.lead}>
-            还没柜号时先把要装的货排进清单（每票填几箱），排进去<strong>不改运单状态、客户看不到</strong>。有了柜号再「确认装柜」，系统建柜、按清单一票一票装。
-            同一票货，几张预装中的清单加起来不能超过它还剩的箱数；在装柜管理里直接装柜不拦，只会提醒。
+            {t("plLeadA")}<strong>{t("plLeadStrong")}</strong>{t("plLeadB")}
           </p>
         </div>
-        <a className={s.back} href="/staff/container-loading">← 回装柜管理</a>
+        <a className={s.back} href="/staff/container-loading">{t("plBack")}</a>
       </div>
 
       <div className={s.bar}>
-        <div className={s.tabs} role="tablist" aria-label="按状态看">
+        <div className={s.tabs} role="tablist" aria-label={t("plByStatus")}>
           {STATUS_TABS.map(([value, label]) => (
             <button key={value} type="button" role="tab" aria-selected={filter.status === value} className={filter.status === value ? s.tabOn : s.tab} style={filter.status === value ? ON : WHITE}
-              onClick={() => setFilter({ status: value, q: filter.q })}>{label}</button>
+              onClick={() => setFilter({ status: value, q: filter.q })}>{th ? PRELOAD_STATUS_TH[value] ?? label : label}</button>
           ))}
         </div>
-        <input className={s.input} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜清单号、备注、运单号"
+        <input className={s.input} value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t("plSearchPh")}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) setFilter({ status: filter.status, q: search.trim() }); }} />
-        <button type="button" className={s.btn} style={WHITE} onClick={() => setFilter({ status: filter.status, q: search.trim() })}>搜索</button>
-        <button type="button" className={s.btn} style={WHITE} onClick={() => setShowCreate(!showCreate)}>{showCreate ? "收起" : "+ 新建预装清单"}</button>
+        <button type="button" className={s.btn} style={WHITE} onClick={() => setFilter({ status: filter.status, q: search.trim() })}>{t("plSearch")}</button>
+        <button type="button" className={s.btn} style={WHITE} onClick={() => setShowCreate(!showCreate)}>{showCreate ? t("plCollapse") : t("plNew")}</button>
       </div>
 
       {showCreate && (
         <div className={s.create}>
-          <p>先选仓库和海运 / 陆运（确认装柜时按它建柜，跟装柜管理新建柜子一样）；柜号等确认装柜时再填。</p>
+          <p>{t("plCreateHint")}</p>
           <div className={s.bar}>
-            <select className={s.input} value={createForm.warehouseId} onChange={(e) => setCreateForm({ ...createForm, warehouseId: e.target.value })} aria-label="仓库">
-              {WAREHOUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            <select className={s.input} value={createForm.warehouseId} onChange={(e) => setCreateForm({ ...createForm, warehouseId: e.target.value })} aria-label={t("plWarehouse")}>
+              {WAREHOUSES.map(([v, l]) => <option key={v} value={v}>{th ? WAREHOUSE_TH[v] ?? l : l}</option>)}
             </select>
-            <select className={s.input} value={createForm.transportMode} onChange={(e) => setCreateForm({ ...createForm, transportMode: e.target.value })} aria-label="运输方式">
-              <option value="sea">海运</option>
-              <option value="land">陆运</option>
+            <select className={s.input} value={createForm.transportMode} onChange={(e) => setCreateForm({ ...createForm, transportMode: e.target.value })} aria-label={t("plMode")}>
+              <option value="sea">{modeName("sea")}</option>
+              <option value="land">{modeName("land")}</option>
             </select>
-            <input className={s.input} value={createForm.note} maxLength={300} onChange={(e) => setCreateForm({ ...createForm, note: e.target.value })} placeholder="备注（可不填）" />
-            <button type="button" className={s.primary} disabled={creating} onClick={() => void handleCreate()}>{creating ? "新建中…" : "新建"}</button>
+            <input className={s.input} value={createForm.note} maxLength={300} onChange={(e) => setCreateForm({ ...createForm, note: e.target.value })} placeholder={t("plNotePh")} />
+            <button type="button" className={s.primary} disabled={creating} onClick={() => void handleCreate()}>{creating ? t("plCreating") : t("plCreateBtn")}</button>
           </div>
         </div>
       )}
@@ -292,54 +299,56 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
       <div className={s.grid} data-phone-view={isPhone ? (phoneDetail ? "detail" : "list") : undefined}>
         <div className={s.list}>
           {list.length === 0 ? (
-            <p className={s.empty}>{filter.q ? "没有符合条件的清单" : filter.status === "open" ? "还没有预装中的清单，点「+ 新建预装清单」开始" : "没有清单"}</p>
+            <p className={s.empty}>{filter.q ? t("plNoMatch") : filter.status === "open" ? t("plNoOpen") : t("plNone")}</p>
           ) : list.map((p) => (
             <button key={p.id} type="button" className={p.id === selectedId ? s.rowOn : s.row} style={p.id === selectedId ? PICKED : WHITE} onClick={() => select(p.id)}>
               <div className={s.rowTop}>
                 <span className={s.rowNo}>{p.preloadNo}</span>
-                <span className={s.pill} data-status={p.status}>{PRELOAD_STATUS_ZH[p.status] ?? p.status}</span>
+                <span className={s.pill} data-status={p.status}>{preloadStatus(p.status)}</span>
               </div>
               <div className={s.rowSub}>
-                {MODE_ZH[p.transportMode] ?? p.transportMode} · {WAREHOUSE_ZH[p.warehouseId] ?? p.warehouseId} · {p.bills} 票 {p.pieces} 箱 · {beijingDate(p.createdAt)}
-                {p.containerNo ? ` · 柜号 ${p.containerNo}` : ""}
+                {modeName(p.transportMode)} · {whName(p.warehouseId)} · {t("plRowCounts", { bills: p.bills, pieces: p.pieces })} · {beijingDate(p.createdAt)}
+                {p.containerNo ? t("plRowContainer", { no: p.containerNo }) : ""}
               </div>
               {p.note && <div className={s.rowSub}>{p.note}</div>}
             </button>
           ))}
-          {total > list.length && <p className={s.empty}>共 {total} 张，只显示最新的 {list.length} 张，请用搜索找更早的</p>}
+          {total > list.length && <p className={s.empty}>{t("plTruncated", { total, n: list.length })}</p>}
         </div>
 
         <div className={s.detailWrap}>
-          {isPhone && <button type="button" className={`${s.btn} ${s.phoneBack}`} style={WHITE} onClick={() => setPhoneDetail(false)}>‹ 返回清单列表</button>}
+          {isPhone && <button type="button" className={`${s.btn} ${s.phoneBack}`} style={WHITE} onClick={() => setPhoneDetail(false)}>{t("plBackToList")}</button>}
           {!selectedId ? (
-            <div className={s.detail}><p className={s.empty}>在左边选一张清单，或新建一张</p></div>
+            <div className={s.detail}><p className={s.empty}>{t("plPickOne")}</p></div>
           ) : !detail || detail.id !== selectedId ? (
-            <div className={s.detail}>{detailError ? <p className={s.error} role="alert">{detailError}</p> : <p className={s.empty}>读取中…</p>}</div>
+            <div className={s.detail}>{detailError ? <p className={s.error} role="alert">{detailError}</p> : <p className={s.empty}>{t("plReading")}</p>}</div>
           ) : (
             <div className={s.detail}>
               <div className={s.detailHead}>
                 <div>
-                  <h2>{detail.preloadNo} <span className={s.pill} data-status={detail.status}>{PRELOAD_STATUS_ZH[detail.status] ?? detail.status}</span></h2>
+                  <h2>{detail.preloadNo} <span className={s.pill} data-status={detail.status}>{preloadStatus(detail.status)}</span></h2>
                   <div className={s.meta}>
-                    {MODE_ZH[detail.transportMode] ?? detail.transportMode} · {WAREHOUSE_ZH[detail.warehouseId] ?? detail.warehouseId} · 建于 {beijingDate(detail.createdAt)}
-                    {isAdmin && detail.createdByName ? ` · ${detail.createdByName} 建` : ""}
-                    {detail.status !== "open" && detail.closedAt ? ` · ${detail.status === "loaded" ? "确认装柜" : "取消"}于 ${beijingDate(detail.closedAt)}${isAdmin && detail.closedByName ? `（${detail.closedByName}）` : ""}` : ""}
+                    {modeName(detail.transportMode)} · {whName(detail.warehouseId)} · {t("plCreatedOn", { date: beijingDate(detail.createdAt) })}
+                    {isAdmin && detail.createdByName ? t("plCreatedBy", { name: detail.createdByName }) : ""}
+                    {detail.status !== "open" && detail.closedAt
+                      ? t(detail.status === "loaded" ? "plClosedLoaded" : "plClosedCancelled", { date: beijingDate(detail.closedAt) }) + (isAdmin && detail.closedByName ? t("plClosedBy", { name: detail.closedByName }) : "")
+                      : ""}
                   </div>
                 </div>
                 <div className={s.actions}>
                   <a className={s.link} href={`/staff/container-loading/declaration?preload=${encodeURIComponent(detail.id)}`} target="_blank" rel="noopener noreferrer"
-                    title="还没柜号时先在清单上整理报关资料；确认装柜时会带到柜子里">
-                    报关资料{detail.customsVersion ? ` V${detail.customsVersion}` : ""} ↗
+                    title={t("plDeclTitle")}>
+                    {t("plDeclLink", { ver: detail.customsVersion ? ` V${detail.customsVersion}` : "" })}
                   </a>
                   {open && (
                     <button type="button" className={cancelArmed ? s.dangerArmed : s.danger} style={cancelArmed ? ARMED : WHITE} disabled={!!busy}
                       onClick={() => {
                         if (!cancelArmed) { setCancelArmed(true); return; }
                         setCancelArmed(false);
-                        void act("取消清单", async (id) => { await cancelPreload(id); setToast("预装清单已取消，占着的箱数都放回去了"); });
+                        void act(t("plCancelList"), async (id) => { await cancelPreload(id); setToast(tn("plCancelled")); });
                       }}
                       onBlur={() => setCancelArmed(false)}>
-                      {cancelArmed ? "再点一次：确定取消这张清单" : "取消清单"}
+                      {cancelArmed ? t("plCancelArmed") : t("plCancelList")}
                     </button>
                   )}
                 </div>
@@ -347,63 +356,63 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
 
               {confirmed && (
                 <div className={s.done} role="status">
-                  已确认装柜：柜号 {confirmed.containerNo}，装了 {confirmed.bills} 票{confirmed.partial ? `（其中 ${confirmed.partial} 票只装了一部分，剩下的还在原运单上）` : ""}。
+                  {t("plConfirmedA", { no: confirmed.containerNo, bills: confirmed.bills, partial: confirmed.partial ? t("plConfirmedPartial", { n: confirmed.partial }) : "" })}
                   {confirmed.customs.carried
-                    ? <> 报关资料已从清单第 {confirmed.customs.fromVersion} 版带到柜子{confirmed.customs.reset.length ? `，这几票跟清单上存的不一样、请到柜子的报关资料里核对：${confirmed.customs.reset.join("、")}` : ""}。</>
+                    ? t("plCustomsCarried", { v: confirmed.customs.fromVersion ?? "", reset: confirmed.customs.reset.length ? t("plCustomsCarriedReset", { list: confirmed.customs.reset.join(t("plListComma")) }) : "" })
                     : confirmed.customs.reset.length
-                      ? " 清单上的报关资料跟装进去的货都对不上，没带过来；请到柜子的报关资料里照柜里的货重新做。"
-                      : " 清单上没做过报关资料，柜子那边照常新建。"}
-                  {" "}<a href="/staff/container-loading">去装柜管理看这个柜</a>
-                  {" · "}<a href={`/staff/container-loading/declaration?id=${encodeURIComponent(confirmed.containerId)}`} target="_blank" rel="noopener noreferrer">柜子的报关资料 ↗</a>
+                      ? t("plCustomsResetAll")
+                      : t("plCustomsNone")}
+                  {" "}<a href="/staff/container-loading">{t("plGoContainer")}</a>
+                  {" · "}<a href={`/staff/container-loading/declaration?id=${encodeURIComponent(confirmed.containerId)}`} target="_blank" rel="noopener noreferrer">{t("plContainerDecl")}</a>
                 </div>
               )}
               {detail.status === "loaded" && !confirmed && (
                 <div className={s.done}>
-                  已确认装柜{detail.containerNo ? `：柜号 ${detail.containerNo}` : "（柜子已被删除）"}。清单只能看，不能再改。
-                  {detail.containerId && <> <a href="/staff/container-loading">去装柜管理看这个柜</a></>}
+                  {t("plLoadedA", { tail: detail.containerNo ? t("plLoadedNo", { no: detail.containerNo }) : t("plLoadedDeleted") })}
+                  {detail.containerId && <> <a href="/staff/container-loading">{t("plGoContainer")}</a></>}
                 </div>
               )}
-              {detail.status === "cancelled" && <div className={s.notice}>这张清单已经取消，占着的箱数都放回去了，只能看、不能再改。</div>}
+              {detail.status === "cancelled" && <div className={s.notice}>{t("plCancelledNotice")}</div>}
 
               {open && noteDraft === null ? (
-                <div className={s.meta}>备注：{detail.note || "（没有）"} <button type="button" className={s.btn} style={WHITE} onClick={() => setNoteDraft(detail.note)}>改备注</button></div>
+                <div className={s.meta}>{t("plNoteLabel")}{detail.note || t("plNoteNone")} <button type="button" className={s.btn} style={WHITE} onClick={() => setNoteDraft(detail.note)}>{t("plEditNote")}</button></div>
               ) : open && noteDraft !== null ? (
                 <div className={s.bar}>
-                  <input className={s.input} style={{ flex: "1 1 240px" }} value={noteDraft} maxLength={300} onChange={(e) => setNoteDraft(e.target.value)} aria-label="备注" />
+                  <input className={s.input} style={{ flex: "1 1 240px" }} value={noteDraft} maxLength={300} onChange={(e) => setNoteDraft(e.target.value)} aria-label={t("plNoteAria")} />
                   <button type="button" className={s.primary} disabled={!!busy}
-                    onClick={() => void act("保存备注", async (id) => { await savePreloadNote(id, noteDraft); setNoteDraft(null); setToast("备注已保存"); })}>保存</button>
-                  <button type="button" className={s.btn} style={WHITE} onClick={() => setNoteDraft(null)}>不改了</button>
+                    onClick={() => void act(t("plSaveNoteLabel"), async (id) => { await savePreloadNote(id, noteDraft); setNoteDraft(null); setToast(tn("plNoteSaved")); })}>{t("plSave")}</button>
+                  <button type="button" className={s.btn} style={WHITE} onClick={() => setNoteDraft(null)}>{t("plNoChange")}</button>
                 </div>
-              ) : detail.note ? <div className={s.meta}>备注：{detail.note}</div> : null}
+              ) : detail.note ? <div className={s.meta}>{t("plNoteLabel")}{detail.note}</div> : null}
 
               {/* 装柜 / 取消以后：运单剩的箱数、重量方数都跟这张清单没关系了（装了多少看柜子），只留票数、箱数 */}
               <div className={s.metrics}>
-                <div>运单<strong>{detail.totals.bills} 票</strong></div>
-                <div>{detail.status === "loaded" ? "装了" : detail.status === "cancelled" ? "排过" : "箱数"}<strong>{detail.totals.pieces} 箱</strong></div>
+                <div>{t("plMetricBills")}<strong>{t("plBillsN", { n: detail.totals.bills })}</strong></div>
+                <div>{detail.status === "loaded" ? t("plMetricLoaded") : detail.status === "cancelled" ? t("plMetricQueued") : t("plMetricBoxes")}<strong>{t("plBoxesN", { n: detail.totals.pieces })}</strong></div>
                 {open ? <>
-                  <div>重量<strong>{num(detail.totals.weightKg, 2)} kg</strong></div>
-                  <div>方数<strong>{num(detail.totals.volumeM3, 3)} m³</strong></div>
-                </> : detail.status === "loaded" && <div>柜号<strong>{detail.containerNo ?? "（柜子已删）"}</strong></div>}
+                  <div>{t("plWeight")}<strong>{num(detail.totals.weightKg, 2)} kg</strong></div>
+                  <div>{t("plVolume")}<strong>{num(detail.totals.volumeM3, 3)} m³</strong></div>
+                </> : detail.status === "loaded" && <div>{t("plContainerNo")}<strong>{detail.containerNo ?? t("plContainerGone")}</strong></div>}
               </div>
 
               {open && detail.problems.length > 0 && (
                 <div className={s.alert} role="alert">
-                  这 {detail.problems.length} 票现在装不上，确认装柜前请先改箱数或移出（不改的话确认装柜会被挡住，一票都不装）：
-                  <ul>{detail.problems.map((p) => <li key={p}>{p}</li>)}</ul>
+                  {t("plProblemsHead", { n: detail.problems.length })}
+                  <ul>{detail.problems.map((p) => <li key={p}>{th ? noticeNow(p) : p}</li>)}</ul>
                 </div>
               )}
               {actionError && <p className={s.error} role="alert">{actionError}</p>}
-              {detailError && <p className={s.error} role="alert">清单刷新没成功：{detailError}（下面显示的可能是旧的，请刷新页面后再操作）</p>}
+              {detailError && <p className={s.error} role="alert">{t("plRefreshFailed", { why: detailError })}</p>}
 
               <div className={s.section}>
-                <h3>清单里的运单（{detail.items.length} 票）</h3>
-                {detail.items.length === 0 ? <p className={s.hint}>还没有运单。在下面粘贴运单号，或者从「能放的运单」里勾选。</p> : (
+                <h3>{t("plItemsTitle", { n: detail.items.length })}</h3>
+                {detail.items.length === 0 ? <p className={s.hint}>{t("plNoItems")}</p> : (
                   <div className={s.scroll}>
                     <table className={s.table}>
                       <thead><tr>
-                        <th>运单号</th><th>唛头</th><th>品名</th><th>{open ? "状态" : "现在状态"}</th>
-                        <th className={s.num}>{open ? "放几箱" : detail.status === "loaded" ? "装了几箱" : "排过几箱"}</th>
-                        {open && <><th className={s.num}>还剩</th><th className={s.num}>别的清单占</th><th className={s.num}>重量 kg</th><th className={s.num}>方数 m³</th><th>操作</th></>}
+                        <th>{t("plColTracking")}</th><th>{t("plColMark")}</th><th>{t("plColName")}</th><th>{open ? t("plColStatus") : t("plColStatusNow")}</th>
+                        <th className={s.num}>{open ? t("plColPut") : detail.status === "loaded" ? t("plColLoaded") : t("plColQueued")}</th>
+                        {open && <><th className={s.num}>{t("plColLeft")}</th><th className={s.num}>{t("plColOthers")}</th><th className={s.num}>{t("plColKg")}</th><th className={s.num}>{t("plColM3")}</th><th>{t("plColAction")}</th></>}
                       </tr></thead>
                       <tbody>
                         {detail.items.map((it) => {
@@ -416,17 +425,17 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
                               <td className={s.trk}>{it.trackingNo}</td>
                               <td className={s.mark}>{it.clientId}</td>
                               <td className={s.names}>{it.itemNames || "—"}</td>
-                              <td className={s.status}>{shipmentStatusZh(it.currentStatus)}</td>
+                              <td className={s.status}>{shipmentStatusIn(lang, it.currentStatus)}</td>
                               <td className={s.num}>
                                 {open ? (
-                                  <input className={`${s.input} ${s.pieces}`} inputMode="numeric" aria-label={`${it.trackingNo} 放几箱`}
+                                  <input className={`${s.input} ${s.pieces}`} inputMode="numeric" aria-label={t("plPutAria", { no: it.trackingNo })}
                                     value={draft ?? String(it.pieces)} onChange={(e) => setPieceDrafts({ ...pieceDrafts, [it.id]: e.target.value })} />
                                 ) : it.pieces}
-                                {open && <div className={s.hint}>最多 {it.maxPieces}</div>}
+                                {open && <div className={s.hint}>{t("plMaxN", { n: it.maxPieces })}</div>}
                               </td>
                               {open && <>
                               <td className={s.num}>{it.remaining}</td>
-                              <td className={s.num} title={it.others.map((o) => `${o.preloadNo} ${o.pieces} 箱`).join("、")}>{it.reservedOther || "—"}</td>
+                              <td className={s.num} title={it.others.map((o) => t("plOtherItem", { no: o.preloadNo, n: o.pieces })).join(t("plListComma"))}>{it.reservedOther || "—"}</td>
                               <td className={s.num}>{num(it.weightKg, 2)}</td>
                               <td className={s.num}>{num(it.volumeM3, 3)}</td>
                                 <td>
@@ -435,14 +444,14 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
                                       <button type="button" className={s.primary} disabled={!!busy}
                                         onClick={() => {
                                           const n = draft!.trim();
-                                          if (!/^[1-9]\d{0,5}$/.test(n)) { setActionError(`${it.trackingNo}：箱数要填正整数`); return; }
-                                          void putAll(`改 ${it.trackingNo} 的箱数`, [{ trackingNo: it.trackingNo, pieces: Number(n) }]).then(() => {
+                                          if (!/^[1-9]\d{0,5}$/.test(n)) { setActionError(t("plPiecesInvalid", { no: it.trackingNo })); return; }
+                                          void putAll(t("plEditPiecesLabel", { no: it.trackingNo }), [{ trackingNo: it.trackingNo, pieces: Number(n) }], [], true).then(() => {
                                             setPieceDrafts((d) => { const next = { ...d }; delete next[it.id]; return next; });
                                           });
-                                        }}>改箱数</button>
+                                        }}>{t("plEditPieces")}</button>
                                     )}
                                     <button type="button" className={s.btn} style={WHITE} disabled={!!busy}
-                                      onClick={() => void act("移出", async (id) => { await removePreloadItem(id, it.id); setToast(`${it.trackingNo} 已移出，占着的箱数放回去了`); })}>移出</button>
+                                      onClick={() => void act(t("plRemove"), async (id) => { await removePreloadItem(id, it.id); setToast(tn("plRemoved", { no: it.trackingNo })); })}>{t("plRemove")}</button>
                                   </div>
                                 </td>
                               </>}
@@ -451,8 +460,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
                             {note && (
                               <tr className={s.noteRow}>
                                 <td colSpan={open ? 10 : 5}>
-                                  {it.problem && <div className={s.bad}>{it.trackingNo}：{it.problem}</div>}
-                                  {it.warning && <div className={s.warn}>{it.trackingNo}：{it.warning}</div>}
+                                  {it.problem && <div className={s.bad}>{it.trackingNo}{t("plColon")}{th ? noticeNow(it.problem) : it.problem}</div>}
+                                  {it.warning && <div className={s.warn}>{it.trackingNo}{t("plColon")}{th ? noticeNow(it.warning) : it.warning}</div>}
                                 </td>
                               </tr>
                             )}
@@ -467,12 +476,15 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
 
               {results && (
                 <div className={s.section}>
-                  <h3>{results.label}{results.label.startsWith("改 ") ? "" : `：放进去 ${results.rows.filter((r) => r.ok).length} 票${results.rows.some((r) => !r.ok) || results.bad.length ? `，没放进去 ${results.rows.filter((r) => !r.ok).length + results.bad.length} 票` : ""}`}</h3>
+                  <h3>{results.label}{results.edit ? "" : t("plResultSummary", {
+                    n: results.rows.filter((r) => r.ok).length,
+                    fail: results.rows.some((r) => !r.ok) || results.bad.length ? t("plResultFail", { n: results.rows.filter((r) => !r.ok).length + results.bad.length }) : "",
+                  })}</h3>
                   <div className={s.results}>
-                    {results.bad.map((line) => <div key={`bad-${line}`} className={s.bad}>{line}：看不懂这一行（一行一个运单号，后面可以跟箱数）</div>)}
+                    {results.bad.map((line) => <div key={`bad-${line}`} className={s.bad}>{t("plBadLine", { line })}</div>)}
                     {results.rows.map((r, i) => (
                       <div key={`${r.trackingNo}-${i}`} className={r.ok ? s.ok : s.bad}>
-                        {r.trackingNo}：{r.ok ? `${r.updated ? "改成" : "放了"} ${r.pieces} 箱` : r.message}
+                        {r.trackingNo}{t("plColon")}{r.ok ? t(r.updated ? "plRowUpdated" : "plRowPut", { n: r.pieces ?? "" }) : th ? noticeNow(r.message ?? "") : r.message}
                       </div>
                     ))}
                   </div>
@@ -481,54 +493,57 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
 
               {open && (
                 <div className={s.section}>
-                  <h3>放运单</h3>
-                  <p className={s.hint}>一行一个运单号（父单号），后面可以跟箱数，比如「YW123 5」；不填箱数 = 这张清单最多能放的全部。已经在清单里的再放一次就是改箱数。</p>
-                  <textarea className={`${s.input} ${s.paste}`} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={"YW20261220001\nYW20261220002 5"} aria-label="粘贴运单号" />
+                  <h3>{t("plPutTitle")}</h3>
+                  <p className={s.hint}>{t("plPutHint")}</p>
+                  <textarea className={`${s.input} ${s.paste}`} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={"YW20261220001\nYW20261220002 5"} aria-label={t("plPasteAria")} />
                   <div className={s.actions}>
                     <button type="button" className={s.primary} disabled={!!busy || adding || !paste.trim()}
-                      onClick={() => { const { items, bad } = parsePasted(paste); void putAll("粘贴放运单", items, bad); }}>
-                      {adding ? "放进去中…" : "放进清单"}
+                      onClick={() => { const { items, bad } = parsePasted(paste); void putAll(t("plPasteLabel"), items, bad); }}>
+                      {adding ? t("plPutting") : t("plPutIn")}
                     </button>
                   </div>
                   <div className={s.bar}>
-                    <input className={s.input} value={candQuery} onChange={(e) => setCandQuery(e.target.value)} placeholder="搜运单号、唛头、品名"
+                    <input className={s.input} value={candQuery} onChange={(e) => setCandQuery(e.target.value)} placeholder={t("plCandSearchPh")}
                       onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void loadCands(candQuery); }} />
-                    <button type="button" className={s.btn} style={WHITE} onClick={() => void loadCands(candQuery)}>找能放的运单</button>
+                    <button type="button" className={s.btn} style={WHITE} onClick={() => void loadCands(candQuery)}>{t("plFindCands")}</button>
                     {Object.keys(picked).length > 0 && (
                       <button type="button" className={s.primary} disabled={!!busy || adding || pickedBad.length > 0}
-                        onClick={() => void putAll("勾选放运单", pickedItems)}>
-                        把勾的 {Object.keys(picked).length} 票放进清单
+                        onClick={() => void putAll(t("plPickedLabel"), pickedItems)}>
+                        {t("plPutPicked", { n: Object.keys(picked).length })}
                       </button>
                     )}
                   </div>
-                  {pickedBad.length > 0 && <p className={s.error}>这几票的箱数要填正整数（不填 = 能放的全部）：{pickedBad.join("、")}</p>}
+                  {pickedBad.length > 0 && <p className={s.error}>{t("plPickedBad", { list: pickedBad.join(t("plListComma")) })}</p>}
                   {candError && <p className={s.error} role="alert">{candError}</p>}
                   {cands && (
-                    cands.items.length === 0 ? <p className={s.hint}>没有能放的运单（只列父单、还有没装走的箱数、海陆运对得上、不是整柜 / 待入库 / 已完结的）。</p> : (
+                    cands.items.length === 0 ? <p className={s.hint}>{t("plNoCands")}</p> : (
                       <>
                         <p className={s.hint}>
-                          共 {cands.items.length}{cands.truncated ? "+" : ""} 票能放{cands.items.length > CAND_SHOW ? `，下面只列最新的 ${CAND_SHOW} 票` : ""}
-                          {cands.truncated || cands.items.length > CAND_SHOW ? "；找不到的请输入单号或唛头再搜" : ""}。勾上就放；箱数不填 = 这张最多能放的全部。
+                          {t("plCandHint", {
+                            n: cands.items.length, plus: cands.truncated ? "+" : "",
+                            limited: cands.items.length > CAND_SHOW ? t("plCandLimited", { n: CAND_SHOW }) : "",
+                            more: cands.truncated || cands.items.length > CAND_SHOW ? t("plCandMore") : "",
+                          })}
                         </p>
                         <div className={s.scroll} style={{ maxHeight: 360, overflowY: "auto" }}>
                           <table className={s.table}>
-                            <thead><tr><th>放</th><th>运单号</th><th>唛头</th><th>品名</th><th className={s.num}>还剩</th><th className={s.num}>别的清单占</th><th className={s.num}>这张已放</th><th className={s.num}>最多能放</th><th className={s.num}>放几箱</th></tr></thead>
+                            <thead><tr><th>{t("plColPick")}</th><th>{t("plColTracking")}</th><th>{t("plColMark")}</th><th>{t("plColName")}</th><th className={s.num}>{t("plColLeft")}</th><th className={s.num}>{t("plColOthers")}</th><th className={s.num}>{t("plColInThis")}</th><th className={s.num}>{t("plColMax")}</th><th className={s.num}>{t("plColPut")}</th></tr></thead>
                             <tbody>
                               {cands.items.slice(0, CAND_SHOW).map((c) => {
                                 const on = c.trackingNo in picked;
                                 return (
                                   <tr key={c.shipmentId}>
-                                    <td><input type="checkbox" aria-label={`放 ${c.trackingNo}`} checked={on} disabled={c.maxPieces <= 0}
+                                    <td><input type="checkbox" aria-label={t("plPickAria", { no: c.trackingNo })} checked={on} disabled={c.maxPieces <= 0}
                                       onChange={(e) => setPicked((p) => { const next = { ...p }; if (e.target.checked) next[c.trackingNo] = ""; else delete next[c.trackingNo]; return next; })} /></td>
                                     <td className={s.trk}>{c.trackingNo}</td>
                                     <td className={s.mark}>{c.clientId}</td>
                                     <td className={s.names}>{c.itemNames || "—"}</td>
                                     <td className={s.num}>{c.remaining}</td>
-                                    <td className={s.num} title={c.others.map((o) => `${o.preloadNo} ${o.pieces} 箱`).join("、")}>{c.reservedOther || "—"}</td>
+                                    <td className={s.num} title={c.others.map((o) => t("plOtherItem", { no: o.preloadNo, n: o.pieces })).join(t("plListComma"))}>{c.reservedOther || "—"}</td>
                                     <td className={s.num}>{c.inThisPreload || "—"}</td>
                                     <td className={s.num}>{c.maxPieces}</td>
                                     <td className={s.num}>
-                                      {on && <input className={`${s.input} ${s.pieces}`} inputMode="numeric" placeholder={String(c.maxPieces)} aria-label={`${c.trackingNo} 放几箱`}
+                                      {on && <input className={`${s.input} ${s.pieces}`} inputMode="numeric" placeholder={String(c.maxPieces)} aria-label={t("plPutAria", { no: c.trackingNo })}
                                         value={picked[c.trackingNo]} onChange={(e) => setPicked({ ...picked, [c.trackingNo]: e.target.value })} />}
                                     </td>
                                   </tr>
@@ -545,32 +560,31 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
 
               {open && (
                 <div className={s.confirmBox}>
-                  <h3 style={{ margin: 0, fontSize: 14 }}>有柜号了：确认装柜</h3>
+                  <h3 style={{ margin: 0, fontSize: 14 }}>{t("plConfirmTitle")}</h3>
                   <p className={s.hint}>
-                    按这张清单建柜（{MODE_ZH[detail.transportMode] ?? detail.transportMode}、{WAREHOUSE_ZH[detail.warehouseId] ?? detail.warehouseId}），一票一票装进去：装了的拆出子单、运单变「已装柜」、客户能看到轨迹。
-                    任何一票装不上就<strong>一票都不装</strong>、柜子也不建。{detail.customsVersion ? `清单上的报关资料（V${detail.customsVersion}）会带到柜子里。` : ""}
+                    {t("plConfirmHintA", { mode: modeName(detail.transportMode), wh: whName(detail.warehouseId) })}<strong>{t("plConfirmHintStrong")}</strong>{t("plConfirmHintB")}{detail.customsVersion ? t("plConfirmHintCustoms", { v: detail.customsVersion }) : ""}
                   </p>
                   <div className={s.bar}>
-                    <input className={s.input} value={confirmForm.containerNo} maxLength={40} onChange={(e) => { setConfirmForm({ ...confirmForm, containerNo: e.target.value }); setConfirmArmed(false); }} placeholder="柜号（必填）" aria-label="柜号" />
-                    <input className={s.input} value={confirmForm.voyage} onChange={(e) => setConfirmForm({ ...confirmForm, voyage: e.target.value })} placeholder="船次" aria-label="船次" />
-                    <input className={s.input} value={confirmForm.vesselName} onChange={(e) => setConfirmForm({ ...confirmForm, vesselName: e.target.value })} placeholder="船名" aria-label="船名" />
+                    <input className={s.input} value={confirmForm.containerNo} maxLength={40} onChange={(e) => { setConfirmForm({ ...confirmForm, containerNo: e.target.value }); setConfirmArmed(false); }} placeholder={t("plContainerNoReq")} aria-label={t("plContainerNo")} />
+                    <input className={s.input} value={confirmForm.voyage} onChange={(e) => setConfirmForm({ ...confirmForm, voyage: e.target.value })} placeholder={t("plVoyage")} aria-label={t("plVoyage")} />
+                    <input className={s.input} value={confirmForm.vesselName} onChange={(e) => setConfirmForm({ ...confirmForm, vesselName: e.target.value })} placeholder={t("plVessel")} aria-label={t("plVessel")} />
                     <button type="button" className={confirmArmed ? s.dangerArmed : s.primary} style={confirmArmed ? ARMED : undefined}
                       disabled={!!busy || !confirmForm.containerNo.trim() || detail.items.length === 0 || detail.problems.length > 0}
-                      title={detail.problems.length ? "先把装不上的几票改好" : detail.items.length ? "" : "清单里还没有运单"}
+                      title={detail.problems.length ? t("plFixFirst") : detail.items.length ? "" : t("plNoItemsTitle")}
                       onClick={() => {
                         if (!confirmArmed) { setConfirmArmed(true); return; }
                         setConfirmArmed(false);
                         const containerNo = confirmForm.containerNo.trim();
                         const carrierInfo = [confirmForm.voyage.trim(), confirmForm.vesselName.trim()].filter(Boolean).join(" / ") || undefined;
-                        void act("确认装柜", async (id) => {
+                        void act(t("plConfirmLabel"), async (id) => {
                           const r = await confirmPreload(id, { containerNo, carrierInfo, expectedItems: detail.items.map((i) => ({ id: i.id, pieces: i.pieces })) });
                           if (viewRef.current.id === id) setConfirmed(r);
-                          setToast(r.message);
+                          setToast(noticeNow(r.message));
                         });
                       }}>
-                      {busy === "确认装柜" ? "装柜中…" : confirmArmed ? `再点一次：建柜 ${confirmForm.containerNo.trim()}、装 ${detail.totals.bills} 票 ${detail.totals.pieces} 箱` : "确认装柜"}
+                      {busy === t("plConfirmLabel") ? t("plConfirming") : confirmArmed ? t("plConfirmArmed", { no: confirmForm.containerNo.trim(), bills: detail.totals.bills, pieces: detail.totals.pieces }) : t("plConfirmLabel")}
                     </button>
-                    {confirmArmed && <button type="button" className={s.btn} style={WHITE} onClick={() => setConfirmArmed(false)}>先不装</button>}
+                    {confirmArmed && <button type="button" className={s.btn} style={WHITE} onClick={() => setConfirmArmed(false)}>{t("plNotNow")}</button>}
                   </div>
                 </div>
               )}

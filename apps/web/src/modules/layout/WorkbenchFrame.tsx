@@ -8,6 +8,9 @@ import { useClearanceLang, type ClearanceMsgKey } from "../clearance-admin/i18n"
 import { useMyClearanceLang } from "../client-clearance/i18n";
 import { billMenu, billTitles, type BillLanguage } from "../customer-bills/navigation";
 import { WebBillLanguage } from "../customer-bills/web-language";
+import StaffLangSwitch from "../staff-i18n/StaffLangSwitch";
+import { useStaffLang } from "../staff-i18n/useStaffLang";
+import { PAGE_TITLE_TH } from "../staff-i18n/messages";
 
 /**
  * 工作台外壳挂在根布局上（2026-09-16 导航根治）。
@@ -108,6 +111,17 @@ const CLIENT_CLEARANCE_TITLE_KEYS: Record<string, ClearanceMsgKey> = {
   "/client/my-clearance": "myTitle",
 };
 
+/**
+ * 员工端「中文 / ไทย」切换（第 106 轮）管哪些页面：网址第一段是 staff / admin。
+ * 尾货清仓、工厂货源两组页面有自己的切换（clearance-admin/i18n，默认泰语），这一轮不合并：那两组页面顶栏不出新开关。
+ */
+export function staffLangScope(pathname: string): { staffArea: boolean; showSwitch: boolean } {
+  const segments = pathname.split("/").filter(Boolean);
+  const staffArea = segments[0] === "staff" || segments[0] === "admin";
+  const ownSwitch = segments[0] === "staff" && (segments[1] === "clearance" || segments[1] === "sourcing");
+  return { staffArea, showSwitch: staffArea && !ownSwitch };
+}
+
 export function resolveWorkbench(pathname: string, billLanguage: BillLanguage = "zh"): { allowedRole: AuthRole[]; title: string } | null {
   const segments = pathname.split("/").filter(Boolean);
   const allowedRole = segments[0] ? SHELL_ROLES[segments[0]] : undefined;
@@ -123,15 +137,23 @@ export default function WorkbenchFrame({ children }: { children: ReactNode }) {
   const [language, setLanguage] = useState<BillLanguage>("zh");
   const { t: clearanceT } = useClearanceLang();
   const { t: myClearanceT } = useMyClearanceLang();
+  const { lang: staffLangNow } = useStaffLang();
   const resolved = resolveWorkbench(pathname, language);
   const myClearanceKey = CLIENT_CLEARANCE_TITLE_KEYS[`/${pathname.split("/").filter(Boolean).join("/")}`];
-  const workbench = resolved && myClearanceKey ? { ...resolved, title: myClearanceT(myClearanceKey) } : resolved;
-  if (!workbench) return <>{children}</>;
+  const baseWorkbench = resolved && myClearanceKey ? { ...resolved, title: myClearanceT(myClearanceKey) } : resolved;
+  if (!baseWorkbench) return <>{children}</>;
   const clearanceKey = CLEARANCE_TITLE_KEYS[`/${pathname.split("/").filter(Boolean).join("/")}`];
+  const { staffArea, showSwitch } = staffLangScope(pathname);
+  // 员工端、管理端才跟着新开关走；客户端、代理端照旧（传 undefined = 中文，外壳一个字不变）
+  const staffLang = staffArea ? staffLangNow : undefined;
+  // 泰语时顶栏标题换成 PAGE_TITLE_TH（尾货、货源没登记，照旧）；中文时就是原来那个标题
+  const thTitle = staffLang === "th" ? PAGE_TITLE_TH[`/${pathname.split("/").filter(Boolean).join("/")}`] : undefined;
+  const workbench = thTitle ? { ...baseWorkbench, title: thTitle } : baseWorkbench;
   const title = clearanceKey ? clearanceT(clearanceKey) : workbench.title;
   return (
     <RoleShell allowedRole={workbench.allowedRole} title={title} variant="a3"
-      menuLabels={{ [billMenu.id]: billTitles[language] }}>
+      menuLabels={{ [billMenu.id]: billTitles[language] }}
+      staffLang={staffLang} topbarExtra={showSwitch ? <StaffLangSwitch /> : undefined}>
       <WebBillLanguage.Provider value={{ language, setLanguage }}>{children}</WebBillLanguage.Provider>
     </RoleShell>
   );

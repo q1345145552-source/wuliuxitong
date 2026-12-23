@@ -15,6 +15,9 @@ import path from "node:path";
 import { beijingLocalToMs, beijingNowMinute } from "../apps/web/src/modules/shared/beijing-date";
 import { isFutureStatusTime, parseStatusTime } from "../apps/api/src/modules/containers/status-time";
 import { checkPushTime } from "../apps/web/src/modules/staff/container-push-time";
+// 第 106 轮起页面文字走员工端词条（中文那份照抄原话，中文模式一字不变）：下面按词条键认写法，再核中文原话
+import { LOADING_ZH } from "../apps/web/src/modules/staff-i18n/messages/container-loading";
+import { TRANSFER_LOCKED_MESSAGE } from "../packages/shared-types/shipment-status";
 
 const file = path.join(process.cwd(), "apps/web/src/app/staff/container-loading/page.tsx");
 const source = readFileSync(file, "utf-8");
@@ -51,8 +54,9 @@ check("柜货方式一致才可勾选，不能靠流程默认值；封柜和跳�
   for (const stage of ["LOADING", "HOLD_LOADING", "SEALED"]) assert.ok(requiresLoadingCheck(stage));
   assert.equal(requiresLoadingCheck("IN_TRANSIT"), false);
   assert.match(source, /const problem = selectionProblem\(s\.trackingNo\)/);
-  assert.match(source, /if \(isOriginTransferStatus\(item\.currentStatus\)\) return TRANSFER_LOCKED_MESSAGE;/);
-  assert.match(source, /return loadingModeProblem\(detail\?\.transportMode, item\.transportMode\)/);
+  assert.match(source, /if \(isOriginTransferStatus\(item\.currentStatus\)\) return lang === "th" \? t\("clTransferLocked"\) : TRANSFER_LOCKED_MESSAGE;/);
+  assert.equal(LOADING_ZH.clTransferLocked, TRANSFER_LOCKED_MESSAGE, "泰语那份对照的中文要跟共享的提示一字不差");
+  assert.match(source, /return lang === "th" \? loadingModeProblemTh\(detail\?\.transportMode, item\.transportMode\) : loadingModeProblem\(detail\?\.transportMode, item\.transportMode\)/);
   assert.match(source, /selectedNos\.find\(no => selectionProblem\(no\)\)/);
   assert.match(source, /const disabled = [^;]*problem && !isSelected/);
   assert.match(source, /if \(!selectedId \|\| !canAdd\) return;/);
@@ -97,7 +101,11 @@ for (const [handler, zh] of [["handleUndoStatus", "撤销"], ["handleDelete", "�
 
 check("撤销失败时不是笼统一句「撤销失败」盖掉后端的话", () => {
   const block = catchBlockOf("handleUndoStatus");
-  assert.match(block, /e instanceof Error \? e\.message/, "撤销失败没有把后端说的原话显示出来");
+  // errNow = staffErrorNow：是 Error 就给后端的原话（中文原样、泰语对成泰语），不是才用「撤销失败」
+  assert.match(block, /const message = errNow\(e, "clUndoFailed"\);/, "撤销失败没有把后端说的原话显示出来");
+  assert.equal(LOADING_ZH.clUndoFailed, "撤销失败");
+  const hook = readFileSync(path.join(process.cwd(), "apps/web/src/modules/staff-i18n/useStaffLang.ts"), "utf-8");
+  assert.match(hook, /return e instanceof Error \? translateStaffError\(e\.message, lang\) : staffText\(lang, fallback\);/, "staffErrorNow 没把后端原话传下去");
 });
 
 // ---------------- 改状态填时间（2026-10-14 老板：「装柜管理那里修改状态的时候，加个时间吧。默认状态的时间是现在，也可以去改时间」） ----------------
@@ -110,7 +118,8 @@ const pushBlock = (() => {
 })();
 
 check("时间框带「时间」两个字、能选到分钟（datetime-local），没改过就显示「现在」", () => {
-  assert.match(source, /时间\(北京\)\s*<input\s+type="datetime-local"/, "时间框前面没有「时间(北京)」字样，或不是能选时分的框");
+  assert.match(source, /\{t\("clTimeLabel"\)\}\s*<input\s+type="datetime-local"/, "时间框前面没有「时间(北京)」字样，或不是能选时分的框");
+  assert.equal(LOADING_ZH.clTimeLabel, "时间(北京)");
   assert.match(source, /value=\{statusTime \|\| nowShown\}/, "时间框没改过时不是显示「现在」");
   assert.doesNotMatch(source, /type="date"/, "还留着原来只有年月日、没写字的日期框");
 });
@@ -129,7 +138,7 @@ check("没改过时间就不发（后端用服务器的当前时间），改过�
 check("推之前用 checkPushTime 判断（没填完整 / 将来先拦，比上一步早先问），检查之前不清目标状态", () => {
   assert.match(pushBlock, /checkPushTime\(statusTime, detail\.statusChangedAt\)/, "没用共用的判断，或没把上一步的时间传进去");
   for (const kind of ["incomplete", "future"]) {
-    assert.match(pushBlock, new RegExp(`timeCheck\\.kind === "${kind}"\\) \\{ pushError\\(pushId, [^)]*\\); return; \\}`), `「${kind}」没拦下，或没记成推进自己的报错`);
+    assert.match(pushBlock, new RegExp(`timeCheck\\.kind === "${kind}"\\) \\{ pushError\\(pushId, [^;]*\\); return; \\}`), `「${kind}」没拦下，或没记成推进自己的报错`);
   }
   assert.match(pushBlock, /timeCheck\.kind === "earlier"\) \{\s*const ok = window\.confirm\([\s\S]*?if \(!ok\) return;/, "比上一步早没先问，或问了不管答案");
   const check = pushBlock.indexOf("checkPushTime(");
@@ -196,7 +205,8 @@ check("推进：按柜记「推进中」防连点；请求一落地就放开；�
   assert.equal((pushBlock.match(/setTargetStatus\(/g) ?? []).length, 1, "推进里别处又清了目标状态（推失败也得重选）");
   assert.ok(pushBlock.indexOf("setTargetStatus(") > pushBlock.indexOf("if (result) {"), "目标状态不是推成功才清");
   assert.match(pushBlock, /\} else if \(stillHere\) \{\s*pushError\(pushId, failure\);/, "失败没马上报");
-  assert.match(pushBlock, /\} else \{\s*setToast\(`柜子「\$\{pushNo\}」没推成：\$\{failure\}`\);/, "换了柜之后旧柜失败一点反馈都没有");
+  assert.match(pushBlock, /\} else \{\s*setToast\(tn\("clPushFailedOther", \{ no: pushNo, reason: failure \}\)\);/, "换了柜之后旧柜失败一点反馈都没有");
+  assert.equal(LOADING_ZH.clPushFailedOther, "柜子「{no}」没推成：{reason}");
   assert.match(pushBlock, /void loadList\(\{ silent: true \}\);\s*if \(selectedIdRef\.current === pushId\) void loadDetail\(pushId, \{ silent: true \}\);/, "推完的刷新不是静默不等（非静默会清备注、清报错，卡住还压着）");
   assert.match(source, /if \(detail && targetStatus && !pushOptions\.includes\(targetStatus\)\) \{\s*setTargetStatus\(""\);/, "目标状态作废只藏起来没清（以后撤销回去旧选择会冒出来）");
   assert.match(source, /const targetOk = options\.includes\(targetStatus\);/, "没核对选好的目标状态还在不在可选里");

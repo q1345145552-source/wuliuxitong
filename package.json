@@ -211,6 +211,7 @@
     "test:clearance-seller": "tsx scripts/test-clearance-seller.ts",
     "test:clearance-seller-db": "tsx scripts/test-clearance-seller-db.ts",
     "test:clearance-admin-pages": "tsx scripts/test-clearance-admin-pages.ts",
+    "test:staff-i18n": "tsx scripts/test-staff-i18n.ts",
     "test:clearance-workbench-pages": "tsx scripts/test-clearance-workbench-pages.ts",
     "test:client-clearance-pages": "tsx scripts/test-client-clearance-pages.ts",
     "test:mobile-tracking": "tsx scripts/test-mobile-tracking.ts",

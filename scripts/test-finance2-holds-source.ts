@@ -20,6 +20,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { readFinance2HoldsConfig } from "../apps/api/src/modules/finance2-holds/config";
+import { LOADING_ZH } from "../apps/web/src/modules/staff-i18n/messages/container-loading";
 import { checkHold, fetchHoldList, parseHoldCheck, parseHoldList, postHoldEvent, zonedTime } from "../apps/api/src/modules/finance2-holds/client";
 import { safeReason } from "../apps/api/src/modules/finance2-holds/reports";
 import { heldByRules, heldMessage, listLabel, noticeFor, NO_LIST_NOTICE, motherOf } from "../apps/api/src/modules/finance2-holds/gate";
@@ -389,8 +390,10 @@ async function main(): Promise<void> {
     assert.match(read("apps/api/src/modules/loading-manifests/routes.ts"), /holdNotice = \(await assertReleasable\(tx,/);
     assert.match(read("apps/api/src/modules/loading-manifests/routes.ts"), /\n      holdNotice,\n    \}\);/);
     const page = read("apps/web/src/app/staff/container-loading/page.tsx");
-    assert.match(page, /result\.holdNotice \? `。⚠️ \$\{result\.holdNotice\}`/);
-    assert.match(page, /if \(r\.holdNotice\) holdNotice = r\.holdNotice;/);
+    // 第 106 轮起装柜页文字走员工端词条：clWarnSep 中文就是原来的「。⚠️ 」，noticeNow 中文原样给（泰语对不上也照原话）
+    assert.match(page, /result\.holdNotice \? tn\("clWarnSep"\) \+ noticeNow\(result\.holdNotice\)/);
+    assert.match(page, /if \(r\.holdNotice\) holdNotice = noticeNow\(r\.holdNotice\);/);
+    assert.equal(LOADING_ZH.clWarnSep, "。⚠️ ");
     assert.match(read("apps/web/src/modules/lastmile/LastmileDispatchWorkspace.tsx"), /result\.holdNotice \? `。⚠️ \$\{result\.holdNotice\}`/);
   });
   await test("E8 日志不在事务里写（写坏了会连累原操作）：writeHoldLogs 不收 tx", () => {
