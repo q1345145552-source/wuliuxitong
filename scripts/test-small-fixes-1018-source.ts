@@ -28,6 +28,7 @@ import path from "node:path";
 import ts from "typescript";
 import vm from "node:vm";
 import { productNamesLabel } from "../packages/shared-types/product-names";
+import { LOADING_ZH } from "../apps/web/src/modules/staff-i18n/messages/container-loading";
 
 const ROOT = path.resolve(__dirname, "..");
 const WEB = path.join(ROOT, "apps/web/src");
@@ -467,7 +468,10 @@ check("F6b 客户集货两页的余额：被更晚的盖过时给调用方屏幕
   const wallet = read("apps/web/src/app/client/wallet/page.tsx");
   assert.match(wallet, /setLedgerPage\(res\.page\);[\s\S]{0,200}?setMessage\(\(m\) => \(m\.startsWith\("流水翻页失败"\) \? "" : m\)\);\s*return true;/);
   const loading = read("apps/web/src/app/staff/container-loading/page.tsx");
-  assert.match(loading, /setError\(success > 0 \? `已添加 \$\{success\} 个，只是装柜详情 \/ 运单列表这次没刷新上：\$\{why\}` : `装柜详情 \/ 运单列表这次没刷新上：\$\{why\}`\);/);
+  // 第 106 轮起装柜页文字走员工端词条（中文那份照抄原话）
+  assert.match(loading, /setError\(success > 0 \? tn\("clAddedButRefresh", \{ n: success, why \}\) : tn\("clRefreshFailed", \{ why \}\)\);/);
+  assert.equal(LOADING_ZH.clAddedButRefresh, "已添加 {n} 个，只是装柜详情 / 运单列表这次没刷新上：{why}");
+  assert.equal(LOADING_ZH.clRefreshFailed, "装柜详情 / 运单列表这次没刷新上：{why}");
 });
 
 check("F7 员工页「订单详情」：到仓日期当 shipDate 发；「发货时间」那格去掉了（12-22），草稿里那份照样跟着变；后端不再写订单创建时间", () => {

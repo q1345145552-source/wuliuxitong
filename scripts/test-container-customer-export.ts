@@ -15,6 +15,7 @@ import * as XLSX from "../apps/web/node_modules/xlsx";
 import { sanitizeReceiptRemark } from "../apps/api/src/modules/core/client-privacy";
 import { beijingToday } from "../apps/web/src/modules/shared/beijing-date";
 import { buildLastmileTemplateWorkbook, downloadContainerCustomerWorkbook, type LastmileExportData } from "../apps/web/src/modules/lastmile/exportDispatchWorkbooks";
+import { LOADING_ZH } from "../apps/web/src/modules/staff-i18n/messages/container-loading";
 
 let pass = 0;
 let failCount = 0;
@@ -26,8 +27,12 @@ const page = read("apps/web/src/app/staff/container-loading/page.tsx");
 const api = read("apps/api/src/modules/loading-manifests/routes.ts");
 
 check("A1 装柜管理有「按客户导出派送单」按钮：在「导出整柜派送清单」旁边，空柜点不了，点了展开 / 收起客户列表", () => {
-  const at = page.indexOf('{exportingContainerId === detail.id ? "导出中…" : "导出整柜派送清单"}');
-  const btn = page.indexOf("按客户导出派送单\n", at);
+  // 第 106 轮起界面文字走员工端词条（中文那份照抄原话）：按词条键找，再核中文原话没变
+  const at = page.indexOf('{exportingContainerId === detail.id ? t("clExporting") : t("clExportContainer")}');
+  const btn = page.indexOf('{t("clCustomerExport")}\n', at);
+  assert.equal(LOADING_ZH.clExporting, "导出中…");
+  assert.equal(LOADING_ZH.clExportContainer, "导出整柜派送清单");
+  assert.equal(LOADING_ZH.clCustomerExport, "按客户导出派送单");
   assert.ok(at > 0 && btn > at && btn - at < 1500, "按钮要紧挨着整柜清单那个");
   const block = page.slice(at, btn);
   assert.match(block, /disabled=\{detail\.bills\.length === 0\}/);

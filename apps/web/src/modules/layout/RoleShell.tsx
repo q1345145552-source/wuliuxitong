@@ -20,12 +20,17 @@ import { useClearanceMenu } from "../clearance-admin/useClearanceMenu";
 import { CLEARANCE_INQUIRY_MENU_IDS, CLEARANCE_REPORT_MENU_IDS, CLEARANCE_REVIEW_MENU_IDS, clearanceHiddenMenuIds } from "../clearance-admin/rules";
 // 分组展开的默认值和记忆（代理单独一个键、默认展开「我的客户」，原因见该文件）
 import { defaultExpandedGroups, initialExpandedGroups, saveExpandedGroups } from "./sidebar-expanded-groups";
+// 员工端「中文 / ไทย」（第 106 轮）：staffLang 只有员工端、管理端才传；不传 = 中文，跟原来一个字不差
+import type { StaffLang } from "../staff-i18n/lang";
+import { MENU_GROUP_TH, MENU_ITEM_TH, PHONE_TAB_TH, staffText, type StaffMsgKey } from "../staff-i18n/messages";
+import { translateStaffError } from "../staff-i18n/server-errors";
 
 const COLLAPSED_KEY = "xt_sidebar_collapsed";
 
 /** 各角色的首页。登录后落地、错角色送回、换身份跳转都用这一张 */
 const ROLE_HOME: Record<AuthRole, string> = { admin: "/admin", staff: "/staff", client: "/client", agent: "/agent" };
 const ROLE_LABEL: Record<AuthRole, string> = { admin: "管理员", staff: "员工", client: "客户", agent: "代理" };
+const ROLE_LABEL_KEY: Record<AuthRole, StaffMsgKey> = { admin: "shRoleAdmin", staff: "shRoleStaff", client: "shRoleClient", agent: "shRoleAgent" };
 
 /**
  * 这个浏览器标签页里外壳是不是已经完整挂载过一次（2026-09-16 导航根治）。
@@ -69,8 +74,16 @@ export default function RoleShell(props: {
   menuLabels?: Readonly<Record<string, string>>;
   /** 保留旧调用方的布局变体；三端视觉统一由 ledger-shell 管理。 */
   variant?: "default" | "a3";
+  /** 员工端语言（第 106 轮）：th 时菜单、按钮、修改密码弹窗换泰语；不传 = 中文 */
+  staffLang?: StaffLang;
+  /** 顶栏右边、账号前面多放的东西（员工端的「中文 / ไทย」切换）；不传就跟原来一样 */
+  topbarExtra?: ReactNode;
 }) {
   const { allowedRole, title, children, variant = "default" } = props;
+  const shellLang: StaffLang = props.staffLang === "th" ? "th" : "zh";
+  /** 外壳固定文字：中文那份就是原来写死的话 */
+  const L = (key: StaffMsgKey, vars?: Record<string, string | number>) => staffText(shellLang, key, vars);
+  const roleLabel = (role: AuthRole) => (shellLang === "th" ? L(ROLE_LABEL_KEY[role]) : ROLE_LABEL[role]);
   const allowedRoles = Array.isArray(allowedRole) ? allowedRole : [allowedRole];
   // 菜单高亮用的路径：外壳不随换页卸载，必须跟着 Next 的路由走，不能只在挂载时读一次
   const currentPath = usePathname() ?? "";
@@ -231,16 +244,16 @@ export default function RoleShell(props: {
     const oldTrim = oldPwd.trim();
     const newTrim = newPwd.trim();
     if (!oldTrim || !newTrim) {
-      setPwdError("请把旧密码和新密码都填上");
+      setPwdError(L("shPwdFillBoth"));
       return;
     }
     // 客户不卡长度（2026-08-07 老板「客户端那边不用管」，后端也只对员工 / 管理员 / 代理卡 —— 2026-10-18 全系统审查 F-7）
     if (session?.role !== "client" && newTrim.length < 8) {
-      setPwdError("新密码至少 8 位");
+      setPwdError(L("shPwdTooShort"));
       return;
     }
     if (newTrim !== confirmPwd.trim()) {
-      setPwdError("两次输入的新密码不一样");
+      setPwdError(L("shPwdMismatch"));
       return;
     }
     setPwdSubmitting(true);
@@ -262,7 +275,7 @@ export default function RoleShell(props: {
         window.location.href = "/login";
       }, 1500);
     } catch (e) {
-      setPwdError(e instanceof Error ? e.message : "修改失败，请重试");
+      setPwdError(e instanceof Error ? translateStaffError(e.message, shellLang) : L("shPwdFailed"));
     } finally {
       setPwdSubmitting(false);
     }
@@ -398,7 +411,7 @@ export default function RoleShell(props: {
   }, [allowedRoles.join(","), mounted, session, identityChanging, acceptSession]);
 
   if (identityChanging) {
-    return <main role="status" style={{ padding: 24 }}>账号已切换，正在重新载入工作台…</main>;
+    return <main role="status" style={{ padding: 24 }}>{L("shIdentityChanging")}</main>;
   }
 
   if (!mounted) {
@@ -420,7 +433,7 @@ export default function RoleShell(props: {
       <main style={{ padding: 24 }}>
         <h1 className="biz-title" style={{ fontSize: 28, marginBottom: 8 }}>{title}</h1>
         <p style={{ color: "var(--c-red-deep)" }}>
-          当前未登录，正在跳转到登录页...
+          {L("shNotLoggedIn")}
         </p>
       </main>
     );
@@ -431,7 +444,7 @@ export default function RoleShell(props: {
       <main style={{ padding: 24 }}>
         <h1 className="biz-title" style={{ fontSize: 28, marginBottom: 8 }}>{title}</h1>
         <p style={{ color: "var(--c-red-deep)" }}>
-          当前身份为 {session.role}，无权访问该页面，正在跳转到 403 页面...
+          {L("shWrongRole", { role: session.role })}
         </p>
       </main>
     );
@@ -442,7 +455,9 @@ export default function RoleShell(props: {
   // 品牌钩子（B4 接）：藏哪些菜单、改哪些名字。为 null 时全部照旧
   const hiddenMenuIds = new Set([...(brand?.hiddenMenuIds ?? []), ...sourcing.hidden, ...clearanceHiddenMenuIds(session.role)]);
   const visibleItems = <T extends MenuItem>(items: T[]) => items.filter((item) => !hiddenMenuIds.has(item.id));
-  const menuLabel = (item: MenuItem) => brand?.labelOverrides[item.id] ?? props.menuLabels?.[item.id] ?? item.label;
+  const menuLabel = (item: MenuItem) => brand?.labelOverrides[item.id] ?? props.menuLabels?.[item.id]
+    ?? (shellLang === "th" ? MENU_ITEM_TH[item.id] : undefined) ?? item.label;
+  const groupLabel = (label: string) => (shellLang === "th" ? MENU_GROUP_TH[label] ?? label : label);
 
   /**
    * 菜单链接统一走 next/link（2026-09-16 导航根治）：
@@ -468,7 +483,7 @@ export default function RoleShell(props: {
       {menuLabel(item)}
       {CHAT_MENU_IDS.includes(item.id) && chatUnread > 0 ? (
         <span
-          aria-label={`${chatUnread} 条未读消息`}
+          aria-label={L("shUnreadChat", { n: chatUnread })}
           style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
         >
           {chatUnread > 99 ? "99+" : chatUnread}
@@ -476,7 +491,7 @@ export default function RoleShell(props: {
       ) : null}
       {item.id.endsWith("-func-sourcing-inquiries") && sourcing.inquiries > 0 ? (
         <span
-          aria-label={`${sourcing.inquiries} 张待接单或未读询价`}
+          aria-label={L("shUnreadSourcing", { n: sourcing.inquiries })}
           style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
         >
           {sourcing.inquiries > 99 ? "99+" : sourcing.inquiries}
@@ -484,7 +499,7 @@ export default function RoleShell(props: {
       ) : null}
       {item.id.endsWith("-func-sourcing-review") && sourcing.pending > 0 ? (
         <span
-          aria-label={`${sourcing.pending} 件待审核`}
+          aria-label={L("shPendingReview", { n: sourcing.pending })}
           style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
         >
           {sourcing.pending > 99 ? "99+" : sourcing.pending}
@@ -492,7 +507,7 @@ export default function RoleShell(props: {
       ) : null}
       {CLEARANCE_REVIEW_MENU_IDS.includes(item.id) && clearanceMenu.pending > 0 ? (
         <span
-          aria-label={`${clearanceMenu.pending} 件待审核`}
+          aria-label={L("shPendingReview", { n: clearanceMenu.pending })}
           style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
         >
           {clearanceMenu.pending > 99 ? "99+" : clearanceMenu.pending}
@@ -500,7 +515,7 @@ export default function RoleShell(props: {
       ) : null}
       {CLEARANCE_INQUIRY_MENU_IDS.includes(item.id) && clearanceMenu.inquiries > 0 ? (
         <span
-          aria-label={`${clearanceMenu.inquiries} 张询单待接单或有未读`}
+          aria-label={L("shUnreadClearanceInquiry", { n: clearanceMenu.inquiries })}
           style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
         >
           {clearanceMenu.inquiries > 99 ? "99+" : clearanceMenu.inquiries}
@@ -508,7 +523,7 @@ export default function RoleShell(props: {
       ) : null}
       {CLEARANCE_REPORT_MENU_IDS.includes(item.id) && clearanceMenu.reports > 0 ? (
         <span
-          aria-label={`${clearanceMenu.reports} 条举报未处理`}
+          aria-label={L("shUnhandledReports", { n: clearanceMenu.reports })}
           style={{ marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, background: "var(--c-red)", color: "var(--white)", fontSize: 11, lineHeight: "18px", textAlign: "center", padding: "0 5px", display: "inline-block", verticalAlign: "middle" }}
         >
           {clearanceMenu.reports > 99 ? "99+" : clearanceMenu.reports}
@@ -531,7 +546,7 @@ export default function RoleShell(props: {
       if (!tab.more && items.length === 0) return []; // 这个品牌把整组都藏了：底部也不出这个入口
       return [{
         key: `${index}-${tab.label}`,
-        label: tab.label,
+        label: shellLang === "th" ? PHONE_TAB_TH[tab.label] ?? tab.label : tab.label,
         items,
         more: tab.more === true,
         active: tab.more ? sidebarOpen : items.some(isHere),
@@ -553,11 +568,11 @@ export default function RoleShell(props: {
         id={navigationId}
         ref={sidebarRef}
         className={`dashboard-sidebar ${sidebarOpen ? "open" : ""}`}
-        aria-label="工作台导航"
+        aria-label={L("shNav")}
         aria-hidden={mobileNavigation && !sidebarOpen ? true : undefined}
         inert={mobileNavigation && !sidebarOpen}
       >
-        <button type="button" className="sidebar-close-btn" onClick={closeSidebar} aria-label="关闭导航菜单">×</button>
+        <button type="button" className="sidebar-close-btn" onClick={closeSidebar} aria-label={L("shCloseNav")}>×</button>
         <h2 className="dashboard-sidebar-title">
           {brand?.logoUrl ? <img src={brand.logoUrl} alt="" style={{ height: 24, marginRight: 8, verticalAlign: "middle" }} /> : null}
           {brand ? brand.name : "湘泰物流"}
@@ -568,8 +583,8 @@ export default function RoleShell(props: {
           type="button"
           className="sidebar-collapse-btn"
           onClick={toggleSidebarCollapsed}
-          title="收起侧边栏"
-          aria-label="收起侧边栏"
+          title={L("shCollapse")}
+          aria-label={L("shCollapse")}
         >
           ‹‹
         </button>
@@ -606,25 +621,25 @@ export default function RoleShell(props: {
               >
                 {/* 箭头只有一个字符，展开靠 CSS 转 90 度，换字符会丢掉过渡动画 */}
                 <span className="dashboard-sidebar-group-arrow">▸</span>
-                {group.groupLabel}
+                {groupLabel(group.groupLabel)}
                 {/* 组收起来时，组名旁边也冒个红点，免得未读消息藏在收起的组里 */}
                 {!isExpanded && chatUnread > 0 && items.some((it) => CHAT_MENU_IDS.includes(it.id)) ? (
-                  <span aria-label="有未读消息" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
+                  <span aria-label={L("shDotChat")} style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
                 ) : null}
                 {!isExpanded && sourcing.inquiries > 0 && items.some((it) => it.id.endsWith("-func-sourcing-inquiries")) ? (
-                  <span aria-label="有待接单或未读询价" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block" }} />
+                  <span aria-label={L("shDotSourcingInquiry")} style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block" }} />
                 ) : null}
                 {!isExpanded && sourcing.pending > 0 && items.some((it) => it.id.endsWith("-func-sourcing-review")) ? (
-                  <span aria-label="有待审核的货源产品" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block" }} />
+                  <span aria-label={L("shDotSourcingReview")} style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block" }} />
                 ) : null}
                 {!isExpanded && clearanceMenu.pending > 0 && items.some((it) => CLEARANCE_REVIEW_MENU_IDS.includes(it.id)) ? (
-                  <span aria-label="有待审核的尾货商品" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
+                  <span aria-label={L("shDotClearanceReview")} style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
                 ) : null}
                 {!isExpanded && clearanceMenu.inquiries > 0 && items.some((it) => CLEARANCE_INQUIRY_MENU_IDS.includes(it.id)) ? (
-                  <span aria-label="有待接单或未读的尾货询单" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
+                  <span aria-label={L("shDotClearanceInquiry")} style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
                 ) : null}
                 {!isExpanded && clearanceMenu.reports > 0 && items.some((it) => CLEARANCE_REPORT_MENU_IDS.includes(it.id)) ? (
-                  <span aria-label="有未处理的尾货举报" style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
+                  <span aria-label={L("shDotClearanceReport")} style={{ marginLeft: 6, width: 8, height: 8, borderRadius: 4, background: "var(--c-red)", display: "inline-block", verticalAlign: "middle" }} />
                 ) : null}
               </button>
               {/* 收起时不摘节点，只把外层高度收到 0：摘掉就没法放收起动画了 */}
@@ -638,7 +653,7 @@ export default function RoleShell(props: {
             </div>
           );
         })}
-        {globalMenus.length > 0 && <h3 className="dashboard-sidebar-subtitle">全局菜单</h3>}
+        {globalMenus.length > 0 && <h3 className="dashboard-sidebar-subtitle">{L("shGlobalMenu")}</h3>}
         <div className="dashboard-sidebar-group">
           {visibleItems(globalMenus).map((item) =>
             renderNavLink(item, currentPath === item.href && !currentHash, "page"),
@@ -653,7 +668,7 @@ export default function RoleShell(props: {
               openPwdModal();
             }}
           >
-            修改密码
+            {L("shChangePwd")}
           </button>
           <button
             type="button"
@@ -688,7 +703,7 @@ export default function RoleShell(props: {
               window.location.href = "/login";
             }}
           >
-            退出账号
+            {L("shLogout")}
           </button>
         </div>
       </aside>
@@ -699,7 +714,7 @@ export default function RoleShell(props: {
             type="button"
             className="mobile-hamburger"
             onClick={() => setSidebarOpen(true)}
-            aria-label="打开导航菜单"
+            aria-label={L("shOpenNav")}
             aria-expanded={sidebarOpen}
             aria-controls={navigationId}
           >
@@ -712,13 +727,20 @@ export default function RoleShell(props: {
             type="button"
             className="sidebar-expand-btn"
             onClick={toggleSidebarCollapsed}
-            title="展开侧边栏"
-            aria-label="展开侧边栏"
+            title={L("shExpand")}
+            aria-label={L("shExpand")}
           >
             ››
           </button>
           <span className="glass-topbar-title">{title}</span>
-          <span className="glass-topbar-meta">{session.userId} · {ROLE_LABEL[session.role]}</span>
+          {props.topbarExtra ? (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+              {props.topbarExtra}
+              <span className="glass-topbar-meta">{session.userId} · {roleLabel(session.role)}</span>
+            </span>
+          ) : (
+            <span className="glass-topbar-meta">{session.userId} · {roleLabel(session.role)}</span>
+          )}
         </div>
         {children}
       </div>
@@ -739,14 +761,14 @@ export default function RoleShell(props: {
               border: "1px solid var(--hairline)", borderRadius: 10, padding: 20,
             }}
           >
-            <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 600, color: "var(--ink-legacy)" }}>修改密码</h3>
+            <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 600, color: "var(--ink-legacy)" }}>{L("shChangePwd")}</h3>
             <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--ink-mute)" }}>
-              当前账号：{session.userId}
+              {L("shPwdAccount", { id: session.userId })}
             </p>
 
             {pwdDone ? (
               <p style={{ margin: 0, fontSize: 14, color: "var(--ink-legacy)" }}>
-                密码已修改。正在退出，请用新密码重新登录…
+                {L("shPwdDone")}
               </p>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -754,7 +776,7 @@ export default function RoleShell(props: {
                   type={showPwd ? "text" : "password"}
                   value={oldPwd}
                   onChange={(e) => setOldPwd(e.target.value)}
-                  placeholder="旧密码"
+                  placeholder={L("shPwdOld")}
                   autoComplete="current-password"
                   style={{ border: "1px solid var(--hairline)", borderRadius: 8, padding: "8px 12px", fontSize: 14 }}
                 />
@@ -762,7 +784,7 @@ export default function RoleShell(props: {
                   type={showPwd ? "text" : "password"}
                   value={newPwd}
                   onChange={(e) => setNewPwd(e.target.value)}
-                  placeholder={session?.role === "client" ? "新密码" : "新密码（至少 8 位，不能全是数字）"}
+                  placeholder={session?.role === "client" ? L("shPwdNew") : L("shPwdNewStaff")}
                   autoComplete="new-password"
                   style={{ border: "1px solid var(--hairline)", borderRadius: 8, padding: "8px 12px", fontSize: 14 }}
                 />
@@ -770,7 +792,7 @@ export default function RoleShell(props: {
                   type={showPwd ? "text" : "password"}
                   value={confirmPwd}
                   onChange={(e) => setConfirmPwd(e.target.value)}
-                  placeholder="再输一次新密码"
+                  placeholder={L("shPwdAgain")}
                   autoComplete="new-password"
                   onKeyDown={(e) => { if (e.key === "Enter") void submitPwd(); }}
                   style={{ border: "1px solid var(--hairline)", borderRadius: 8, padding: "8px 12px", fontSize: 14 }}
@@ -782,7 +804,7 @@ export default function RoleShell(props: {
                     onChange={(e) => setShowPwd(e.target.checked)}
                     style={{ cursor: "pointer" }}
                   />
-                  显示密码
+                  {L("shPwdShow")}
                 </label>
                 {pwdError ? (
                   <p style={{ margin: 0, fontSize: 13, color: "var(--danger)" }}>{pwdError}</p>
@@ -793,7 +815,7 @@ export default function RoleShell(props: {
                     onClick={() => setPwdOpen(false)}
                     style={{ border: "1px solid var(--hairline)", borderRadius: 8, padding: "8px 16px", fontSize: 13, background: "var(--canvas)", cursor: "pointer", color: "var(--t-strong)" }}
                   >
-                    取消
+                    {L("shCancel")}
                   </button>
                   <button
                     type="button"
@@ -801,7 +823,7 @@ export default function RoleShell(props: {
                     onClick={() => void submitPwd()}
                     style={{ border: "none", borderRadius: 8, padding: "8px 16px", fontSize: 13, background: "var(--brand)", color: "var(--white)", fontWeight: 500, cursor: pwdSubmitting ? "not-allowed" : "pointer" }}
                   >
-                    {pwdSubmitting ? "提交中…" : "确认修改"}
+                    {pwdSubmitting ? L("shSubmitting") : L("shPwdConfirm")}
                   </button>
                 </div>
               </div>
