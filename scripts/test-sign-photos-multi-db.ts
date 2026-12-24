@@ -10,7 +10,8 @@
  *   D1 撤销误签收图都留着，重新签收只换第一张；D2 删派送单补传的跟着删
  *   E1 只剩 4 个空位时 6 个人同时补传：正好 4 个成功；E2 作废第一张和补传同时来：不重复不丢
  *   G1～G5 同一张图只存一份（补传重复当传过了、重新签收删掉重复的补传）；客户看不到别家的脏子单；给老一趟补图 / 作废不改更新时间、轨迹照旧显示新一趟；第一张编号跟着图走
- *   F1 真 HTTP：客户令牌取自己的图 200、响应不许缓存，不带令牌 401
+ *   H1 老接口作废挪位后给新的第一张、没图给 null；H2 撤销签收以后不能作废；E3 两人同时作废第一张只成一个；H3 作废第一张和再交一张第一张同时来
+ *   F1 真 HTTP：客户令牌取自己的图 200，签收图的读接口都不许缓存，不带令牌 401
  *
  * 只连一次性库：DATABASE_URL 不是 Neon 时要 AGENT_PORTAL_TEST_ALLOW_DB=1。测试数据前缀 zz_smp_，跑完清到 0。
  */
@@ -417,13 +418,15 @@ async function main(): Promise<void> {
         id: dirtyId, companyId: CO, orderId: otherOrder, trackingNo: `${fam.no}-9`, parentTrackingNo: fam.no, currentStatus: "outForDelivery",
         warehouseId: "wh_yiwu_01", transportMode: "sea", packageCount: 1, weightKg: 1, volumeM3: 0.1,
       } });
-      await signedWith(1, { id: dirtyId });
+      const { lm: dirtyLm } = await signedWith(1, { id: dirtyId });
       const mine = await track(fam.no, CLIENT);
       assert.equal(mine.status, 200, mine.message);
       assert.deepEqual(mine.data.children.map((c: Row) => c.trackingNo), [fam.children[0].no], "客户看到了挂在别家订单上的子单");
       assert.ok(!mine.text.includes(`${fam.no}-9`), "响应里带出了脏子单");
       const staffView = await track(fam.no, STAFF);
       assert.ok(staffView.data.children.some((c: Row) => c.trackingNo === `${fam.no}-9`), "员工反而看不到了");
+      // 客户拿脏子单的编号、配自己父单的单号直接取图：也是 404（dsh 审查第 1 轮补的）
+      for (const r of await refsOf(dirtyLm)) assert.equal((await clientPhoto(fam.no, r, CLIENT)).status, 404, `客户取到了别家脏子单的图：${r}`);
     });
 
     await check("G4 一票送了两趟：给老一趟补第一张、作废老一趟的第一张，都不改那一行的更新时间，轨迹照旧显示新一趟", async () => {
@@ -464,9 +467,51 @@ async function main(): Promise<void> {
       assert.equal((await voidRef(lm, now[0])).status, 200, "用现在的编号作废不成");
     });
 
+    await check("H1 老接口 /admin/lastmile/sign-image（上线那一刻开着的老页面用）：作废第一张挪位以后给的是新的第一张；没图的老行给 null", async () => {
+      const { lm } = await signedWith(1);
+      assert.equal((await call("GET /admin/lastmile/sign-image", STAFF, {}, { id: lm })).data.signImageBase64, img(1));
+      assert.equal((await voidRef(lm, (await refsOf(lm))[0])).status, 200);
+      assert.equal((await call("GET /admin/lastmile/sign-image", STAFF, {}, { id: lm })).data.signImageBase64, img(2), "老接口还在给作废了的那张");
+      const ship = await seedShipment({ status: "delivered" });
+      const bare = await seedLastmile(ship.id, { status: "SIGNED", main: null });
+      assert.equal((await call("GET /admin/lastmile/sign-image", STAFF, {}, { id: bare })).data.signImageBase64, null);
+    });
+
+    await check("H2 撤销签收以后不能作废（图要留着等重新签收）：400、一张不少", async () => {
+      const { lm } = await signedWith(2);
+      const refs = await refsOf(lm);
+      assert.equal((await call("POST /admin/lastmile/unsign", ADMIN, { id: lm })).status, 200);
+      const r = await voidRef(lm, refs[1]);
+      assert.equal(r.status, 400, r.message);
+      assert.match(r.message, /撤销签收/);
+      assert.equal((await refsOf(lm)).length, 3);
+    });
+
+    await check("E3 两个管理员同时作废第一张：只成一个（另一个 409，图刚被换过），不会连作废两张", async () => {
+      const { lm } = await signedWith(2);
+      const refs = await refsOf(lm);
+      const rs = await Promise.all([voidRef(lm, refs[0]), voidRef(lm, refs[0])]);
+      assert.deepEqual(rs.map((r) => r.status).sort(), [200, 409], JSON.stringify(rs.map((r) => [r.status, r.message])));
+      assert.equal((await refsOf(lm)).length, 2);
+    });
+
+    await check("H3 作废第一张和「已签收的再交一张第一张」同时来：排队进行，不重复、不出 500，第一张是最后交的那张", async () => {
+      const { lm } = await signedWith(2);
+      const refs = await refsOf(lm);
+      const [v, sgn] = await Promise.all([voidRef(lm, refs[0]), sign(lm, img(9))]);
+      assert.ok([200, 409].includes(v.status), `${v.status} ${v.message}`);
+      assert.equal(sgn.status, 200, sgn.message);
+      const now = await refsOf(lm);
+      const contents = await Promise.all(now.map(async (r) => (await photoOf(lm, r)).data.base64));
+      assert.equal(new Set(contents).size, contents.length, "有重复的图");
+      assert.equal(await mainOf(lm), img(9), "第一张不是最后交的那张");
+    });
+
     await check("F1 真 HTTP（createApp）：客户令牌取自己的图 200；不带令牌 401", async () => {
       const real = createApp();
       containers.registerContainerRoutes(real);
+      adminOps.registerAdminOpsRoutes(real);
+      agentPortal.registerAgentPortalRoutes(real);
       const port = await freePort();
       await new Promise<void>((resolve) => real.listen(port, () => resolve()));
       const fam = await seedShipment();
@@ -481,6 +526,17 @@ async function main(): Promise<void> {
       assert.equal(r1.headers.get("cache-control"), "private, no-store", "签收图响应没写「不许缓存」");
       const r2 = await fetch(u, { signal: AbortSignal.timeout(10_000) });
       assert.equal(r2.status, 401);
+      // 签收图的读接口都不许缓存：员工 / 管理员那几个、老的 sign-image、代理那个（dsh 审查第 1 轮补的）
+      const adminToken = signAuthToken({ userId: ADMIN.userId, companyId: CO, role: "admin", userName: ADMIN.name, passwordHash: "x", expiresInSeconds: 600 });
+      const base = `http://127.0.0.1:${port}`;
+      for (const pth of [`/admin/lastmile/sign-photo?id=${lm}&ref=${encodeURIComponent(refs[0])}`, `/admin/lastmile/sign-photos?id=${lm}`, `/admin/lastmile/sign-image?id=${lm}`]) {
+        const r = await fetch(base + pth, { headers: { authorization: `Bearer ${adminToken}` }, signal: AbortSignal.timeout(10_000) });
+        assert.equal(r.status, 200, pth);
+        assert.equal(r.headers.get("cache-control"), "private, no-store", `${pth} 没写「不许缓存」`);
+      }
+      const agentNoToken = await fetch(`${base}/agent/shipments/sign-photo?trackingNo=${fam.no}&ref=${encodeURIComponent(refs[0])}`, { signal: AbortSignal.timeout(10_000) });
+      assert.equal(agentNoToken.status, 401);
+      assert.equal(agentNoToken.headers.get("cache-control"), "private, no-store", "代理取图那个接口没写「不许缓存」");
     });
   } finally {
     await cleanup();

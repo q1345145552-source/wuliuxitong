@@ -20,5 +20,6 @@ export function signPhotoCountOf(row: { signPhotoCount?: number | null; hasSignI
 export function signRoomOf(row: { signPhotoCount?: number | null; hasSignImage?: boolean | null }, mode: "sign" | "add"): number {
   const have = signPhotoCountOf(row);
   const replaced = mode === "sign" && row.hasSignImage ? 1 : 0;
-  return Math.max(0, MAX_SIGN_PHOTOS - have + replaced);
+  // 封顶 5：「有第一张却数成 0 张」这种不该有的数也不会放出 6 张（dsh 审查第 1 轮）
+  return Math.min(MAX_SIGN_PHOTOS, Math.max(0, MAX_SIGN_PHOTOS - have + replaced));
 }

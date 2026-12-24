@@ -1840,6 +1840,19 @@ async function main(): Promise<void> {
       assert.deepEqual((await rowsOf(id3)).map((x: Row) => [x.status, x.signImageBase64]), [["SIGNED", null]]);
       assert.deepEqual(photoHitsOf(id3), []);
     });
+    await test("H5 签收图多张（2026-12-24 dsh 第 1 轮）：员工先补传过一张跟拆派仓签收照一模一样的图 → 拆派仓签收换上第一张，那张补传的删掉、别的补传图不动", async () => {
+      const id = await fresh("H5MSP", "delivered");
+      await manualRow("h5msp", id, "WDZZH5MSP", "SIGNED", { signImageBase64: Buffer.from("STAFF-MAIN").toString("base64") });
+      const rowId = `${P}h5msp`;
+      await pm.adminLastmileSignPhoto.create({ data: { id: `${P}h5mspx`, companyId: CO, lastmileOrderId: rowId, mime: "image/jpeg", content: Buffer.from("CP-SIGN"), uploadedBy: "u", uploadedByName: "员工" } });
+      await pm.adminLastmileSignPhoto.create({ data: { id: `${P}h5mspy`, companyId: CO, lastmileOrderId: rowId, mime: "image/jpeg", content: Buffer.from("OTHER"), uploadedBy: "u", uploadedByName: "员工" } });
+      fake.set(id, { route: routeA, photos: [{ id: "h5msp-s", createdAt: "2026-11-12T03:00:00.000Z", kind: "SIGN_OFF", bytes: Buffer.from("CP-SIGN") }] });
+      assert.equal((await send(id, "DELIVERED", {}, { occurredAt: "2026-11-12T03:02:00.000Z" })).raw.result, "APPLIED");
+      assert.equal((await rowsOf(id))[0].signImageBase64, Buffer.from("CP-SIGN").toString("base64"), "第一张没换成拆派仓的签收照");
+      const left = await pm.adminLastmileSignPhoto.findMany({ where: { lastmileOrderId: rowId }, orderBy: { id: "asc" } });
+      assert.deepEqual(left.map((x: Row) => Buffer.from(x.content).toString()), ["OTHER"], "跟拆派仓签收照一样的那张补传的还在（重复了），或者别的补传图被动了");
+    });
+
     await test("H3 老数据（照片都没带 kind，拆派仓还没上这版）→ 跟以前一样：签收前最新的一张", async () => {
       const id = await signWith("H3", [
         { id: "h3-a", createdAt: "2026-11-12T03:00:00.000Z", bytes: Buffer.from("H3-A") },

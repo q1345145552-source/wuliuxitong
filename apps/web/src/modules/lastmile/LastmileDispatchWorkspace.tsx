@@ -67,6 +67,9 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   /** 这次选照片是「上传签收」还是「补传签收图」、最多能选几张（2026-12-24） */
   const [signMode, setSignMode] = useState<"sign" | "add">("sign");
   const [signRoom, setSignRoom] = useState(MAX_SIGN_PHOTOS);
+  /** 作废回来时要知道弹窗还开着哪一票（等作废那一会儿员工可能关了、或换去看别的票） */
+  const viewerRef = useRef(viewer);
+  viewerRef.current = viewer;
   const [signHave, setSignHave] = useState(0);
   const [orderSearch, setOrderSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<LastmileStatusFilter>("all");
@@ -240,7 +243,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       2026-09-01 竞态全扫：快速点两票「看凭证」，先点那票的图后到会盖掉后点那票的 ——
       领号验号，只让最后一次点击的凭证落地；报错也只认最后一次。 */
   const signImageGate = useRef(createRequestGate()).current;
-  const openSignImage = async (order: LastmileOrderItem, startIndex = 0) => {
+  const openSignImage = async (order: LastmileOrderItem, startIndex = 0, keep: Record<string, string> = {}) => {
     const ticket = signImageGate.begin();
     const label = order.trackingNo || order.shipmentId;
     let refs: string[] = [];
@@ -250,13 +253,16 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       });
       const list = await parseApiResponse<{ refs?: string[] }>(listResponse);
       if (!signImageGate.isCurrent(ticket)) return; // 用户已点了别票，旧图不许盖新图
-        refs = list.refs ?? [];
+      refs = list.refs ?? [];
       if (refs.length === 0) {
         setViewer(null);
         props.onToast(`运单 ${label} 没有签收凭证`);
         return;
       }
-      setViewer({ order, refs, index: Math.min(Math.max(0, startIndex), refs.length - 1), srcs: {} });
+      // keep：作废后重开时已经取到的那几张（编号没变的）留着，不重下（dsh 审查第 1 轮）
+      const kept = Object.fromEntries(Object.entries(keep).filter(([r, v]) => refs.includes(r) && !v.startsWith("error:")));
+      setViewer({ order, refs, index: Math.min(Math.max(0, startIndex), refs.length - 1), srcs: kept });
+      keep = kept;
     } catch (error) {
       if (!signImageGate.isCurrent(ticket)) return; // 旧请求的报错也不弹
       props.onToast(error instanceof Error ? error.message : `运单 ${label} 签收凭证加载失败`);
@@ -265,6 +271,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     // 一张张取（最多 5 张），取到一张显示一张；某一张取不到就在那一张上写明，别的照常
     for (const ref of refs) {
       if (!signImageGate.isCurrent(ticket)) return;
+      if (keep[ref]) continue;
       const src = await loadViewerPhoto(order.id, ref);
       if (!signImageGate.isCurrent(ticket)) return;
       setViewer((cur) => (cur && cur.order.id === order.id ? { ...cur, srcs: { ...cur.srcs, [ref]: src } } : cur));
@@ -291,9 +298,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   useEffect(() => {
     if (!viewerCount) return;
     const onKey = (e: KeyboardEvent) => {
+      // 输入框里打字、输入法正在选字、别处已经处理过的按键都不管（dsh 审查第 1 轮）
+      if (e.defaultPrevented || e.isComposing || isTypingTarget(e.target)) return;
       if (e.key === "Escape") { signImageGate.begin(); setViewer(null); }
-      else if (e.key === "ArrowLeft") setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index - 1 + v.refs.length) % v.refs.length } : v));
-      else if (e.key === "ArrowRight") setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index + 1) % v.refs.length } : v));
+      else if (e.key === "ArrowLeft") { e.preventDefault(); setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index - 1 + v.refs.length) % v.refs.length } : v)); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index + 1) % v.refs.length } : v)); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -305,6 +314,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     const { order, refs, index } = viewer;
     const ref = refs[index];
     const label = order.trackingNo || order.shipmentId;
+    const shown = viewer.srcs[ref];
+    if (!shown || shown.startsWith("error:")) {
+      props.onToast("这张还没显示出来，看清楚了再作废");
+      return;
+    }
     if (refs.length <= 1) {
       props.onToast("只剩这一张签收图，不能作废。要换的话先点「补传签收图」传对的，再来作废这张");
       return;
@@ -324,14 +338,17 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       setBusy(false);
     }
     if (!voided) return;
-    // 作废已经成了，下面是刷新：刷新出错不能再报成「作废失败」；弹窗里先把这一张拿掉，刷新没成也不会还显示作废的那张
+    // 作废已经成了，下面是刷新：刷新出错不能再报成「作废失败」
     props.onToast(`已作废运单 ${label} 的第 ${index + 1} 张签收图`);
-    setViewer((cur) => {
-      if (!cur || cur.order.id !== order.id) return cur;
-      const left = cur.refs.filter((r) => r !== ref);
-      return left.length === 0 ? null : { ...cur, refs: left, index: Math.min(cur.index, left.length - 1) };
-    });
-    void openSignImage(order, index);
+    const open = viewerRef.current;
+    if (open && open.order.id === order.id) {
+      // 弹窗还开着这一票：先把这一张拿掉（刷新没成也不会还显示作废的那张），再按新编号重开，已经取到的图留着不重下
+      const left = open.refs.filter((r) => r !== ref);
+      const keep = Object.fromEntries(Object.entries(open.srcs).filter(([r]) => r !== ref));
+      setViewer(left.length === 0 ? null : { ...open, refs: left, index: Math.min(open.index, left.length - 1) });
+      void openSignImage(order, Math.min(index, Math.max(0, left.length - 1)), keep);
+    }
+    // 弹窗已经关了、或者换去看别的票了：不把它拉回来（dsh 审查第 1 轮）
     await props.onReloadOrders();
   };
 
@@ -419,7 +436,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
         const reason = error instanceof Error ? error.message : "请重试";
         props.onToast(done === 0
           ? `${mode === "sign" ? "签收" : "补传"}失败：${reason}`
-          : `${mode === "sign" ? "已签收，" : ""}传好了 ${done} 张，第 ${done + 1} 张没传上：${reason}`);
+          : `${mode === "sign" ? "已签收，" : ""}传好了 ${done - same} 张${same > 0 ? `（另有 ${same} 张跟已经传的一模一样，没重复存）` : ""}，第 ${done + 1} 张没传上：${reason}`);
       }
       await props.onReloadOrders();
     } finally {
@@ -840,9 +857,9 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 {canVoid && (
                   <button
                     type="button"
-                    disabled={busy || !many}
-                    title={many ? "作废以后谁都看不到这张，系统记下是谁、什么时候作废的" : "只剩一张，不能作废；要换先补传对的再作废这张"}
-                    style={{ ...barButton, color: many ? "var(--c-red, #c0392b)" : "var(--t-faint)", cursor: many && !busy ? "pointer" : "not-allowed" }}
+                    disabled={busy || !many || !src || src.startsWith("error:")}
+                    title={!many ? "只剩一张，不能作废；要换先补传对的再作废这张" : !src || src.startsWith("error:") ? "这张还没显示出来，看清楚了再作废" : "作废以后谁都看不到这张，系统记下是谁、什么时候作废的"}
+                    style={{ ...barButton, color: many ? "var(--c-red, #c0392b)" : "var(--t-faint)", cursor: many && !busy && src && !src.startsWith("error:") ? "pointer" : "not-allowed" }}
                     onClick={() => void voidSignPhoto()}
                   >
                     作废这张
@@ -855,6 +872,13 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       })()}
     </section>
   );
+}
+
+/** 按键是不是打在输入框里（看凭证弹窗的左右键 / Esc 不抢输入框的键） */
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== "string") return false;
+  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable === true;
 }
 
 type WdCardProps = {

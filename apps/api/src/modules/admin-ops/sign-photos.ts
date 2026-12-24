@@ -8,6 +8,7 @@
  *  · 同一张图（字节一模一样）只存一份：补传一张已经有的 → 当成传过了（不报错、不多占名额，网断了重传也没事）；
  *    签收 / 重新签收换上来的第一张跟某张补传的一样 → 那张补传的删掉（图还在第一张里）。
  *  · 作废不真删，记下谁、什么时候；作废以后谁都看不到（只留底）。至少留一张有效的（签收凭证），要换就先补传对的、再作废错的。
+ *    只作废已签收的行（撤销签收以后图要留着等重新签收）。
  *    作废第一张：最早那张补传的挪上去当第一张，原来那张原图挪进新表留底（was_main）。
  *  · 补传只给已签收的行；签收了却没有图的老行（线上有），补的第一张就放回老那一列当第一张。
  *  · 补传 / 作废都不改派送单那一行的更新时间：轨迹、代理页按更新时间挑「最新那张派送单」，
@@ -253,6 +254,8 @@ export async function voidSignPhoto(
     await tx.$queryRaw`SELECT id FROM admin_lastmile_orders WHERE id = ${lastmileId} AND company_id = ${companyId} FOR UPDATE`;
     const cur = await readAfterLock(tx, companyId, lastmileId);
     if (!cur) return null;
+    // 只作废已签收的（跟补传一样）：撤销签收以后图要留着等重新签收；开着的旧「看凭证」弹窗不能把它们作废掉（dsh 审查第 1 轮）
+    if (cur.row.status !== "SIGNED") throw new SignPhotoRuleError("这票已经撤销签收了，图要留着等重新签收，现在不能作废");
     const now = new Date();
     if (ref.kind === "main") {
       if (ref.lastmileId !== lastmileId || !cur.main) throw new SignPhotoRuleError("这张签收图不在这票上，或已经作废了", 404);

@@ -28,6 +28,7 @@ import {
 import { fetchChaipaiDetail, fetchChaipaiPhoto, type ChaipaiDetail } from "./read-client";
 
 import { EVENTS_PATH } from "./paths";
+import { dropExtrasSameAsMain } from "../admin-ops/sign-photos";
 
 /** 轨迹上的操作人：只有超级管理员看得到（hideOperatorIdentity），备注里不出现「拆派仓」（第 255 条） */
 const OPERATOR = { operatorId: "chaipai", operatorRole: "system", operatorName: "拆派仓" } as const;
@@ -362,6 +363,8 @@ async function applyEvent(
       const existing = live.find((r) => r.deliveryNo === no);
       if (existing) {
         await tx.adminLastmileOrder.update({ where: { id: existing.id }, data: fields });
+        // 签收图多张（2026-12-24，dsh 审查第 1 轮）：换上来的签收照跟这一行哪张补传的一模一样，那张补传的删掉（同一张图只存一份）
+        if (rowStatus === "SIGNED" && info?.signImageBase64) await dropExtrasSameAsMain(tx, existing.id, info.signImageBase64);
         return { id: existing.id, deliveryNo: no };
       }
       const id = `lm_cp_${Date.now()}_${rand4()}`;
@@ -475,6 +478,9 @@ async function applyEvent(
             ...(isAuto(target.id) && info?.found ? infoFields() : {}),
           },
         });
+        // 签收图多张（2026-12-24，dsh 审查第 1 轮）：换上来的签收照跟员工补传的哪张一模一样，那张补传的删掉（同一张图只存一份；
+        // 不然作废第一张时那张一样的补传图会挪上来顶替，看起来作废了图还在）。拆派仓照旧只换第一张，补传的别的图不碰
+        if (info?.signImageBase64) await dropExtrasSameAsMain(tx, target.id, info.signImageBase64);
         lastmileOrderId = target.id;
         signedNo = await alignToRouteNo(target);
         if (!isAuto(target.id)) routeId = null;

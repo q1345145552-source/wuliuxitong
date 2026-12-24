@@ -38,9 +38,14 @@ export function SignPhotoStrip({
   loadRef.current = load;
   const progressRef = useRef(onProgress);
   progressRef.current = onProgress;
+  // 大图按「现在的编号」问（作废了的那张就不在里面了，dsh 审查第 1 轮）
+  const refsRef = useRef(refs);
+  refsRef.current = refs;
   const key = refs.join("|");
 
   useEffect(() => {
+    // 编号里没有了的（作废、换掉的）从记住的图里删掉：内存不一直涨，大图也翻不到作废的那张
+    for (const k of [...cache.current.keys()]) if (!refs.includes(k)) cache.current.delete(k);
     const controller = new AbortController();
     // 每一轮只管「还没取到」的；上一轮取到一半被打断（编号变了 / 关弹窗）的，这一轮重新取
     const queue = refs.filter((r) => !cache.current.has(r));
@@ -69,10 +74,9 @@ export function SignPhotoStrip({
   if (refs.length === 0) return null;
 
   const zoom = (ref: string) => {
-    const snapshot = [...refs];
-    const index = snapshot.indexOf(ref);
+    const index = refs.indexOf(ref);
     if (index < 0) return;
-    onZoom(() => snapshot.map((r) => {
+    onZoom(() => refsRef.current.map((r) => {
       const t = cache.current.get(r);
       return t && "src" in t ? t.src : null;
     }), index);

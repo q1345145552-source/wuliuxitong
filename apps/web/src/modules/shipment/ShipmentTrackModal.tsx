@@ -343,6 +343,8 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
   const [, redrawZoom] = useReducer((n: number) => n + 1, 0);
   const zoomList = zoom ? zoom.list() : [];
   const zoomCount = zoomList.length;
+  // 开着大图时有图被作废了，张数会变少：现在看的第几张跟着收拢，一张都不剩就当关了
+  const zoomIndex = zoom ? Math.min(zoom.index, Math.max(0, zoomCount - 1)) : 0;
   useEffect(() => {
     if (!zoomCount) return;
     const step = (z: { list: () => Array<string | null>; index: number } | null, d: number) => {
@@ -350,9 +352,13 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
       return z && n > 1 ? { ...z, index: (z.index + d + n) % n } : z;
     };
     const onKey = (e: KeyboardEvent) => {
+      // 输入框里打字、输入法正在选字、别处已经处理过的按键都不管；左右键不让底下的页面跟着滚（dsh 审查第 1 轮）
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && typeof el.tagName === "string" && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable === true);
+      if (e.defaultPrevented || e.isComposing || typing) return;
       if (e.key === "Escape") setZoom(null);
-      else if (e.key === "ArrowLeft") setZoom((z) => step(z, -1));
-      else if (e.key === "ArrowRight") setZoom((z) => step(z, 1));
+      else if (e.key === "ArrowLeft") { e.preventDefault(); setZoom((z) => step(z, -1)); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); setZoom((z) => step(z, 1)); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -656,7 +662,7 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
       ) : null}
 
       {/* 大图查看：点图片放大，点任意处关闭；几张图时左右翻（按钮、键盘左右键都行） */}
-      {zoom ? (
+      {zoom && zoomCount > 0 ? (
         <div
           onClick={() => setZoom(null)}
           style={{
@@ -671,25 +677,25 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
             cursor: "zoom-out",
           }}
         >
-          {zoomList[zoom.index] ? (
-            <img src={zoomList[zoom.index]!} alt={zoomCount > 1 ? `查看大图 第 ${zoom.index + 1} 张` : "查看大图"} style={{ maxWidth: "100%", maxHeight: "100%", borderRadius: 8 }} />
+          {zoomList[zoomIndex] ? (
+            <img src={zoomList[zoomIndex]!} alt={zoomCount > 1 ? `查看大图 第 ${zoomIndex + 1} 张` : "查看大图"} style={{ maxWidth: "100%", maxHeight: "100%", borderRadius: 8 }} />
           ) : (
             <div style={{ color: "var(--white)", fontSize: 14 }}>这张还在加载…</div>
           )}
           <div style={{ position: "absolute", top: 16, right: 20, color: "var(--white)", fontSize: 28, lineHeight: 1 }}>×</div>
           {zoomCount > 1 ? (
             <>
-              <div style={{ position: "absolute", top: 18, left: 20, color: "var(--white)", fontSize: 14 }}>第 {zoom.index + 1} / {zoomCount} 张</div>
+              <div style={{ position: "absolute", top: 18, left: 20, color: "var(--white)", fontSize: 14 }}>第 {zoomIndex + 1} / {zoomCount} 张</div>
               <button
                 type="button"
                 aria-label="上一张"
-                onClick={(e) => { e.stopPropagation(); setZoom({ ...zoom, index: (zoom.index - 1 + zoomCount) % zoomCount }); }}
+                onClick={(e) => { e.stopPropagation(); setZoom({ ...zoom, index: (zoomIndex - 1 + zoomCount) % zoomCount }); }}
                 style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", width: 44, height: 64, border: "none", borderRadius: 8, background: "rgba(255,255,255,0.18)", color: "var(--white)", fontSize: 30, cursor: "pointer" }}
               >‹</button>
               <button
                 type="button"
                 aria-label="下一张"
-                onClick={(e) => { e.stopPropagation(); setZoom({ ...zoom, index: (zoom.index + 1) % zoomCount }); }}
+                onClick={(e) => { e.stopPropagation(); setZoom({ ...zoom, index: (zoomIndex + 1) % zoomCount }); }}
                 style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", width: 44, height: 64, border: "none", borderRadius: 8, background: "rgba(255,255,255,0.18)", color: "var(--white)", fontSize: 30, cursor: "pointer" }}
               >›</button>
             </>

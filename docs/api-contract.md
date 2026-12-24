@@ -1314,7 +1314,7 @@
 - 存法：
   - 第一张还在 `admin_lastmile_orders.sign_product_image_base64`。签收时选的第一张、重新签收、拆派仓自动签收都只换它。
   - 补传的进新表 `admin_lastmile_sign_photos`（迁移 `20261229_lastmile_sign_photos`，12 列）：生图 bytea；作废记 `voided_at / voided_by / voided_by_name`，不真删；派送单行删了跟着删。
-  - 同一张图只存一份：补传重复的回 `duplicate: true`；签收接口换上来的第一张跟某张补传的一样，删掉那张补传的。
+  - 同一张图只存一份：补传重复的回 `duplicate: true`；签收接口、拆派仓回传换上来的第一张跟某张补传的一样，删掉那张补传的。
   - 补传、作废都不改派送单那一行的 `updated_at`（轨迹按它挑最新那张派送单）。
 - 轨迹（`GET /client/shipments/track`、`GET /agent/shipments/track`）：
   - `lastmile`（父单、每张子单各一份）不再有 `signImageBase64`，改成 `signPhotos: string[]` 编号，第一张在前。
@@ -1323,7 +1323,8 @@
 - 单张取：
   - `GET /client/shipments/sign-photo?trackingNo=&ref=`（客户 / 员工 / 管理员）、`GET /agent/shipments/sign-photo?trackingNo=&ref=`（代理），返回 `{ mime, base64 }`。
   - 能看哪几票跟轨迹一样：`trackingNo` 那票加它的子单。客户只认自己的单（子单也叠这个条件），代理只认名下客户的。
-  - 查不到、别人的、作废的、第一张已经换掉的旧编号，一律 `404`。`ref` 认不出 `400`。响应带 `Cache-Control: private, no-store`。
+  - 查不到、别人的、作废的、第一张已经换掉的旧编号，一律 `404`。`ref` 认不出 `400`。
+  - 这几个读接口（含 `/admin/lastmile/sign-photo(s)`、老的 `/admin/lastmile/sign-image`）响应都带 `Cache-Control: private, no-store`。
 - 尾端派送：
   - `GET /admin/lastmile/sign-photos?id=`（员工 / 管理员）：返回 `{ refs, max, status }`。
   - `GET /admin/lastmile/sign-photo?id=&ref=`：返回 `{ mime, base64 }`，只认这一行的图。
@@ -1334,7 +1335,7 @@
   - 签收了却没有图的老行，补的第一张放回老那一列。
   - 成功返回 `{ count, max, duplicate }`。
 - `POST /admin/lastmile/sign-photos/void` `{ id, ref }`（只给管理员，员工 `403`）：
-  - 只剩一张 `400`；不在这一行或已作废 `404`。
+  - 这一行不是已签收（比如撤销签收了）`400`；只剩一张 `400`；不在这一行或已作废 `404`。
   - 作废第一张：编号里的版本要等于现在那张图的 md5 前 16 位，不然 `409`（图刚被换过）。然后最早那张补传的挪上去当第一张，原图挪进新表留底（`was_main = true`）。
 - 补传、作废都先 `FOR UPDATE` 锁派送单那一行，锁后重读再数。
-- 测试：`test:sign-photos-multi`（不连库 9 项，含轨迹弹窗小图组件真跑）、`test:sign-photos-multi-db`（真库 21 项）。
+- 测试：`test:sign-photos-multi`（不连库 9 项，含轨迹弹窗小图组件真跑）、`test:sign-photos-multi-db`（真库 25 项）、`test:chaipai-db` H5（拆派仓换图删重复补传）。

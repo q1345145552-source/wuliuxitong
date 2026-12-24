@@ -2,9 +2,9 @@
  * 2026-12-24 签收图多张：不连库的那一半（编号、规则数、源码约束、轨迹弹窗小图组件真跑）。
  * 连库的在 scripts/test-sign-photos-multi-db.ts。
  *
- *   S1 编号：第一张 m.<行 id>.<更新时间毫秒>、补传 p.<图 id>，认得回来；乱写的认不出
+ *   S1 编号：第一张 m.<行 id>.<图内容 md5 前 16 位>、补传 p.<图 id>，认得回来；乱写的认不出
  *   S2 张数：前后端共用 5 张；老后端没给张数按「有没有图」算
- *   S3 拆派仓只换第一张：拆派仓那几个文件碰都不碰补传的签收图表
+ *   S3 拆派仓只换第一张：不直接碰补传的签收图表，只在换了第一张以后删掉跟它一模一样的补传图
  *   S4 轨迹（客户 / 员工、代理）不再查图那一列、只给编号；单张取的接口按角色核能看哪几票
  *   S5 补传给员工和管理员，作废只给管理员；补传 / 作废都先锁派送单那一行再数张数
  *   S6 尾端派送：选照片能多选、先压小；签收第一张走原来的签收接口、其余走补传；作废按钮只给管理端；满 5 张不出补传
@@ -67,13 +67,18 @@ async function main(): Promise<void> {
     assert.equal(shared.signRoomOf({ signPhotoCount: 3, hasSignImage: true }, "add"), 2);
     assert.equal(shared.signRoomOf({ signPhotoCount: 5, hasSignImage: true }, "add"), 0);
     assert.equal(shared.signRoomOf({ hasSignImage: true }, "add"), 4, "老后端没给张数按一张算");
+    assert.equal(shared.signRoomOf({ signPhotoCount: 0, hasSignImage: true }, "sign"), 5, "不该有的数（有第一张却数成 0 张）也不能放出 6 张");
   });
 
-  await check("S3 拆派仓只换第一张：拆派仓那几个文件碰都不碰补传的签收图表", () => {
+  await check("S3 拆派仓只换第一张：不直接碰补传的签收图表，只在换了第一张以后删掉跟它一模一样的补传图（两条换图的路都要删）", () => {
     for (const f of fs.readdirSync("apps/api/src/modules/chaipai")) {
       const src = read(`apps/api/src/modules/chaipai/${f}`);
-      assert.ok(!/adminLastmileSignPhoto|admin_lastmile_sign_photos|sign-photos/.test(src), `拆派仓的 ${f} 动了补传的签收图`);
+      assert.ok(!/adminLastmileSignPhoto|admin_lastmile_sign_photos/.test(src), `拆派仓的 ${f} 直接碰了补传的签收图表`);
+      assert.ok(!/\b(addSignPhoto|voidSignPhoto|readSignPhoto|signPhotoRefsFor)\b/.test(src), `拆派仓的 ${f} 除了删重复图还动了补传的签收图`);
     }
+    const ev = read("apps/api/src/modules/chaipai/event-routes.ts");
+    assert.match(ev, /await tx\.adminLastmileOrder\.update\(\{ where: \{ id: existing\.id \}, data: fields \}\);\s*\/\/[^\n]*\n\s*if \(rowStatus === "SIGNED" && info\?\.signImageBase64\) await dropExtrasSameAsMain\(tx, existing\.id, info\.signImageBase64\);/, "同车那一行换签收照后没删重复的补传图");
+    assert.match(ev, /if \(info\?\.signImageBase64\) await dropExtrasSameAsMain\(tx, target\.id, info\.signImageBase64\);/, "已签收换签收照后没删重复的补传图");
   });
 
   await check("S4 轨迹（客户 / 员工、代理）不再查图那一列、只给编号；单张取的接口按角色核能看哪几票", () => {
@@ -119,6 +124,12 @@ async function main(): Promise<void> {
     assert.match(voidFn, /mainVersionOf\(cur\.main\) !== ref\.version/, "作废第一张没核编号版本（会作废一张管理员没看过的图）");
     // 补传第一张、作废挪位都保住派送单的更新时间（不然老一趟会变成轨迹里的「最新派送」，Codex 审查第 1 轮）
     assert.equal((helper.match(/updatedAt: cur\.row\.updatedAt/g) ?? []).length, 2, "补传第一张 / 作废挪位没保住更新时间");
+    assert.match(voidFn, /if \(cur\.row\.status !== "SIGNED"\) throw new SignPhotoRuleError\(/, "撤销签收以后还能作废（图要留着等重新签收）");
+    // 签收图的读接口都不许缓存（老的 /admin/lastmile/sign-image 也算，dsh 审查第 1 轮）
+    const paths = read("apps/api/src/modules/admin-ops/sign-photo-paths.ts");
+    for (const pth of ["/client/shipments/sign-photo", "/agent/shipments/sign-photo", "/admin/lastmile/sign-photo", "/admin/lastmile/sign-photos", "/admin/lastmile/sign-image"]) {
+      assert.ok(paths.includes(`"${pth}"`), `${pth} 没写「不许缓存」`);
+    }
     // 签收接口换上来的第一张跟补传的一样：删掉那张补传的（同一张图只存一份）
     assert.match(read("apps/api/src/modules/admin-ops/routes.ts"), /if \(hasSignImage\) await dropExtrasSameAsMain\(tx, own\.id, rawSignImage as string\);/);
     assert.ok((voidFn.match(/cur\.count <= 1/g) ?? []).length === 2, "两条作废的路都要「至少留一张」");
@@ -135,6 +146,9 @@ async function main(): Promise<void> {
     assert.ok(!/files\.slice\(0, room\)|slice\(0, MAX_SIGN_PHOTOS\)/.test(handle), "不许偷偷只传前几张");
     assert.match(w, /const canVoid = props\.canUnsign === true;/, "作废按钮只给管理端");
     assert.match(w, /setSignRoom\(signRoomOf\(order, mode\)\);/, "能选几张没按规则算（撤销签收后重新签收会算错）");
+    // 作废：没看到的那张（加载中 / 没加载出来）点不了；作废回来时弹窗已关或换了别的票，不拉回来（dsh 审查第 1 轮）
+    assert.match(w, /disabled=\{busy \|\| !many \|\| !src \|\| src\.startsWith\("error:"\)\}/, "图还没显示出来就能作废");
+    assert.match(slice(w, "const voidSignPhoto = async", "\n  };\n"), /const open = viewerRef\.current;\s*if \(open && open\.order\.id === order\.id\) \{/, "作废回来不看弹窗还开着哪一票");
     assert.match(w, /disabled=\{props\.busy\} className="is-danger"[\s\S]{0,200}?>删除<\/button>/, "传图 / 作废进行中「删除」没锁");
     assert.match(w, /order\.status === "SIGNED" && signPhotoCountOf\(order\) < MAX_SIGN_PHOTOS && \(/, "满 5 张还出补传按钮");
   });
@@ -200,6 +214,9 @@ async function main(): Promise<void> {
     pending.get("b")!("data:b"); await tick();
     assert.deepEqual([...zoomed!.list()], ["data:a", "data:b"], "后取到的那张大图里翻不到");
     assert.equal(progress, 2, "每取到一张要叫一次 onProgress");
+    // 开着大图时轨迹刷新、b 被作废了：大图里也翻不到 b 了（dsh 审查第 1 轮）
+    ui.update({ refs: ["a"], load, onZoom: () => {} }); await tick();
+    assert.deepEqual([...zoomed!.list()], ["data:a"], "作废的那张大图里还翻得到");
   });
 
   console.log(`\n签收图多张（不连库）：通过 ${passed}，不通过 ${failed}`);
