@@ -346,8 +346,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       // 弹窗还开着这一票：先把这一张拿掉（刷新没成也不会还显示作废的那张），再按新编号重开，已经取到的图留着不重下
       const left = open.refs.filter((r) => r !== ref);
       const keep = Object.fromEntries(Object.entries(open.srcs).filter(([r]) => r !== ref));
-      // 按「现在正在看第几张」重开：等作废那一会儿管理员可能翻到了别的张（dsh 审查第 2 轮）
-      const nextIndex = Math.max(0, Math.min(open.index, left.length - 1));
+      // 按「现在正在看的那一张」重开：等作废那一会儿管理员可能用键盘翻到了别的张；前面的拿掉以后位置会往前挪，
+      // 所以按编号找它的新位置，找不到（看的就是作废的那张）再按位置收拢（dsh 审查第 2、3 轮）
+      const viewing = open.refs[open.index];
+      const stillThere = left.indexOf(viewing);
+      const nextIndex = stillThere >= 0 ? stillThere : Math.max(0, Math.min(open.index, left.length - 1));
       setViewer(left.length === 0 ? null : { ...open, refs: left, index: nextIndex });
       void openSignImage(order, nextIndex, keep);
     }
