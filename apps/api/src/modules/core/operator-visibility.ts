@@ -78,6 +78,8 @@ export const OPERATOR_IDENTITY_FIELDS = [
   // 尾货客户上传（2026-12-18 第 99 轮）：ClearanceProductRevision 谁提交的改动（卖家本人，员工接口不下发）、
   // ClearanceSellerSettlement 谁标的「已转卖家」、ClearanceReport 谁处理的举报。接口逐字段下发、只给超管（员工只拿到「是不是我」），这里登记兜底
   "submittedBy", "transferredBy", "handledBy",
+  // AdminLastmileSignPhoto 补传的签收图：谁传的、谁作废的（2026-12-24 签收图多张；谁传的 / 谁作废的账号走上面的 uploadedBy / voidedBy）。接口不下发，这里登记兜底
+  "uploadedByName", "voidedByName",
   // SourcingQuote 货源报价单的确认、收款和各步跟单操作人
   "confirmedBy", "depositPaidBy", "orderedBy", "producingBy",
   "leftFactoryBy", "inWarehouseBy", "shippedBy", "balancePaidBy",

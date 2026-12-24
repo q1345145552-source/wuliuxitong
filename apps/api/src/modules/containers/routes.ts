@@ -36,6 +36,7 @@ import { canTransitLoose } from "../shipments/routes";
 import { RELEASE_STATUSES, heldMessage, loadCandidates, logHeldAfterCommit, splitHeldForBatch, type GateResult } from "../finance2-holds/gate";
 import { finance2HoldsConfig } from "../finance2-holds/config";
 import { BusinessError } from "../core/business-error";
+import { parseSignPhotoRef, readSignPhoto, signPhotoRefsFor } from "../admin-ops/sign-photos";
 // 柜子状态流程的唯一定义处，别在本文件里再抄一份
 import {
   CONTAINER_STATUS_FLOW,
@@ -1575,9 +1576,15 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
 
     const totalVolume = shipment.volumeM3 ? decToNumber(shipment.volumeM3) : 0;
 
+    // 签收图多张（2026-12-24）起不再把图塞进轨迹返回（客户弹窗每 10 秒刷新一次），只给编号 signPhotos，
+    // 图走下面 /client/shipments/sign-photo 单张取 —— 所以这里明着写 select，不读图片那一列
+    const LASTMILE_TRACK_SELECT = {
+      id: true, updatedAt: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true,
+    } as const;
     const lastmileOrder = await prisma.adminLastmileOrder.findFirst({
       where: { shipmentId: shipment.id },
       orderBy: { updatedAt: "desc" },
+      select: LASTMILE_TRACK_SELECT,
     });
 
     const childShipments = shipment.parentTrackingNo
@@ -1612,24 +1619,26 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
           where: { shipmentId: { in: childShipments.map((cs) => cs.id) } },
           orderBy: { updatedAt: "desc" },
           // 只要下面 formatLastmile 用到的几列（上线自检也要求列表查询明着写 select，2026-09-28 分支审查）
-          select: {
-            shipmentId: true, carrierName: true, driverName: true, licensePlate: true,
-            phoneNumber: true, signImageBase64: true, status: true,
-          },
+          select: { shipmentId: true, ...LASTMILE_TRACK_SELECT },
         })
       : [];
     const childLastmileByShipment = new Map<string, (typeof childLastmileRows)[number]>();
     for (const row of childLastmileRows) {
       if (!childLastmileByShipment.has(row.shipmentId)) childLastmileByShipment.set(row.shipmentId, row);
     }
-    const formatLastmile = (lm: (typeof childLastmileRows)[number] | null | undefined) =>
+    // 弹窗上显示的那几张派送单（父单自己的 + 每张子单最新那张）的签收图编号：第一张在前，补传的按先后
+    const signPhotoRefs = await signPhotoRefsFor(prisma, auth.companyId, [
+      ...(lastmileOrder ? [lastmileOrder] : []),
+      ...childLastmileByShipment.values(),
+    ]);
+    const formatLastmile = (lm: { id: string; carrierName: string; driverName: string | null; licensePlate: string | null; phoneNumber: string | null; status: string } | null | undefined) =>
       lm
         ? {
             carrierName: lm.carrierName,
             driverName: lm.driverName,
             licensePlate: lm.licensePlate,
             phoneNumber: lm.phoneNumber,
-            signImageBase64: lm.signImageBase64 ? `data:image/jpeg;base64,${lm.signImageBase64}` : null,
+            signPhotos: signPhotoRefs.get(lm.id) ?? [],
             status: lm.status,
           }
         : null;
@@ -1814,5 +1823,34 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       updatedAt: shipment.updatedAt.toISOString(),
       lastmile: formatLastmile(lastmileOrder),
     });
+  });
+
+  /**
+   * 轨迹弹窗里的签收图单张取（2026-12-24 签收图多张，规则见 admin-ops/sign-photos.ts）。
+   * 能看哪几票跟上面 /client/shipments/track 一样：同公司；客户只能看自己的单（弹窗打开的那票 + 它的子单）。
+   * trackingNo 是弹窗打开的那票，ref 是轨迹接口给的编号。查不到、不是自己的、作废了，一律 404（不分是哪种，免得探出别人有没有这票）。
+   */
+  app.get("/client/shipments/sign-photo", async (req, res) => {
+    const auth = requireRole(req, res, ["client", "staff", "admin"]);
+    if (!auth) return;
+    const trackingNo = typeof req.query?.trackingNo === "string" ? req.query.trackingNo.trim() : "";
+    const ref = parseSignPhotoRef(req.query?.ref);
+    if (!trackingNo || !ref) { fail(res, 400, "BAD_REQUEST", "trackingNo 和 ref 为必填"); return; }
+    // 客户：父单、子单都要是自己的单（子单也叠这个条件，历史脏数据里挂在别家订单上的子单不给）
+    const own = auth.role === "client" ? { order: { clientId: auth.userId } } : {};
+    const shipment = await prisma.shipment.findFirst({
+      where: { trackingNo, companyId: auth.companyId, ...own },
+      select: { id: true, trackingNo: true, parentTrackingNo: true },
+    });
+    if (!shipment) { fail(res, 404, "NOT_FOUND", "签收图不存在"); return; }
+    const children = shipment.parentTrackingNo
+      ? []
+      : await prisma.shipment.findMany({
+          where: { parentTrackingNo: shipment.trackingNo, companyId: auth.companyId, ...own },
+          select: { id: true },
+        });
+    const photo = await readSignPhoto(prisma, auth.companyId, ref, [shipment.id, ...children.map((c) => c.id)]);
+    if (!photo) { fail(res, 404, "NOT_FOUND", "签收图不存在"); return; }
+    ok(res, photo);
   });
 }

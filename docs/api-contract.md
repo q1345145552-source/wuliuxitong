@@ -1306,3 +1306,33 @@
 - 要确认时：`409 VALIDATION_ERROR`，`data = { sanityConfirm: true, sanityLabel?, sanityIssues: [{ code, value, limit, itemName? }], sanityKey }`，一个字不写（事务整个回滚）。code：`VOLUME_HIGH` / `DENSITY_HIGH` / `DENSITY_LOW` / `PIECE_WEIGHT_HIGH` / `CONTAINER_VOLUME_HIGH`。message 写给没刷新的老页面看（「刷新页面后再保存」）。例外（原有行为，Codex 终审提的）：建单 / 改号前的 `followStaleArrivalNoticeHolding()`（把「转过却没跟上号」的老到货通知修成新号）在保存事务之前、自己一个小事务里做，保存被 409 时它不回滚 —— 幂等的老数据纠正，别的报错（号已存在等）原来也一样。
 - 确认后重发：请求体原样加 `sanityAck: <sanityKey>`（指纹 = 各项 code:值，不带品名）；跟后端现算的指纹一样才存，存的同一个事务里写一条 `data_sanity_confirmations`（谁 / 角色 / 名字 / 时间 / 哪张单或哪个柜 / 当时的提醒 / 从哪个入口）。带了对的确认就记，哪怕数跟库里一样（第二个确认人也留痕）。确认人名字只给超管（已登记进 operator-visibility）。
 - 前台：全站请求口子（`services/core-api.ts` 的 fetchWithSession、手机 app 的 requestMobileApi）碰到这个 409 自动弹框（`modules/data-sanity/`，中文；`<html lang>` 是 th / en 时泰文 / 英文），点「我核对过，确实是这个数」带 sanityAck 重发一次（重发自己 60 秒计时）；点「回去改」不存。批量导入逐票弹。
+
+## 41. 签收图多张（2026-12-24 老板「改」，本地分支 `liuyujiang2005-spec/multi-sign-photos`，未发布）
+
+规则只有一份：`apps/api/src/modules/admin-ops/sign-photos.ts`，张数上限 `packages/shared-types/sign-photos.ts` 的 `MAX_SIGN_PHOTOS = 5`（前后端共用）。
+
+- 存法：
+  - 第一张还在 `admin_lastmile_orders.sign_product_image_base64`。签收时选的第一张、重新签收、拆派仓自动签收都只换它。
+  - 补传的进新表 `admin_lastmile_sign_photos`（迁移 `20261229_lastmile_sign_photos`，12 列）：生图 bytea；作废记 `voided_at / voided_by / voided_by_name`，不真删；派送单行删了跟着删。
+  - 两边不存同一张。
+- 轨迹（`GET /client/shipments/track`、`GET /agent/shipments/track`）：
+  - `lastmile`（父单、每张子单各一份）不再有 `signImageBase64`，改成 `signPhotos: string[]` 编号，第一张在前。
+  - 编号格式：第一张 `m.<派送单行 id>.<行更新时间毫秒>`，换图版本就变；补传的 `p.<图 id>`。
+- 单张取：
+  - `GET /client/shipments/sign-photo?trackingNo=&ref=`（客户 / 员工 / 管理员）、`GET /agent/shipments/sign-photo?trackingNo=&ref=`（代理），返回 `{ mime, base64 }`。
+  - 能看哪几票跟轨迹一样：`trackingNo` 那票加它的子单。客户只认自己的单（子单也叠这个条件），代理只认名下客户的。
+  - 查不到、别人的、作废的，一律 `404`。`ref` 认不出 `400`。
+- 尾端派送：
+  - `GET /admin/lastmile/sign-photos?id=`（员工 / 管理员）：返回 `{ refs, max, status }`。
+  - `GET /admin/lastmile/sign-photo?id=&ref=`：返回 `{ mime, base64 }`，只认这一行的图。
+  - 派送单列表每行多 `signPhotoCount`（第一张加上没作废的补传）。
+  - 老的 `GET /admin/lastmile/sign-image` 照旧只给第一张，留给老页面。
+- `POST /admin/lastmile/sign-photos` `{ id, imageBase64 }`（员工 / 管理员）：
+  - 只给已签收的行，否则 `400`。满 5 张 `400`；不是图、超大 `400`（跟签收同一套检查）；派送单不存在或是别家的 `404`。
+  - 签收了却没有图的老行，补的第一张放回老那一列。
+  - 成功返回 `{ count, max }`。
+- `POST /admin/lastmile/sign-photos/void` `{ id, ref }`（只给管理员，员工 `403`）：
+  - 只剩一张 `400`；不在这一行或已作废 `404`。
+  - 作废第一张：编号里的版本要等于这一行现在的更新时间，不然 `409`（图刚被换过）。然后最早那张补传的挪上去当第一张，原图挪进新表留底（`was_main = true`）。
+- 补传、作废都先 `FOR UPDATE` 锁派送单那一行，锁后重读再数。
+- 测试：`test:sign-photos-multi`（不连库 8 项，含轨迹弹窗小图组件真跑）、`test:sign-photos-multi-db`（真库 16 项）。

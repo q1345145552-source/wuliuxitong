@@ -28,6 +28,8 @@ export type LastmileOrderItem = {
   phoneNumber?: string | null;
   deliveryDate?: string | null;
   hasSignImage?: boolean;
+  /** 现在有效的签收图张数（2026-12-24 签收图多张；第一张 + 补传没作废的） */
+  signPhotoCount?: number;
   status: string;
   updatedAt?: string;
 };

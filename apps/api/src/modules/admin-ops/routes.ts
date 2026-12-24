@@ -19,6 +19,10 @@ import { LASTMILE_DISPATCHABLE_STATUSES } from "../../../../../packages/shared-t
 import { BusinessError } from "../core/business-error";
 import { UPLOAD_IMAGE_MAX_BASE64, uploadTooLargeMessage } from "../core/upload-limit";
 import { sniffImageBase64 } from "../core/image-sniff";
+import {
+  MAX_SIGN_PHOTOS, SignPhotoRuleError, addSignPhoto, checkSignImageBase64, parseSignPhotoRef,
+  readSignPhoto, signPhotoCountsFor, signPhotoRefsFor, voidSignPhoto,
+} from "./sign-photos";
 
 /** 同一票货重复进派送单时抛这个，调用方转成 400 而不是 500 */
 class LastmileConflictError extends Error {
@@ -266,6 +270,8 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
         select: { id: true },
       })).map((r) => r.id),
     );
+    // 签收图多张（2026-12-24）：每行现在有效几张（第一张 + 补传没作废的），只数不读图
+    const photoCounts = await signPhotoCountsFor(prisma, auth.companyId, rows.map((r) => r.id), withImageIds);
     ok(res, {
       items: rows.map((item) => {
         const order = item.shipment?.order;
@@ -292,6 +298,7 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
           phoneNumber: item.phoneNumber,
           // 只告诉前端「有没有图」，图本身走 /admin/lastmile/sign-image 单张取
           hasSignImage: withImageIds.has(item.id),
+          signPhotoCount: photoCounts.get(item.id) ?? 0,
           status: item.status,
           updatedAt: item.updatedAt.toISOString(),
         };
@@ -581,6 +588,77 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       return;
     }
     ok(res, { signImageBase64: row.signImageBase64 || null });
+  });
+
+  /* ===== 签收图多张（2026-12-24，规则见 ./sign-photos.ts）=====
+     上面 /admin/lastmile/sign-image 只给第一张，留给上线那一刻还开着的老页面；新页面走下面这几个。 */
+
+  // 这一行现在有效的签收图编号（第一张在前），图走 /admin/lastmile/sign-photo 单张取
+  app.get("/admin/lastmile/sign-photos", async (req, res) => {
+    const auth = requireRole(req, res, ["staff", "admin"]);
+    if (!auth) return;
+    const id = typeof req.query?.id === "string" ? req.query.id.trim() : "";
+    if (!id) { fail(res, 400, "BAD_REQUEST", "id 为必填"); return; }
+    const row = await prisma.adminLastmileOrder.findFirst({
+      where: { id, companyId: auth.companyId },
+      select: { id: true, status: true, updatedAt: true },
+    });
+    if (!row) { fail(res, 404, "NOT_FOUND", "派送单不存在"); return; }
+    const refs = (await signPhotoRefsFor(prisma, auth.companyId, [row])).get(row.id) ?? [];
+    ok(res, { refs, max: MAX_SIGN_PHOTOS, status: row.status });
+  });
+
+  // 单张取（只认这一行的图；作废的不给）
+  app.get("/admin/lastmile/sign-photo", async (req, res) => {
+    const auth = requireRole(req, res, ["staff", "admin"]);
+    if (!auth) return;
+    const id = typeof req.query?.id === "string" ? req.query.id.trim() : "";
+    const ref = parseSignPhotoRef(req.query?.ref);
+    if (!id || !ref) { fail(res, 400, "BAD_REQUEST", "id 和 ref 为必填"); return; }
+    const row = await prisma.adminLastmileOrder.findFirst({
+      where: { id, companyId: auth.companyId },
+      select: { shipmentId: true },
+    });
+    const photo = row ? await readSignPhoto(prisma, auth.companyId, ref, [row.shipmentId], id) : null;
+    if (!photo) { fail(res, 404, "NOT_FOUND", "这张签收图不在了（可能刚被作废），请关掉重新打开"); return; }
+    ok(res, photo);
+  });
+
+  // 补传一张：只给已签收的行，每票最多 5 张（员工、管理员都能传）
+  app.post("/admin/lastmile/sign-photos", async (req, res) => {
+    const auth = requireRole(req, res, ["staff", "admin"]);
+    if (!auth) return;
+    const body = (req.body ?? {}) as { id?: unknown; imageBase64?: unknown };
+    const id = typeof body.id === "string" ? body.id.trim() : "";
+    if (!id) { fail(res, 400, "BAD_REQUEST", "id 为必填"); return; }
+    const image = checkSignImageBase64(body.imageBase64);
+    if (!image.ok) { fail(res, 400, "VALIDATION_ERROR", image.message); return; }
+    try {
+      const result = await addSignPhoto(auth.companyId, id, image, { userId: auth.userId, userName: auth.name ?? "" });
+      if (!result) { fail(res, 404, "NOT_FOUND", "派送单不存在"); return; }
+      ok(res, { count: result.count, max: MAX_SIGN_PHOTOS });
+    } catch (e) {
+      if (e instanceof SignPhotoRuleError) { fail(res, e.status, e.status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR", e.message); return; }
+      throw e;
+    }
+  });
+
+  // 作废一张：只给管理员；不真删、记下谁什么时候；至少留一张
+  app.post("/admin/lastmile/sign-photos/void", async (req, res) => {
+    const auth = requireRole(req, res, ["admin"]);
+    if (!auth) return;
+    const body = (req.body ?? {}) as { id?: unknown; ref?: unknown };
+    const id = typeof body.id === "string" ? body.id.trim() : "";
+    const ref = parseSignPhotoRef(body.ref);
+    if (!id || !ref) { fail(res, 400, "BAD_REQUEST", "id 和 ref 为必填"); return; }
+    try {
+      const result = await voidSignPhoto(auth.companyId, id, ref, { userId: auth.userId, userName: auth.name ?? "" });
+      if (!result) { fail(res, 404, "NOT_FOUND", "派送单不存在"); return; }
+      ok(res, { count: result.count, max: MAX_SIGN_PHOTOS });
+    } catch (e) {
+      if (e instanceof SignPhotoRuleError) { fail(res, e.status, e.status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR", e.message); return; }
+      throw e;
+    }
   });
 
   app.post("/admin/lastmile/orders", async (req, res) => {

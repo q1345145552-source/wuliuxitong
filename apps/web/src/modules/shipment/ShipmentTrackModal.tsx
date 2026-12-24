@@ -3,6 +3,7 @@
 import { getOptionalSession } from "../../auth/auth-session";
 import { subscribeRealtime } from "../../services/realtime";
 import { watchTracking } from "./watch-tracking";
+import { SignPhotoStrip, type SignPhotoLoader } from "./SignPhotoStrip";
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 import { authHeaders, apiBaseUrl, apiRequest, parseApiResponse, fetchWithSession as fetch } from "../../services/core-api";
@@ -60,7 +61,8 @@ interface LastmileInfo {
   driverName?: string | null;
   licensePlate?: string | null;
   phoneNumber?: string | null;
-  signImageBase64?: string | null;
+  /** 签收图编号（2026-12-24 签收图多张）：第一张在前；图按编号单张取，见 SignPhotoStrip */
+  signPhotos?: string[];
   status: string;
 }
 
@@ -333,9 +335,30 @@ function TimelineNode({ item, isLast, isChild, index, tabTrackingNo, hideOperato
   );
 }
 
-function TrackContent({ data, onReload }: { data: TrackData; onReload?: () => void }) {
+function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; onReload?: () => void; signPhotoEndpoint: SignPhotoEndpoint }) {
   const [activeNo, setActiveNo] = useState(data.trackingNo);
-  const [zoomImage, setZoomImage] = useState<string | null>(null);
+  // 大图：一组图 + 现在看第几张（签收图多张时能左右翻，2026-12-24）
+  const [zoom, setZoom] = useState<{ srcs: string[]; index: number } | null>(null);
+  const zoomCount = zoom?.srcs.length ?? 0;
+  useEffect(() => {
+    if (!zoomCount) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setZoom(null);
+      else if (e.key === "ArrowLeft") setZoom((z) => (z && z.srcs.length > 1 ? { ...z, index: (z.index - 1 + z.srcs.length) % z.srcs.length } : z));
+      else if (e.key === "ArrowRight") setZoom((z) => (z && z.srcs.length > 1 ? { ...z, index: (z.index + 1) % z.srcs.length } : z));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoomCount]);
+  // 签收图按编号单张取（谁能看哪票，后端按轨迹那一套核：客户只能取自己的、代理只能取名下的）
+  const loadSignPhoto: SignPhotoLoader = async (ref, signal) => {
+    const res = await fetch(
+      `${apiBaseUrl()}${signPhotoEndpoint}?trackingNo=${encodeURIComponent(data.trackingNo)}&ref=${encodeURIComponent(ref)}`,
+      { headers: { ...authHeaders() }, cache: "no-store", signal },
+    );
+    const body = await parseApiResponse<{ mime: string; base64: string }>(res);
+    return `data:${body.mime};base64,${body.base64}`;
+  };
   const [deletingId, setDeletingId] = useState<string | null>(null);
   // 管理员：这票货删过的记录（2026-09-17 推进账本，删之前后端存了底，能原样恢复）
   const [deletedLogs, setDeletedLogs] = useState<DeletedLogItem[] | null>(null);
@@ -477,23 +500,18 @@ function TrackContent({ data, onReload }: { data: TrackData; onReload?: () => vo
           {tab.lastmile.licensePlate ? <div>车牌：{tab.lastmile.licensePlate}</div> : null}
           {tab.lastmile.phoneNumber ? <div>电话：{tab.lastmile.phoneNumber}</div> : null}
           <div>状态：{tab.lastmile.status === "SIGNED" ? "已签收" : " 派送中"}</div>
-          {tab.lastmile.signImageBase64 ? (
-            <div style={{ marginTop: 6 }}>
-              <img
-                src={tab.lastmile.signImageBase64}
-                alt="签收凭证"
-                onClick={() => setZoomImage(tab.lastmile!.signImageBase64!)}
-                title="点击查看大图"
-                style={{ maxWidth: 200, maxHeight: 200, borderRadius: 6, border: "1px solid var(--l-soft)", cursor: "zoom-in", display: "block" }}
-              />
-              <div style={{ fontSize: 12, color: "var(--t-faint)", marginTop: 3 }}>点击查看大图</div>
-            </div>
-          ) : null}
+          {/* 签收图（2026-12-24 起可以多张）：按页签各取各的，key 带单号，切页签不串图 */}
+          <SignPhotoStrip
+            key={tab.trackingNo}
+            refs={tab.lastmile.signPhotos ?? []}
+            load={loadSignPhoto}
+            onZoom={(srcs, index) => setZoom({ srcs, index })}
+          />
         </div>
       ) : null}
 
       {/* 拆派仓的派送照片（2026-10-12）：只给员工 / 管理员看（老板第 256 条），按页签各查各的；没经过拆派仓的票整块不显示 */}
-      {canEditTimeline ? <ChaipaiPhotos key={tab.trackingNo} trackingNo={tab.trackingNo} onZoom={setZoomImage} /> : null}
+      {canEditTimeline ? <ChaipaiPhotos key={tab.trackingNo} trackingNo={tab.trackingNo} onZoom={(src) => setZoom({ srcs: [src], index: 0 })} /> : null}
 
       {/* 产品信息 */}
       <div style={{ marginBottom: 14, fontSize: 13, color: "var(--t-muted)" }}>
@@ -629,10 +647,10 @@ function TrackContent({ data, onReload }: { data: TrackData; onReload?: () => vo
         </div>
       ) : null}
 
-      {/* 大图查看：点图片放大，点任意处关闭 */}
-      {zoomImage ? (
+      {/* 大图查看：点图片放大，点任意处关闭；几张图时左右翻（按钮、键盘左右键都行） */}
+      {zoom ? (
         <div
-          onClick={() => setZoomImage(null)}
+          onClick={() => setZoom(null)}
           style={{
             position: "fixed",
             inset: 0,
@@ -645,8 +663,25 @@ function TrackContent({ data, onReload }: { data: TrackData; onReload?: () => vo
             cursor: "zoom-out",
           }}
         >
-          <img src={zoomImage} alt="查看大图" style={{ maxWidth: "100%", maxHeight: "100%", borderRadius: 8 }} />
+          <img src={zoom.srcs[zoom.index]} alt={zoomCount > 1 ? `查看大图 第 ${zoom.index + 1} 张` : "查看大图"} style={{ maxWidth: "100%", maxHeight: "100%", borderRadius: 8 }} />
           <div style={{ position: "absolute", top: 16, right: 20, color: "var(--white)", fontSize: 28, lineHeight: 1 }}>×</div>
+          {zoomCount > 1 ? (
+            <>
+              <div style={{ position: "absolute", top: 18, left: 20, color: "var(--white)", fontSize: 14 }}>第 {zoom.index + 1} / {zoomCount} 张</div>
+              <button
+                type="button"
+                aria-label="上一张"
+                onClick={(e) => { e.stopPropagation(); setZoom({ ...zoom, index: (zoom.index - 1 + zoomCount) % zoomCount }); }}
+                style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", width: 44, height: 64, border: "none", borderRadius: 8, background: "rgba(255,255,255,0.18)", color: "var(--white)", fontSize: 30, cursor: "pointer" }}
+              >‹</button>
+              <button
+                type="button"
+                aria-label="下一张"
+                onClick={(e) => { e.stopPropagation(); setZoom({ ...zoom, index: (zoom.index + 1) % zoomCount }); }}
+                style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", width: 44, height: 64, border: "none", borderRadius: 8, background: "rgba(255,255,255,0.18)", color: "var(--white)", fontSize: 30, cursor: "pointer" }}
+              >›</button>
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -666,6 +701,9 @@ export type ShipmentTrackTarget =
 export interface ShipmentTrackOptions {
   endpoint?: "/client/shipments/track" | "/agent/shipments/track";
 }
+
+/** 签收图单张取的接口跟着轨迹接口走：代理令牌打 /client/* 会被服务端统一闸 403 */
+type SignPhotoEndpoint = "/client/shipments/sign-photo" | "/agent/shipments/sign-photo";
 
 function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/track" }: { target: ShipmentTrackTarget; onClose: () => void; endpoint?: ShipmentTrackOptions["endpoint"] }) {
   const { trackingNo, shipmentId } = target;
@@ -826,7 +864,7 @@ function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/tra
               <div style={{ fontSize: 12, color: "var(--t-faint)" }}>货物状态更新后将显示在这里</div>
             </div>
           ) : (
-            <TrackContent data={data} onReload={load} />
+            <TrackContent data={data} onReload={load} signPhotoEndpoint={endpoint === "/agent/shipments/track" ? "/agent/shipments/sign-photo" : "/client/shipments/sign-photo"} />
           )}
         </div>
       </div>

@@ -33,6 +33,7 @@ import { loadOrderTotalMetrics } from "../shipments/total-metrics";
 import { loadPartialAhead } from "../shipments/partial-status";
 import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import { classifyStatusGroup, matchesShipmentListFilter, partialAheadStatus } from "../../../../../packages/shared-types/shipment-status";
+import { parseSignPhotoRef, readSignPhoto, signPhotoRefsFor } from "../admin-ops/sign-photos";
 import {
   ADDRESS_NEEDED_PLAN_STATUSES,
   UNPAID_PREALERT_STATUSES,
@@ -701,7 +702,8 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
     ]);
 
     // 派送单一车拉多家的货：只取这张运单自己那一行，派送单号（能串到别人）不给
-    const LASTMILE_SELECT = { carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, signImageBase64: true, status: true } as const;
+    // 签收图多张（2026-12-24）起图不塞进轨迹返回，只给编号 signPhotos，图走 /agent/shipments/sign-photo 单张取（跟客户那边一样）
+    const LASTMILE_SELECT = { id: true, updatedAt: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true } as const;
     const lastmile = await prisma.adminLastmileOrder.findFirst({
       where: { shipmentId: shipment.id, companyId: auth.companyId },
       orderBy: { updatedAt: "desc" },
@@ -720,14 +722,18 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
     for (const row of childLastmileRows) {
       if (!childLastmileByShipment.has(row.shipmentId)) childLastmileByShipment.set(row.shipmentId, row);
     }
-    const formatLastmile = (lm: { carrierName: string; driverName: string | null; licensePlate: string | null; phoneNumber: string | null; signImageBase64: string | null; status: string } | null | undefined) =>
+    const signPhotoRefs = await signPhotoRefsFor(prisma, auth.companyId, [
+      ...(lastmile ? [lastmile] : []),
+      ...childLastmileByShipment.values(),
+    ]);
+    const formatLastmile = (lm: { id: string; carrierName: string; driverName: string | null; licensePlate: string | null; phoneNumber: string | null; status: string } | null | undefined) =>
       lm
         ? {
             carrierName: lm.carrierName,
             driverName: lm.driverName,
             licensePlate: lm.licensePlate,
             phoneNumber: lm.phoneNumber,
-            signImageBase64: lm.signImageBase64 ? `data:image/jpeg;base64,${lm.signImageBase64}` : null,
+            signPhotos: signPhotoRefs.get(lm.id) ?? [],
             status: lm.status,
           }
         : null;
@@ -799,6 +805,42 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
       createdAt: shipment.createdAt.toISOString(),
       updatedAt: shipment.updatedAt.toISOString(),
     });
+  });
+
+  /* ===== 轨迹弹窗里的签收图单张取（2026-12-24 签收图多张，规则见 admin-ops/sign-photos.ts）=====
+     能看哪几票跟上面轨迹一样：名下客户的单（弹窗打开的那票 + 它的子单，子单也叠名下条件）。别家的、不存在的、作废的一律同一条 404 */
+  app.get("/agent/shipments/sign-photo", async (req, res) => {
+    const auth = requireAgent(req, res);
+    if (!auth) return;
+    const trackingNo = queryText(req, "trackingNo", 100);
+    const ref = parseSignPhotoRef(req.query.ref);
+    if (!trackingNo || !ref) {
+      fail(res, 400, "BAD_REQUEST", "trackingNo 和 ref 为必填");
+      return;
+    }
+    const clientIds = (await loadAgentClients(auth)).map((c) => c.id);
+    if (clientIds.length === 0) {
+      fail(res, 404, "NOT_FOUND", `签收图${NOT_FOUND}`);
+      return;
+    }
+    const own = { companyId: auth.companyId, order: { companyId: auth.companyId, clientId: { in: clientIds } } };
+    const shipment = await prisma.shipment.findFirst({
+      where: { trackingNo, ...own },
+      select: { id: true, trackingNo: true, parentTrackingNo: true },
+    });
+    if (!shipment) {
+      fail(res, 404, "NOT_FOUND", `签收图${NOT_FOUND}`);
+      return;
+    }
+    const children = shipment.parentTrackingNo
+      ? []
+      : await prisma.shipment.findMany({ where: { parentTrackingNo: shipment.trackingNo, ...own }, select: { id: true } });
+    const photo = await readSignPhoto(prisma, auth.companyId, ref, [shipment.id, ...children.map((c) => c.id)]);
+    if (!photo) {
+      fail(res, 404, "NOT_FOUND", `签收图${NOT_FOUND}`);
+      return;
+    }
+    ok(res, photo);
   });
 
   /* ===== 仓库版集货：柜列表（3.2 / 3.3）。只列名下客户所在的柜，每个柜只带名下客户那几行 ===== */

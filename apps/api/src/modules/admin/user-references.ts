@@ -139,6 +139,9 @@ export const USER_REFERENCE_COLUMNS: ReadonlyArray<readonly [table: string, colu
   ["customs_sheet_revisions", "author_id"],
   // 录入数不正常提醒（2026-12-22）：谁点了「我核对过，确实是这个数」
   ["data_sanity_confirmations", "actor_id"],
+  // 签收图多张（2026-12-24）：谁补传的、谁作废的
+  ["admin_lastmile_sign_photos", "uploaded_by"],
+  ["admin_lastmile_sign_photos", "voided_by"],
 ];
 
 /** 大段文字 / JSON 里出现过 "号"（带双引号，跟 JSON.stringify 一样）就算用过 */

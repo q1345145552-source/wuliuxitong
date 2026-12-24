@@ -5,6 +5,8 @@ import { apiBaseUrl, authHeaders, parseApiResponse, fetchWithSession as fetch } 
 import { openShipmentTrack } from "../shipment/ShipmentTrackModal";
 import { Finance2HoldPanel } from "../../components/finance2/Finance2HoldPanel";
 import { createRequestGate } from "../shared/request-gate";
+import { compressImageForUpload } from "../shared/image-compress";
+import { MAX_SIGN_PHOTOS, signPhotoCountOf } from "../../../../../packages/shared-types/sign-photos";
 import { downloadLastmileCustomerWorkbook } from "./exportDispatchWorkbooks";
 import type { LastmileOrderItem, LastmileShipmentOption, LastmileWdGroup } from "./types";
 import {
@@ -60,8 +62,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   const [deliveryDate, setDeliveryDate] = useState("");
   const [appendTarget, setAppendTarget] = useState("");
   const [signTargetId, setSignTargetId] = useState("");
-  /** 2026-09-01 竞态全扫：凭证弹窗带上是哪一票的单号，看图的人才知道自己在看谁的凭证 */
-  const [previewImage, setPreviewImage] = useState<{ src: string; label: string } | null>(null);
+  /** 「看凭证」：哪一票（标题带单号，看图的人知道自己在看谁的凭证，2026-09-01）+ 图编号 + 现在看第几张 + 取到的图（2026-12-24 起可以多张） */
+  const [viewer, setViewer] = useState<{ order: LastmileOrderItem; refs: string[]; index: number; srcs: Record<string, string> } | null>(null);
+  /** 这次选照片是「上传签收」还是「补传签收图」、最多能选几张（2026-12-24） */
+  const [signMode, setSignMode] = useState<"sign" | "add">("sign");
+  const [signRoom, setSignRoom] = useState(MAX_SIGN_PHOTOS);
   const [orderSearch, setOrderSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<LastmileStatusFilter>("all");
   const [busy, setBusy] = useState(false);
@@ -230,74 +235,182 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     requestAnimationFrame(() => workspaceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
 
-  /** 2026-09-01 竞态全扫：快速点两票「看凭证」，先点那票的图后到会盖掉后点那票的 ——
+  /** 「看凭证」（2026-12-24 起一票能有好几张签收图）：先要这一票的图编号，再一张张取、能左右翻。
+      2026-09-01 竞态全扫：快速点两票「看凭证」，先点那票的图后到会盖掉后点那票的 ——
       领号验号，只让最后一次点击的凭证落地；报错也只认最后一次。 */
   const signImageGate = useRef(createRequestGate()).current;
-  const openSignImage = async (order: LastmileOrderItem) => {
+  const openSignImage = async (order: LastmileOrderItem, startIndex = 0) => {
     const ticket = signImageGate.begin();
     const label = order.trackingNo || order.shipmentId;
+    let refs: string[] = [];
     try {
-      const response = await fetch(`${apiBaseUrl()}/admin/lastmile/sign-image?id=${encodeURIComponent(order.id)}`, {
+      const listResponse = await fetch(`${apiBaseUrl()}/admin/lastmile/sign-photos?id=${encodeURIComponent(order.id)}`, {
         headers: authHeaders(),
       });
-      const data = await parseApiResponse<{ signImageBase64?: string }>(response);
+      const list = await parseApiResponse<{ refs?: string[] }>(listResponse);
       if (!signImageGate.isCurrent(ticket)) return; // 用户已点了别票，旧图不许盖新图
-      if (data.signImageBase64) setPreviewImage({ src: `data:image/jpeg;base64,${data.signImageBase64}`, label });
-      else props.onToast(`运单 ${label} 没有签收凭证`);
+        refs = list.refs ?? [];
+      if (refs.length === 0) {
+        setViewer(null);
+        props.onToast(`运单 ${label} 没有签收凭证`);
+        return;
+      }
+      setViewer({ order, refs, index: Math.min(Math.max(0, startIndex), refs.length - 1), srcs: {} });
     } catch (error) {
       if (!signImageGate.isCurrent(ticket)) return; // 旧请求的报错也不弹
       props.onToast(error instanceof Error ? error.message : `运单 ${label} 签收凭证加载失败`);
+      return;
+    }
+    // 一张张取（最多 5 张），取到一张显示一张；某一张取不到就在那一张上写明，别的照常
+    for (const ref of refs) {
+      if (!signImageGate.isCurrent(ticket)) return;
+      const src = await loadViewerPhoto(order.id, ref);
+      if (!signImageGate.isCurrent(ticket)) return;
+      setViewer((cur) => (cur && cur.order.id === order.id ? { ...cur, srcs: { ...cur.srcs, [ref]: src } } : cur));
     }
   };
+  /** 取一张凭证：取到给 data: 地址，取不到给 "error:原因"（弹窗那一张上写出来） */
+  const loadViewerPhoto = async (lastmileId: string, ref: string): Promise<string> => {
+    try {
+      const response = await fetch(
+        `${apiBaseUrl()}/admin/lastmile/sign-photo?id=${encodeURIComponent(lastmileId)}&ref=${encodeURIComponent(ref)}`,
+        { headers: authHeaders() },
+      );
+      const photo = await parseApiResponse<{ mime: string; base64: string }>(response);
+      return `data:${photo.mime};base64,${photo.base64}`;
+    } catch (error) {
+      return `error:${error instanceof Error ? error.message : "这张签收图没加载出来"}`;
+    }
+  };
+  const closeViewer = () => {
+    signImageGate.begin(); // 还在取的图不再落地
+    setViewer(null);
+  };
+  const viewerCount = viewer?.refs.length ?? 0;
+  useEffect(() => {
+    if (!viewerCount) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { signImageGate.begin(); setViewer(null); }
+      else if (e.key === "ArrowLeft") setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index - 1 + v.refs.length) % v.refs.length } : v));
+      else if (e.key === "ArrowRight") setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index + 1) % v.refs.length } : v));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewerCount, signImageGate]);
 
-  const handleSign = (file: File) => {
+  /** 作废一张签收图（2026-12-24）：只有管理端看得到这个按钮（后端也只认管理员）；不真删，记下谁、什么时候；至少留一张 */
+  const voidSignPhoto = async () => {
+    if (!viewer || busy) return;
+    const { order, refs, index } = viewer;
+    const ref = refs[index];
+    const label = order.trackingNo || order.shipmentId;
+    if (refs.length <= 1) {
+      props.onToast("只剩这一张签收图，不能作废。要换的话先点「补传签收图」传对的，再来作废这张");
+      return;
+    }
+    if (!confirm(
+      `确定作废运单 ${label} 的第 ${index + 1} 张签收图吗？\n\n` +
+      "作废以后客户、员工都看不到这张了，系统会记下是谁、什么时候作废的。",
+    )) return;
+    setBusy(true);
+    let voided = false;
+    try {
+      await postLastmileJson("/admin/lastmile/sign-photos/void", { id: order.id, ref });
+      voided = true;
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : "作废失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+    if (!voided) return;
+    // 作废已经成了，下面是刷新：刷新出错不能再报成「作废失败」
+    props.onToast(`已作废运单 ${label} 的第 ${index + 1} 张签收图`);
+    void openSignImage(order, index);
+    await props.onReloadOrders();
+  };
+
+  /** 尾端派送这几个写接口（签收、补传、作废）：POST 一段 JSON，后端报错原样抛出来（中文提示） */
+  const postLastmileJson = async (path: string, body: Record<string, unknown>): Promise<unknown> => {
+    const response = await fetch(`${apiBaseUrl()}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify(body),
+    });
+    return parseApiResponse(response);
+  };
+
+  /** 点「上传签收」/「补传签收图」：记下是哪一票、这次最多能选几张，再弹出选照片 */
+  const startSignPick = (order: LastmileOrderItem, mode: "sign" | "add") => {
+    setSignTargetId(order.id);
+    setSignMode(mode);
+    setSignRoom(mode === "sign" ? MAX_SIGN_PHOTOS : Math.max(0, MAX_SIGN_PHOTOS - signPhotoCountOf(order)));
+    signFileRef.current?.click();
+  };
+
+  /**
+   * 签收 / 补传签收图（2026-12-24 起一次能选好几张，每票最多 MAX_SIGN_PHOTOS 张）。
+   * 先压小（跟别处上传照片一样，字照样看得清），再一张张传：签收那次第一张走原来的签收接口（选图 = 签收，跟原来一样），
+   * 其余的和补传的走补传接口。选多了不偷偷丢掉多出来的，整批不传、说清楚还能传几张。
+   */
+  const handleSignFiles = async (files: File[]) => {
     if (!signTargetId) return;
     const targetId = signTargetId;
-    /* 照片读不出来（空文件、读图出错、读图中途被中止、读出来是空的）就当场说、不发请求（2026-10-23 安全审查 S3 复核）：原来读图失败页面一声不吭；
-       空文件发过去，没签收的被后端以「签收要上传签收照片」挡掉（员工明明选了图），已签收的还提示「已签收」其实照片没换 */
+    const mode = signMode;
+    const room = signRoom;
+    // 只清自己这一票：传完回来时员工可能已经点了别的票（dsh 第 3、4 轮）
+    const clearTarget = () => setSignTargetId((cur) => (cur === targetId ? "" : cur));
     const unreadable = () => {
       props.onToast("照片读不出来（可能是空文件，或照片还没下载到手机上），请重新拍一张或换一张");
-      setBusy(false);
-      // 读图失败回来时员工可能已经点了别的票，只清自己这一票（dsh 第 3 轮；签完那条见下面 finally）
-      setSignTargetId((cur) => (cur === targetId ? "" : cur));
     };
-    if (file.size === 0) { unreadable(); return; }
+    if (files.length === 0) { clearTarget(); return; }
+    if (files.length > room) {
+      props.onToast(mode === "sign"
+        ? `每票最多 ${MAX_SIGN_PHOTOS} 张签收图，这次选了 ${files.length} 张，请少选几张再传`
+        : room === 0
+          ? `这票已经有 ${MAX_SIGN_PHOTOS} 张签收图了，不能再补传`
+          : `这票还能补传 ${room} 张，这次选了 ${files.length} 张，请少选几张再传`);
+      clearTarget();
+      return;
+    }
+    if (files.some((file) => file.size === 0)) { unreadable(); clearTarget(); return; }
     /* 从开始读图就算「处理中」，上传签收 / 撤销签收按钮跟着锁住（dsh 第 5 轮）：原来要等读完图才锁，
        读图那一会儿还能再点一次（同一票或别的票），两次互相清掉签收目标、第二次选的照片悄悄丢掉，或旧图后到盖掉新图 */
     setBusy(true);
-    let reader: FileReader;
     try {
-      reader = new FileReader();
-    } catch {
-      unreadable();
-      return;
-    }
-    reader.onerror = unreadable;
-    reader.onabort = unreadable;
-    reader.onload = async () => {
-      const signImageBase64 = String(reader.result ?? "").split(",")[1] || "";
-      if (!signImageBase64) { unreadable(); return; }
-      try {
-        const response = await fetch(`${apiBaseUrl()}/admin/lastmile/status`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
-          body: JSON.stringify({ id: targetId, status: "SIGNED", signImageBase64 }),
-        });
-        await parseApiResponse(response);
-        props.onToast("该票运单已签收");
-        await props.onReloadOrders();
-      } catch (error) {
-        props.onToast(error instanceof Error ? error.message : "签收失败，请重试");
-      } finally {
-        setBusy(false);
-        // 跟读图失败一样只清自己这一票：A 票签完回来时员工可能已经点了 B 票（dsh 第 4 轮）
-        setSignTargetId((cur) => (cur === targetId ? "" : cur));
+      const images: string[] = [];
+      for (const file of files) {
+        let base64 = "";
+        try {
+          base64 = (await compressImageForUpload(file)).base64;
+        } catch {
+          base64 = "";
+        }
+        if (!base64) { unreadable(); return; }
+        images.push(base64);
       }
-    };
-    try {
-      reader.readAsDataURL(file);
-    } catch {
-      unreadable(); // 极少见：浏览器当场就拒绝读这个文件
+      let done = 0;
+      try {
+        if (mode === "sign") {
+          await postLastmileJson("/admin/lastmile/status", { id: targetId, status: "SIGNED", signImageBase64: images[0] });
+          done = 1;
+        }
+        for (const imageBase64 of images.slice(done)) {
+          await postLastmileJson("/admin/lastmile/sign-photos", { id: targetId, imageBase64 });
+          done += 1;
+        }
+        props.onToast(mode === "sign"
+          ? (images.length > 1 ? `该票运单已签收，传了 ${images.length} 张签收图` : "该票运单已签收")
+          : `补传了 ${images.length} 张签收图`);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "请重试";
+        props.onToast(done === 0
+          ? `${mode === "sign" ? "签收" : "补传"}失败：${reason}`
+          : `${mode === "sign" ? "已签收，" : ""}传好了 ${done} 张，第 ${done + 1} 张没传上：${reason}`);
+      }
+      await props.onReloadOrders();
+    } finally {
+      setBusy(false);
+      clearTarget();
     }
   };
 
@@ -305,7 +418,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   const unsignOrder = async (order: LastmileOrderItem) => {
     if (!confirm(
       `确定撤销 ${order.deliveryNo} 里 ${order.trackingNo || order.shipmentId} 的签收吗？\n` +
-      "这票货会回到「派送中」，客户轨迹里会记一条「撤销误签收」。签收照片保留，真签收时会覆盖。",
+      "这票货会回到「派送中」，客户轨迹里会记一条「撤销误签收」。签收图都保留，重新签收时第一张会换成新拍的。",
     )) return;
     setBusy(true);
     try {
@@ -642,7 +755,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                     exportingKey={exportingKey}
                     onAppend={startAppend}
                     onExport={exportCustomer}
-                    onSign={(id) => { setSignTargetId(id); signFileRef.current?.click(); }}
+                    onSign={(order) => startSignPick(order, "sign")}
+                    onAddPhotos={(order) => startSignPick(order, "add")}
                     canUnsign={props.canUnsign === true}
                     onUnsign={unsignOrder}
                     onOpenSignImage={openSignImage}
@@ -666,27 +780,64 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
         ref={signFileRef}
         type="file"
         accept="image/*"
+        multiple
         hidden
         onChange={(event) => {
-          const file = event.target.files?.[0];
+          const files = Array.from(event.target.files ?? []);
           event.target.value = "";
-          if (file) handleSign(file);
+          void handleSignFiles(files);
         }}
       />
 
-      {previewImage && (
-        <div className="lastmile-image-preview" role="dialog" aria-modal="true" aria-label={`签收凭证 ${previewImage.label}`} onClick={() => setPreviewImage(null)}>
-          {/* 2026-09-01 竞态全扫：标题写明单号，防止「看错票」——图上没字时根本分不清是谁的凭证 */}
-          <div
-            onClick={(event) => event.stopPropagation()}
-            style={{ position: "absolute", top: 18, left: 22, padding: "6px 12px", borderRadius: 8, background: "var(--white)", color: "var(--ink)", fontSize: 13, fontWeight: 600 }}
-          >
-            签收凭证 · {previewImage.label}
+      {viewer && (() => {
+        const label = viewer.order.trackingNo || viewer.order.shipmentId;
+        const ref = viewer.refs[viewer.index];
+        const src = ref ? viewer.srcs[ref] : undefined;
+        const many = viewer.refs.length > 1;
+        const go = (step: number) => setViewer((v) => (v ? { ...v, index: (v.index + step + v.refs.length) % v.refs.length } : v));
+        // 作废跟撤销签收一样只给管理端（后端 /admin/lastmile/sign-photos/void 只认管理员）
+        const canVoid = props.canUnsign === true;
+        const barButton = { padding: "6px 12px", border: 0, borderRadius: 8, background: "var(--white)", color: "var(--ink)", cursor: "pointer", fontSize: 13 } as const;
+        return (
+          <div className="lastmile-image-preview" role="dialog" aria-modal="true" aria-label={`签收凭证 ${label}`} onClick={closeViewer}>
+            {/* 2026-09-01 竞态全扫：标题写明单号，防止「看错票」——图上没字时根本分不清是谁的凭证 */}
+            <div
+              onClick={(event) => event.stopPropagation()}
+              style={{ position: "absolute", top: 18, left: 22, padding: "6px 12px", borderRadius: 8, background: "var(--white)", color: "var(--ink)", fontSize: 13, fontWeight: 600 }}
+            >
+              签收凭证 · {label}{many ? ` · 第 ${viewer.index + 1} / ${viewer.refs.length} 张` : ""}
+            </div>
+            <button type="button" style={{ background: "var(--white)" }} onClick={closeViewer}>关闭</button>
+            {src && !src.startsWith("error:") ? (
+              <img src={src} alt={`签收凭证 ${label}${many ? ` 第 ${viewer.index + 1} 张` : ""}`} onClick={(event) => event.stopPropagation()} />
+            ) : (
+              <div onClick={(event) => event.stopPropagation()} style={{ color: "var(--white)", fontSize: 14 }}>
+                {src ? `这张没加载出来：${src.slice("error:".length)}` : "签收图加载中…"}
+              </div>
+            )}
+            {(many || canVoid) && (
+              <div
+                onClick={(event) => event.stopPropagation()}
+                style={{ position: "absolute", bottom: 18, left: "50%", transform: "translateX(-50%)", display: "flex", gap: 8, alignItems: "center" }}
+              >
+                {many && <button type="button" style={barButton} onClick={() => go(-1)}>‹ 上一张</button>}
+                {many && <button type="button" style={barButton} onClick={() => go(1)}>下一张 ›</button>}
+                {canVoid && (
+                  <button
+                    type="button"
+                    disabled={busy || !many}
+                    title={many ? "作废以后谁都看不到这张，系统记下是谁、什么时候作废的" : "只剩一张，不能作废；要换先补传对的再作废这张"}
+                    style={{ ...barButton, color: many ? "var(--c-red, #c0392b)" : "var(--t-faint)", cursor: many && !busy ? "pointer" : "not-allowed" }}
+                    onClick={() => void voidSignPhoto()}
+                  >
+                    作废这张
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-          <button type="button" style={{ background: "var(--white)" }} onClick={() => setPreviewImage(null)}>关闭</button>
-          <img src={previewImage.src} alt={`签收凭证 ${previewImage.label}`} onClick={(event) => event.stopPropagation()} />
-        </div>
-      )}
+        );
+      })()}
     </section>
   );
 }
@@ -697,7 +848,9 @@ type WdCardProps = {
   exportingKey: string;
   onAppend: (deliveryNo: string) => void;
   onExport: (deliveryNo: string, clientId: string) => void | Promise<void>;
-  onSign: (id: string) => void;
+  onSign: (order: LastmileOrderItem) => void;
+  /** 补传签收图（2026-12-24，签收以后还能再传，每票最多 MAX_SIGN_PHOTOS 张） */
+  onAddPhotos: (order: LastmileOrderItem) => void;
   /** 2026-09-01 竞态全扫：传整票订单不只传 id —— 弹窗标题要单号，响应落地要认主人 */
   onOpenSignImage: (order: LastmileOrderItem) => void | Promise<void>;
   onDelete: (order: LastmileOrderItem) => void | Promise<void>;
@@ -779,13 +932,19 @@ function LastmileWdCard(props: WdCardProps) {
                     </div>
                     <div className="lastmile-row-status">
                       <span className={`lastmile-status-badge ${order.status === "SIGNED" ? "is-done" : "is-active"}`}>{order.status === "SIGNED" ? "已签收" : "派送中"}</span>
-                      {order.status === "SIGNED" && order.hasSignImage && (
-                        <button type="button" style={{ background: "transparent" }} onClick={() => void props.onOpenSignImage(order)}>看凭证</button>
+                      {order.status === "SIGNED" && signPhotoCountOf(order) > 0 && (
+                        <button type="button" style={{ background: "transparent" }} onClick={() => void props.onOpenSignImage(order)}>
+                          看凭证{signPhotoCountOf(order) > 1 ? `（${signPhotoCountOf(order)} 张）` : ""}
+                        </button>
                       )}
                     </div>
                     <div className="lastmile-row-actions">
                       {order.status !== "SIGNED" && (
-                        <button type="button" disabled={props.busy} className="is-sign" style={{ background: "var(--white)" }} onClick={() => props.onSign(order.id)}>上传签收</button>
+                        <button type="button" disabled={props.busy} className="is-sign" style={{ background: "var(--white)" }} onClick={() => props.onSign(order)}>上传签收</button>
+                      )}
+                      {/* 签收以后还能补传（2026-12-24），每票最多 MAX_SIGN_PHOTOS 张；员工、管理员都能传 */}
+                      {order.status === "SIGNED" && signPhotoCountOf(order) < MAX_SIGN_PHOTOS && (
+                        <button type="button" disabled={props.busy} style={{ background: "var(--white)" }} onClick={() => props.onAddPhotos(order)}>补传签收图</button>
                       )}
                       {/* 点错签收的唯一出路（2026-09-11）。只有管理端看得到 */}
                       {order.status === "SIGNED" && props.canUnsign && (

@@ -562,7 +562,17 @@ async function dbChecks(): Promise<void> {
       for (const t of d.timeline) assert.deepEqual(Object.keys(t).sort(), ["changedAt", "fromStatus", "nextStop", "remark", "toStatus", "trackingNo"]);
       assert.equal(d.lastmile.driverName, "司机王");
       assert.equal(d.lastmile.phoneNumber, "0812345678");
-      assert.ok(d.lastmile.signImageBase64.startsWith("data:image/jpeg;base64,"));
+      // 2026-12-24 签收图多张起：轨迹只给编号，图走 /agent/shipments/sign-photo 单张取（不再把 base64 塞进轨迹）
+      assert.ok(!("signImageBase64" in d.lastmile), "轨迹又把签收图本身塞进来了");
+      assert.equal(d.lastmile.signPhotos.length, 1);
+      const photo = await okData(A, `/agent/shipments/sign-photo?trackingNo=ZZB3A1&ref=${encodeURIComponent(d.lastmile.signPhotos[0])}`);
+      assert.ok(photo.base64.length > 0 && photo.mime.startsWith("image/"), "名下客户的签收图取不到");
+      // 乙代理拿甲的编号取：不管带甲的单号还是自己的单号，都是同一句 404（不许探出别人有没有这张图）
+      for (const q of [`trackingNo=ZZB3A1&ref=${encodeURIComponent(d.lastmile.signPhotos[0])}`, `trackingNo=ZZB3B1&ref=${encodeURIComponent(d.lastmile.signPhotos[0])}`]) {
+        const other = await call(B, "GET", `/agent/shipments/sign-photo?${q}`);
+        assert.equal(other.status, 404, `乙代理取到了甲的签收图：${q}`);
+        assert.ok(!other.text.includes(photo.base64.slice(0, 16)), "404 里带出了图");
+      }
       assert.ok(!("deliveryNo" in d.lastmile));
       assert.equal(d.children[0].batchNo, null);
       // 子单查进来也行（同一张订单）

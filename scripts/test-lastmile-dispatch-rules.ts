@@ -153,6 +153,15 @@ function workspaceFixture(orderRows: Row[], replies: Array<{status:number;data?:
       if(name.endsWith("exportDispatchWorkbooks"))return {downloadLastmileCustomerWorkbook:()=>{throw Error("Unexpected export")}};
       // 扣货名单那一块自己去取状态（2026-11-19）；这里只测派送工作台，画成空
       if(name.endsWith("Finance2HoldPanel"))return {Finance2HoldPanel:()=>null};
+      // 签收图多张（2026-12-24）：压图只在选照片时用（这里不选照片）；张数规则用真文件
+      // 压不了的时候真函数退回「原样读出来」（FileReader）—— 这里照那条路走，读图用各用例摆的假 FileReader（第 29～32 项）
+      if(name.endsWith("image-compress"))return {compressImageForUpload:(file:Row)=>new Promise((resolve,reject)=>{
+        let reader:any;try{reader=new (ctx as any).FileReader();}catch(e){reject(e);return;}
+        reader.onload=()=>resolve({fileName:file.name,mime:"image/jpeg",base64:String(reader.result??"").split(",")[1]||""});
+        reader.onerror=()=>reject(Error("read error"));reader.onabort=()=>reject(Error("read aborted"));
+        try{reader.readAsDataURL(file);}catch(e){reject(e);}
+      })};
+      if(name.endsWith("shared-types/sign-photos"))return load(path.resolve(path.dirname(file),name+".ts"));
       throw Error(`Unstubbed workspace import ${name}`);
     },mod,mod.exports);return mod.exports;
   }
@@ -513,6 +522,8 @@ async function main() {
   assert.ok(pendingA.fail,"A 票没开始读图");
   ui.clickSign(1);
   pendingA.fail!();
+  // 2026-12-24 起读图先过压图那一步（Promise），失败提示晚一拍才出来
+  for(let i=0;i<5;i++)await new Promise<void>(resolve=>setImmediate(resolve));
   assert.match(ui.toasts.at(-1)??"",/照片读不出来/);
   await ui.chooseFile({size:10,name:"b.jpg"});
   assert.deepEqual(ui.requests,[{id:"lm2",status:"SIGNED",signImageBase64:"/9j/AAAA"}],`B 没签上：${JSON.stringify(ui.toasts)}`);

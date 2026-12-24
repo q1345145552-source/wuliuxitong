@@ -142,7 +142,12 @@ check("V6 父单轨迹查子单派送单：明着写 select，只要派送信息
   const src = read("apps/api/src/modules/containers/routes.ts");
   const i = src.indexOf("const childLastmileRows = childShipments.length > 0");
   const block = src.slice(i, src.indexOf(": [];", i));
-  assert.match(block, /select: \{\s*shipmentId: true, carrierName: true, driverName: true, licensePlate: true,\s*phoneNumber: true, signImageBase64: true, status: true,\s*\}/, "子单派送单没有明着写 select");
+  // 2026-12-24 签收图多张起：父单、子单共用 LASTMILE_TRACK_SELECT，不查图那一列（图走 /client/shipments/sign-photo 单张取）
+  assert.match(block, /select: \{ shipmentId: true, \.\.\.LASTMILE_TRACK_SELECT \}/, "子单派送单没有明着写 select");
+  const sel = /const LASTMILE_TRACK_SELECT = \{([^}]*)\} as const;/.exec(src);
+  assert.ok(sel, "轨迹的派送单 select 常量没了");
+  assert.match(sel[1], /id: true, updatedAt: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true/);
+  assert.doesNotMatch(sel[1], /signImageBase64/, "轨迹又把签收图那一列查回来了");
 });
 
 check("V7 日期按北京时间：助手函数真跑对；网页里不再有「UTC 时间直接切前 10 位」当日期；后端两处默认日期按北京今天", () => {

@@ -910,7 +910,12 @@ async function main(): Promise<void> {
       const track = await call("GET /client/shipments/track", { auth: CLIENT, query: { trackingNo: `ZZCPT${stamp}1` } });
       assert.equal(track.status, 200);
       assert.equal(track.raw.data.lastmile.status, "SIGNED");
-      assert.equal(track.raw.data.lastmile.signImageBase64, `data:image/jpeg;base64,${Buffer.from("SIGNED-PHOTO").toString("base64")}`);
+      // 2026-12-24 签收图多张起：轨迹只给编号，客户按编号单张取（图不再塞进轨迹）；客户取到的就是这张签收照
+      assert.ok(!("signImageBase64" in track.raw.data.lastmile), "轨迹又把签收图塞进来了");
+      assert.equal(track.raw.data.lastmile.signPhotos.length, 1);
+      const photo = await call("GET /client/shipments/sign-photo", { auth: CLIENT, query: { trackingNo: `ZZCPT${stamp}1`, ref: track.raw.data.lastmile.signPhotos[0] } });
+      assert.equal(photo.status, 200);
+      assert.equal(photo.raw.data.base64, Buffer.from("SIGNED-PHOTO").toString("base64"));
       const texts = JSON.stringify(track.raw.data.timeline);
       assert.ok(!texts.includes("拆派仓"), "客户看到了「拆派仓」");
       assert.ok(track.raw.data.timeline.every((t: Row) => !("operatorName" in t)), "客户拿到了操作人");
@@ -1807,7 +1812,10 @@ async function main(): Promise<void> {
       assert.deepEqual([row.status, row.signImageBase64], ["SIGNED", b64("H1-SIGN")]);
       assert.deepEqual(fakeHits.slice(before).filter((u) => u.includes("/photos/")).map((u) => u.split("/photos/")[1]), ["h1-sign"]);
       const track = await call("GET /client/shipments/track", { auth: CLIENT, query: { trackingNo: `ZZCPT${stamp}H1` } });
-      assert.equal(track.raw.data.lastmile.signImageBase64, `data:image/jpeg;base64,${b64("H1-SIGN")}`);
+      // 2026-12-24 签收图多张起：客户按编号单张取
+      assert.equal(track.raw.data.lastmile.signPhotos.length, 1);
+      const photo = await call("GET /client/shipments/sign-photo", { auth: CLIENT, query: { trackingNo: `ZZCPT${stamp}H1`, ref: track.raw.data.lastmile.signPhotos[0] } });
+      assert.equal(photo.raw.data.base64, b64("H1-SIGN"));
     });
     await test("H2 只有拆派仓员工照、没有签收照 → 不配签收图（不拿员工照顶）：派送单照样签收、运单已签收；员工先手工签过带的图原样留着", async () => {
       const staffOnly = (tag: string): FakePhoto[] => [

@@ -555,6 +555,8 @@ model AdminLastmileOrder {
   updatedAt          DateTime @updatedAt @map("updated_at")
 
   shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  /// 补传的签收图（2026-12-24）。第一张还是上面 signImageBase64 那一列，见 AdminLastmileSignPhoto
+  signPhotos AdminLastmileSignPhoto[]
 
   // 同一张派送单里同一个运单只能出现一次（防重复点击把同一票货装两遍）
   @@unique([deliveryNo, shipmentId])
@@ -563,6 +565,31 @@ model AdminLastmileOrder {
   // 列表页就是「按公司筛 + 按时间倒序」，原来没有覆盖这个组合的索引（2026-08-27 补）
   @@index([companyId, updatedAt(sort: Desc)])
   @@map("admin_lastmile_orders")
+}
+
+/// 补传的签收图（2026-12-24 老板「签收图也可以多张」「签收单本来就是给客户看的啊」→「改」）。
+/// 一票货（一张派送单行）最多 5 张有效的：第一张还在 admin_lastmile_orders.sign_product_image_base64（签收时传的、拆派仓也只换它），
+/// 这里只放补传的，两边不存同一张。生图存 bytea（不存 base64，省三分之一）。
+/// 作废不真删：voided_at 有值 = 谁都看不到，只留底；第一张作废时原图挪进来留底（was_main，谁传的不知道，uploaded_by 空）。
+/// 规则和读写都在 apps/api/src/modules/admin-ops/sign-photos.ts。
+model AdminLastmileSignPhoto {
+  id              String    @id
+  companyId       String    @map("company_id")
+  lastmileOrderId String    @map("lastmile_order_id")
+  mime            String
+  content         Bytes
+  wasMain         Boolean   @default(false) @map("was_main")
+  uploadedBy      String?   @map("uploaded_by")
+  uploadedByName  String    @default("") @map("uploaded_by_name")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  voidedAt        DateTime? @map("voided_at")
+  voidedBy        String?   @map("voided_by")
+  voidedByName    String?   @map("voided_by_name")
+
+  lastmileOrder AdminLastmileOrder @relation(fields: [lastmileOrderId], references: [id], onDelete: Cascade)
+
+  @@index([lastmileOrderId, createdAt])
+  @@map("admin_lastmile_sign_photos")
 }
 
 model AdminSettlementEntry {

@@ -285,6 +285,10 @@ jobs:
       # 改叫「到仓日期」、值不变；员工「运单详情」去掉跟「到仓日期」重复的「发货时间」；「编辑运单」框不许冒出这两个字。不连库。
       - name: Test arrival date labels
         run: npm run test:arrival-date-labels
+      # 签收图多张（2026-12-24 老板「签收图也可以多张」→「签收单本来就是给客户看的啊」→「改」）：编号认得回来、5 张前后端一个数、
+      # 拆派仓不碰补传的图、轨迹只给编号不带图、单张取按角色核、作废只给管理员且先锁后数；轨迹弹窗小图组件真跑（刷新不重取图）。不连库。
+      - name: Test multiple sign photos
+        run: npm run test:sign-photos-multi
 
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
@@ -990,6 +994,11 @@ jobs:
       # 推柜子不许推到「派送中 / 已签收」、停在这两步的柜子不许再装货（原来都能绕过照片把货改成已送达）
       - name: Test lastmile sign photo (real DB)
         run: bash .github/scripts/run-db-test.sh test:sign-photo-db
+      # 2026-12-24 签收图多张（真接口、真库）：迁移文件建出来跟 schema 零差异；签收 1 张 + 补传 4 张、第 6 张挡；没签收 / 别家 / 角色 / 不是图都挡；
+      # 轨迹只给编号、客户只能取自己的（父单 + 子单，别人的 / 作废的 / 编号配错单号 404）；作废只给管理员、第一张作废要核版本、最早补传的挪上来、
+      # 至少留一张；撤销误签收图都留着；删派送单跟着删；6 人同时补传正好 4 个成功；真 HTTP 不带令牌 401
+      - name: Test multiple sign photos (real DB)
+        run: bash .github/scripts/run-db-test.sh test:sign-photos-multi-db
       # 2026-10-24 老板「不要给客户任何编辑的权限」（安全审查 NEW-04，真接口、真库）：客户只能在报预报单那一下附照片
       # （自己报的、仓库没收货、建好 1 小时内），别的单 / 过了时间 / 收了货都不许传；客户一律不许删照片；员工、超管照旧
       - name: Test client cannot edit order photos (real DB)

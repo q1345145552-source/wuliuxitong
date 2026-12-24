@@ -205,6 +205,11 @@ let trackChildren: any[] = [];         // 它的子单
     },
     async findFirst() { return null; },
   }),
+  // 2026-12-24 签收图多张：补传的签收图表（列表数张数、轨迹给编号）。这里没有补传的图；数张数 / 给编号都不许把图本身查回来
+  adminLastmileSignPhoto: strict("adminLastmileSignPhoto", {
+    async findMany(args) { assert.ok(!args?.select?.content && args?.select, "签收图编号那次查询把图本身查回来了"); return []; },
+    async groupBy(args) { assert.ok(!args?.select, "数张数那次查询不该 select 图"); return []; },
+  }),
   container: strict("container", { async findFirst(args) { return shape(containerRow, args); } }),
   auditLog: strict("auditLog", { async findMany() { return []; } }),
   shipment: strict("shipment", {
