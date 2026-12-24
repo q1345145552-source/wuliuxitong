@@ -27,7 +27,7 @@ export function SignPhotoStrip({
   load: SignPhotoLoader;
   /** list()：按编号顺序，每张取到了给图、还没取到给 null（大图那边每次画都重新问一遍） */
   onZoom: (list: () => Array<string | null>, index: number) => void;
-  /** 每取到 / 取失败一张叫一次（大图开着时让它重画，刚取到的那张就出来了） */
+  /** 每取到 / 取失败一张、编号变了，各叫一次（大图开着时让它重画：刚取到的那张出来，作废的那张不见） */
   onProgress?: () => void;
 }) {
   // 取到的图记在 ref 里（同步写，下一轮刷新马上认得出「这张取过了」），再用一个计数触发重画
@@ -46,6 +46,9 @@ export function SignPhotoStrip({
   useEffect(() => {
     // 编号里没有了的（作废、换掉的）从记住的图里删掉：内存不一直涨，大图也翻不到作废的那张
     for (const k of [...cache.current.keys()]) if (!refs.includes(k)) cache.current.delete(k);
+    // 编号变了就叫弹窗重画一次：弹窗先于这个小图组件画，那一轮它问到的还是旧编号；不叫的话，
+    // 开着的大图要等下一次刷新（客户最多 20 秒、员工不自动刷新就一直不变）才收拢（dsh 审查第 2 轮）
+    progressRef.current?.();
     const controller = new AbortController();
     // 每一轮只管「还没取到」的；上一轮取到一半被打断（编号变了 / 关弹窗）的，这一轮重新取
     const queue = refs.filter((r) => !cache.current.has(r));

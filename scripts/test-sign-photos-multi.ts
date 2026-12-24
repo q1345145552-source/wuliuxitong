@@ -76,6 +76,7 @@ async function main(): Promise<void> {
       assert.ok(!/adminLastmileSignPhoto|admin_lastmile_sign_photos/.test(src), `拆派仓的 ${f} 直接碰了补传的签收图表`);
       assert.ok(!/\b(addSignPhoto|voidSignPhoto|readSignPhoto|signPhotoRefsFor)\b/.test(src), `拆派仓的 ${f} 除了删重复图还动了补传的签收图`);
     }
+    // 两条路都要删：已签收那一行（target）真库 H5 测了；同车那一行（existing）按现在的状态机签收时很少走到，这里只用源码钉着
     const ev = read("apps/api/src/modules/chaipai/event-routes.ts");
     assert.match(ev, /await tx\.adminLastmileOrder\.update\(\{ where: \{ id: existing\.id \}, data: fields \}\);\s*\/\/[^\n]*\n\s*if \(rowStatus === "SIGNED" && info\?\.signImageBase64\) await dropExtrasSameAsMain\(tx, existing\.id, info\.signImageBase64\);/, "同车那一行换签收照后没删重复的补传图");
     assert.match(ev, /if \(info\?\.signImageBase64\) await dropExtrasSameAsMain\(tx, target\.id, info\.signImageBase64\);/, "已签收换签收照后没删重复的补传图");
@@ -206,6 +207,7 @@ async function main(): Promise<void> {
     const tick = async () => { for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r)); };
     const ui = Strip.mount({ refs: ["a", "b"], load, onZoom: (list: () => Array<string | null>, index: number) => { zoomed = { list, index }; }, onProgress: () => { progress++; } });
     await tick();
+    const mounted = progress; // 刚挂上时编号「变了」，会叫一次（dsh 第 2 轮）；下面只数取到图叫的
     pending.get("a")!("data:a"); await tick();
     ui.clickImg(0);
     assert.ok(zoomed, "点小图没打开大图");
@@ -213,10 +215,13 @@ async function main(): Promise<void> {
     assert.equal(zoomed!.index, 0);
     pending.get("b")!("data:b"); await tick();
     assert.deepEqual([...zoomed!.list()], ["data:a", "data:b"], "后取到的那张大图里翻不到");
-    assert.equal(progress, 2, "每取到一张要叫一次 onProgress");
-    // 开着大图时轨迹刷新、b 被作废了：大图里也翻不到 b 了（dsh 审查第 1 轮）
-    ui.update({ refs: ["a"], load, onZoom: () => {} }); await tick();
+    assert.equal(progress - mounted, 2, "每取到一张要叫一次 onProgress");
+    // 开着大图时轨迹刷新、b 被作废了：大图里也翻不到 b 了（dsh 审查第 1 轮），而且编号一变就叫弹窗重画（dsh 第 2 轮：
+    // 弹窗先于小图组件画，那一轮问到的还是旧编号，不叫的话开着的大图要等下一次刷新才收拢）
+    const before = progress;
+    ui.update({ refs: ["a"], load, onZoom: () => {}, onProgress: () => { progress++; } }); await tick();
     assert.deepEqual([...zoomed!.list()], ["data:a"], "作废的那张大图里还翻得到");
+    assert.ok(progress > before, "编号变了没叫弹窗重画（开着的大图会一直显示作废的那张）");
   });
 
   console.log(`\n签收图多张（不连库）：通过 ${passed}，不通过 ${failed}`);

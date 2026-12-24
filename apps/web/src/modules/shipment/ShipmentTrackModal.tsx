@@ -343,8 +343,11 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
   const [, redrawZoom] = useReducer((n: number) => n + 1, 0);
   const zoomList = zoom ? zoom.list() : [];
   const zoomCount = zoomList.length;
-  // 开着大图时有图被作废了，张数会变少：现在看的第几张跟着收拢，一张都不剩就当关了
+  // 开着大图时有图被作废了，张数会变少：现在看的第几张跟着收拢，一张都不剩就关掉（不留着，免得以后自己又弹出来）
   const zoomIndex = zoom ? Math.min(zoom.index, Math.max(0, zoomCount - 1)) : 0;
+  useEffect(() => {
+    if (zoom && zoomCount === 0) setZoom(null);
+  }, [zoom, zoomCount]);
   useEffect(() => {
     if (!zoomCount) return;
     const step = (z: { list: () => Array<string | null>; index: number } | null, d: number) => {
@@ -357,8 +360,9 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
       const typing = !!el && typeof el.tagName === "string" && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable === true);
       if (e.defaultPrevented || e.isComposing || typing) return;
       if (e.key === "Escape") setZoom(null);
-      else if (e.key === "ArrowLeft") { e.preventDefault(); setZoom((z) => step(z, -1)); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); setZoom((z) => step(z, 1)); }
+      // 只有一张时左右键不拦（翻不了页，底下的页面照常能滚）
+      else if (e.key === "ArrowLeft" && zoomCount > 1) { e.preventDefault(); setZoom((z) => step(z, -1)); }
+      else if (e.key === "ArrowRight" && zoomCount > 1) { e.preventDefault(); setZoom((z) => step(z, 1)); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

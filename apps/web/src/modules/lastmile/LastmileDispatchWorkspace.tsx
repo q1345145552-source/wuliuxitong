@@ -301,8 +301,9 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       // 输入框里打字、输入法正在选字、别处已经处理过的按键都不管（dsh 审查第 1 轮）
       if (e.defaultPrevented || e.isComposing || isTypingTarget(e.target)) return;
       if (e.key === "Escape") { signImageGate.begin(); setViewer(null); }
-      else if (e.key === "ArrowLeft") { e.preventDefault(); setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index - 1 + v.refs.length) % v.refs.length } : v)); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index + 1) % v.refs.length } : v)); }
+      // 只有一张时左右键不拦（翻不了页，底下的页面照常能滚）
+      else if (e.key === "ArrowLeft" && viewerCount > 1) { e.preventDefault(); setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index - 1 + v.refs.length) % v.refs.length } : v)); }
+      else if (e.key === "ArrowRight" && viewerCount > 1) { e.preventDefault(); setViewer((v) => (v && v.refs.length > 1 ? { ...v, index: (v.index + 1) % v.refs.length } : v)); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -345,8 +346,10 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       // 弹窗还开着这一票：先把这一张拿掉（刷新没成也不会还显示作废的那张），再按新编号重开，已经取到的图留着不重下
       const left = open.refs.filter((r) => r !== ref);
       const keep = Object.fromEntries(Object.entries(open.srcs).filter(([r]) => r !== ref));
-      setViewer(left.length === 0 ? null : { ...open, refs: left, index: Math.min(open.index, left.length - 1) });
-      void openSignImage(order, Math.min(index, Math.max(0, left.length - 1)), keep);
+      // 按「现在正在看第几张」重开：等作废那一会儿管理员可能翻到了别的张（dsh 审查第 2 轮）
+      const nextIndex = Math.max(0, Math.min(open.index, left.length - 1));
+      setViewer(left.length === 0 ? null : { ...open, refs: left, index: nextIndex });
+      void openSignImage(order, nextIndex, keep);
     }
     // 弹窗已经关了、或者换去看别的票了：不把它拉回来（dsh 审查第 1 轮）
     await props.onReloadOrders();
@@ -829,6 +832,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
         const go = (step: number) => setViewer((v) => (v ? { ...v, index: (v.index + step + v.refs.length) % v.refs.length } : v));
         // 作废跟撤销签收一样只给管理端（后端 /admin/lastmile/sign-photos/void 只认管理员）
         const canVoid = props.canUnsign === true;
+        // 现在这张能不能作废：不止一张、图已经显示出来、没在忙（按钮颜色、光标、提示都跟着它）
+        const voidable = many && !busy && !!src && !src.startsWith("error:");
         const barButton = { padding: "6px 12px", border: 0, borderRadius: 8, background: "var(--white)", color: "var(--ink)", cursor: "pointer", fontSize: 13 } as const;
         return (
           <div className="lastmile-image-preview" role="dialog" aria-modal="true" aria-label={`签收凭证 ${label}`} onClick={closeViewer}>
@@ -859,7 +864,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                     type="button"
                     disabled={busy || !many || !src || src.startsWith("error:")}
                     title={!many ? "只剩一张，不能作废；要换先补传对的再作废这张" : !src || src.startsWith("error:") ? "这张还没显示出来，看清楚了再作废" : "作废以后谁都看不到这张，系统记下是谁、什么时候作废的"}
-                    style={{ ...barButton, color: many ? "var(--c-red, #c0392b)" : "var(--t-faint)", cursor: many && !busy && src && !src.startsWith("error:") ? "pointer" : "not-allowed" }}
+                    style={{ ...barButton, color: voidable ? "var(--c-red, #c0392b)" : "var(--t-faint)", cursor: voidable ? "pointer" : "not-allowed" }}
                     onClick={() => void voidSignPhoto()}
                   >
                     作废这张
