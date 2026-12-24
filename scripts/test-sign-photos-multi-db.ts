@@ -9,7 +9,8 @@
  *   C1～C3 作废：员工不行；补传的作废后谁都取不到、记了谁；第一张作废要编号版本对得上、最早补传的挪上来、原图留底不重复；至少留一张
  *   D1 撤销误签收图都留着，重新签收只换第一张；D2 删派送单补传的跟着删
  *   E1 只剩 4 个空位时 6 个人同时补传：正好 4 个成功；E2 作废第一张和补传同时来：不重复不丢
- *   F1 真 HTTP：客户令牌取自己的图 200，不带令牌 401
+ *   G1～G5 同一张图只存一份（补传重复当传过了、重新签收删掉重复的补传）；客户看不到别家的脏子单；给老一趟补图 / 作废不改更新时间、轨迹照旧显示新一趟；第一张编号跟着图走
+ *   F1 真 HTTP：客户令牌取自己的图 200、响应不许缓存，不带令牌 401
  *
  * 只连一次性库：DATABASE_URL 不是 Neon 时要 AGENT_PORTAL_TEST_ALLOW_DB=1。测试数据前缀 zz_smp_，跑完清到 0。
  */
@@ -194,7 +195,7 @@ async function main(): Promise<void> {
       assert.equal((await add(lm, img(3))).status, 200);
       const refs = await refsOf(lm);
       assert.equal(refs.length, 3);
-      assert.match(refs[0], new RegExp(`^m\\.${lm}\\.\\d+$`), "第一张的编号不对");
+      assert.match(refs[0], new RegExp(`^m\\.${lm}\\.[0-9a-f]{16}$`), "第一张的编号不对");
       const want = [img(1), PNG, img(3)];
       for (let i = 0; i < 3; i++) {
         const p = await photoOf(lm, refs[i]);
@@ -301,7 +302,7 @@ async function main(): Promise<void> {
     await check("C2 作废第一张：编号版本对不上 409 什么都不动；对上了 → 最早补传的挪上来当第一张、原图留底（was_main）、新表不重复、编号版本变了", async () => {
       const { lm } = await signedWith(2);
       const refs = await refsOf(lm);
-      const stale = refs[0].replace(/\.(\d+)$/, (_m, d) => `.${Number(d) - 1}`);
+      const stale = refs[0].slice(0, -1) + (refs[0].endsWith("0") ? "1" : "0");
       const r0 = await voidRef(lm, stale);
       assert.equal(r0.status, 409, r0.message);
       assert.equal(await mainOf(lm), img(1));
@@ -383,6 +384,86 @@ async function main(): Promise<void> {
       assert.ok(contents.includes(img(2)) && contents.includes(img(20)), "补传的图丢了");
     });
 
+    await check("G1 同一张图只存一份：补传一张跟第一张 / 补传的一模一样 → 200 当成传过了、不多占；满 5 张以后重传已有的也不报错", async () => {
+      const { lm } = await signedWith(1);
+      const d1 = await add(lm, img(1));
+      assert.deepEqual([d1.status, d1.data?.duplicate, d1.data?.count], [200, true, 2], d1.message);
+      const d2 = await add(lm, img(2));
+      assert.deepEqual([d2.status, d2.data?.duplicate, d2.data?.count], [200, true, 2], d2.message);
+      assert.equal((await extrasOf(lm)).length, 1, "重复的图被存进去了");
+      for (const n of [3, 4, 5]) assert.equal((await add(lm, img(n))).status, 200);
+      const again = await add(lm, img(4));
+      assert.deepEqual([again.status, again.data?.duplicate], [200, true], "满 5 张以后重传已有的那张报错了（网断了重传会被当成失败）");
+      assert.equal((await add(lm, img(6))).status, 400, "满 5 张还能传新的");
+      assert.equal((await refsOf(lm)).length, 5);
+    });
+
+    await check("G2 撤销签收后重新签收，第一张选了跟某张补传的一模一样：那张补传的删掉（图还在第一张里），不重复", async () => {
+      const { lm } = await signedWith(2);
+      assert.equal((await call("POST /admin/lastmile/unsign", ADMIN, { id: lm })).status, 200);
+      assert.equal((await sign(lm, img(2))).status, 200);
+      assert.equal(await mainOf(lm), img(2));
+      const live = (await extrasOf(lm)).filter((x: Row) => !x.voidedAt).map((x: Row) => Buffer.from(x.content).toString("base64"));
+      assert.deepEqual(live, [img(3)], "跟第一张一样的那张补传的还在（重复了）");
+      assert.equal((await refsOf(lm)).length, 2);
+    });
+
+    await check("G3 客户看轨迹：挂在别家订单上的脏子单不给（连签收图编号也不给）；员工照旧看得到", async () => {
+      const fam = await seedShipment({ children: 1 });
+      const other = await seedShipment({ client: CLIENT2.userId });
+      const otherOrder = (await pm.shipment.findUnique({ where: { id: other.id }, select: { orderId: true } })).orderId;
+      const dirtyId = `zz_smp_dirty${seq}`;
+      await pm.shipment.create({ data: {
+        id: dirtyId, companyId: CO, orderId: otherOrder, trackingNo: `${fam.no}-9`, parentTrackingNo: fam.no, currentStatus: "outForDelivery",
+        warehouseId: "wh_yiwu_01", transportMode: "sea", packageCount: 1, weightKg: 1, volumeM3: 0.1,
+      } });
+      await signedWith(1, { id: dirtyId });
+      const mine = await track(fam.no, CLIENT);
+      assert.equal(mine.status, 200, mine.message);
+      assert.deepEqual(mine.data.children.map((c: Row) => c.trackingNo), [fam.children[0].no], "客户看到了挂在别家订单上的子单");
+      assert.ok(!mine.text.includes(`${fam.no}-9`), "响应里带出了脏子单");
+      const staffView = await track(fam.no, STAFF);
+      assert.ok(staffView.data.children.some((c: Row) => c.trackingNo === `${fam.no}-9`), "员工反而看不到了");
+    });
+
+    await check("G4 一票送了两趟：给老一趟补第一张、作废老一趟的第一张，都不改那一行的更新时间，轨迹照旧显示新一趟", async () => {
+      const ship = await seedShipment({ status: "delivered" });
+      const old1 = await seedLastmile(ship.id, { status: "SIGNED", main: null });
+      const old2 = await seedLastmile(ship.id, { status: "SIGNED", main: img(1) });
+      await pm.adminLastmileSignPhoto.create({ data: {
+        id: `zz_smp_x${seq}`, companyId: CO, lastmileOrderId: old2, mime: "image/jpeg", content: Buffer.from(img(2), "base64"), uploadedBy: STAFF.userId, uploadedByName: STAFF.name,
+      } });
+      await new Promise((r) => setTimeout(r, 20));
+      const cur = await seedLastmile(ship.id, { status: "SIGNED", main: img(3) });
+      await pm.adminLastmileOrder.update({ where: { id: cur }, data: { driverName: "新一趟司机" } });
+      const before = await pm.adminLastmileOrder.findMany({ where: { id: { in: [old1, old2] } }, select: { id: true, updatedAt: true } });
+      assert.equal((await add(old1, img(4))).status, 200);
+      assert.equal((await voidRef(old2, (await refsOf(old2))[0])).status, 200);
+      const after = await pm.adminLastmileOrder.findMany({ where: { id: { in: [old1, old2] } }, select: { id: true, updatedAt: true } });
+      for (const b of before) assert.equal(after.find((a: Row) => a.id === b.id).updatedAt.getTime(), b.updatedAt.getTime(), `${b.id} 的更新时间被改了`);
+      assert.equal(await mainOf(old1), img(4));
+      assert.equal(await mainOf(old2), img(2));
+      const t = await track(ship.no, CLIENT);
+      assert.equal(t.data.lastmile.driverName, "新一趟司机", "轨迹变成显示老一趟了");
+      assert.deepEqual(t.data.lastmile.signPhotos, await refsOf(cur));
+    });
+
+    await check("G5 第一张的编号跟着图走：派送单别的字段改了编号不变、照样能作废；第一张换了以后旧编号取不到（404）、作废 409", async () => {
+      const { lm, ship } = await signedWith(1);
+      const refs = await refsOf(lm);
+      await pm.adminLastmileOrder.update({ where: { id: lm }, data: { driverName: "改了司机" } });
+      assert.deepEqual(await refsOf(lm), refs, "改司机把第一张的编号改了（管理员作废会误报 409）");
+      assert.equal((await photoOf(lm, refs[0])).status, 200);
+      assert.equal((await sign(lm, img(9))).status, 200);
+      const now = await refsOf(lm);
+      assert.notEqual(now[0], refs[0]);
+      assert.equal((await photoOf(lm, refs[0])).status, 404, "第一张换了，旧编号还取得到（编号和图对不上）");
+      const no = (await pm.shipment.findUnique({ where: { id: ship.id }, select: { trackingNo: true } })).trackingNo;
+      assert.equal((await clientPhoto(no, refs[0], CLIENT)).status, 404, "客户拿旧编号还取得到");
+      assert.equal((await voidRef(lm, refs[0])).status, 409);
+      assert.equal((await voidRef(lm, now[0])).status, 200, "用现在的编号作废不成");
+    });
+
     await check("F1 真 HTTP（createApp）：客户令牌取自己的图 200；不带令牌 401", async () => {
       const real = createApp();
       containers.registerContainerRoutes(real);
@@ -397,6 +478,7 @@ async function main(): Promise<void> {
       const b1 = await r1.json() as Row;
       assert.equal(r1.status, 200, JSON.stringify(b1).slice(0, 200));
       assert.equal(b1.data.base64, img(2));
+      assert.equal(r1.headers.get("cache-control"), "private, no-store", "签收图响应没写「不许缓存」");
       const r2 = await fetch(u, { signal: AbortSignal.timeout(10_000) });
       assert.equal(r2.status, 401);
     });

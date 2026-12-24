@@ -10,12 +10,14 @@
  *   S6 尾端派送：选照片能多选、先压小；签收第一张走原来的签收接口、其余走补传；作废按钮只给管理端；满 5 张不出补传
  *   S7 轨迹弹窗：签收图用小图组件；代理走 /agent 的单张取
  *   S8 小图组件真跑：刷新轨迹编号没变不重取；多了一张只取那一张；同时最多取 2 张；取失败点重试只重取那一张
+ *   S9 大图拿到的是「现在取到了哪几张」，后取到的照样翻得到
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
+import { createHash } from "node:crypto";
 
 const read = (rel: string) => fs.readFileSync(path.resolve(rel), "utf8");
 let passed = 0, failed = 0;
@@ -37,13 +39,15 @@ async function main(): Promise<void> {
   const sp = await import("../apps/api/src/modules/admin-ops/sign-photos");
   const shared = await import("../packages/shared-types/sign-photos");
 
-  await check("S1 编号：第一张 m.<行 id>.<更新时间毫秒>、补传 p.<图 id>，认得回来；乱写的认不出", () => {
-    const at = new Date(1797000000123);
-    assert.equal(sp.mainRef("lm_1795760090515_7gn2", at), "m.lm_1795760090515_7gn2.1797000000123");
-    assert.deepEqual(sp.parseSignPhotoRef("m.lm_1795760090515_7gn2.1797000000123"), { kind: "main", lastmileId: "lm_1795760090515_7gn2", version: 1797000000123 });
-    assert.deepEqual(sp.parseSignPhotoRef("m.lm_cp_a.b.5"), { kind: "main", lastmileId: "lm_cp_a.b", version: 5 }, "行 id 里带点也认得");
+  await check("S1 编号：第一张 m.<行 id>.<图内容 md5 前 16 位>（跟数据库 left(md5(列),16) 一样）、补传 p.<图 id>，认得回来；乱写的认不出", () => {
+    const v = sp.mainVersionOf("QUJDRA==");
+    assert.equal(v, createHash("md5").update("QUJDRA==").digest("hex").slice(0, 16));
+    assert.match(v, /^[0-9a-f]{16}$/);
+    assert.equal(sp.mainRef("lm_1795760090515_7gn2", v), `m.lm_1795760090515_7gn2.${v}`);
+    assert.deepEqual(sp.parseSignPhotoRef(`m.lm_1795760090515_7gn2.${v}`), { kind: "main", lastmileId: "lm_1795760090515_7gn2", version: v });
+    assert.deepEqual(sp.parseSignPhotoRef(`m.lm_cp_a.b.${v}`), { kind: "main", lastmileId: "lm_cp_a.b", version: v }, "行 id 里带点也认得");
     assert.deepEqual(sp.parseSignPhotoRef(sp.photoRef("lsp_1_abc")), { kind: "photo", photoId: "lsp_1_abc" });
-    for (const bad of ["", "m.", "m.lm1", "m.lm1.", "x.lm1.5", "p.", "p.a b", "p.<script>", "m.lm1.5;drop", "p." + "a".repeat(300), 5, null, undefined, ["p.a"]]) {
+    for (const bad of ["", "m.", "m.lm1", "m.lm1.", "m.lm1.1797000000123", `m.lm1.${v.toUpperCase()}`, `m.lm1.${v}0`, "x.lm1.5", "p.", "p.a b", "p.<script>", `m.lm1.${v};drop`, "p." + "a".repeat(300), 5, null, undefined, ["p.a"]]) {
       assert.equal(sp.parseSignPhotoRef(bad), null, `认出了乱写的：${String(bad).slice(0, 30)}`);
     }
   });
@@ -56,6 +60,13 @@ async function main(): Promise<void> {
     assert.equal(shared.signPhotoCountOf({ hasSignImage: true }), 1);
     assert.equal(shared.signPhotoCountOf({ hasSignImage: false }), 0);
     assert.equal(shared.signPhotoCountOf({}), 0);
+    // 这次最多能选几张（Codex 审查第 1 轮：撤销签收后重新签收原来一律给 5 张）
+    assert.equal(shared.signRoomOf({ signPhotoCount: 0, hasSignImage: false }, "sign"), 5);
+    assert.equal(shared.signRoomOf({ signPhotoCount: 4, hasSignImage: true }, "sign"), 2, "撤销签收后再签收：第一张是换掉原来的，不多占");
+    assert.equal(shared.signRoomOf({ signPhotoCount: 5, hasSignImage: true }, "sign"), 1);
+    assert.equal(shared.signRoomOf({ signPhotoCount: 3, hasSignImage: true }, "add"), 2);
+    assert.equal(shared.signRoomOf({ signPhotoCount: 5, hasSignImage: true }, "add"), 0);
+    assert.equal(shared.signRoomOf({ hasSignImage: true }, "add"), 4, "老后端没给张数按一张算");
   });
 
   await check("S3 拆派仓只换第一张：拆派仓那几个文件碰都不碰补传的签收图表", () => {
@@ -70,6 +81,8 @@ async function main(): Promise<void> {
     const trackEp = slice(c, `app.get("/client/shipments/track"`, `app.get("/client/shipments/sign-photo"`);
     assert.ok(!/signImageBase64/.test(trackEp), "客户 / 员工轨迹还在碰签收图那一列");
     assert.match(trackEp, /signPhotos: signPhotoRefs\.get\(lm\.id\) \?\? \[\]/);
+    // 客户看轨迹：子单也要是自己的单（Codex 审查第 1 轮：脏子单连签收图编号一起给出去了）
+    assert.match(trackEp, /parentTrackingNo: shipment\.trackingNo,\s*companyId: auth\.companyId,\s*\.\.\.\(auth\.role === "client" \? \{ order: \{ clientId: auth\.userId \} \} : \{\}\),/, "客户看轨迹，子单没叠「是自己的单」");
     const photoEp = slice(c, `app.get("/client/shipments/sign-photo"`, "\n  });");
     assert.match(photoEp, /requireRole\(req, res, \["client", "staff", "admin"\]\)/);
     assert.match(photoEp, /const own = auth\.role === "client" \? \{ order: \{ clientId: auth\.userId \} \} : \{\};/, "客户只能看自己的单");
@@ -87,6 +100,7 @@ async function main(): Promise<void> {
     const helper = read("apps/api/src/modules/admin-ops/sign-photos.ts");
     const readFn = slice(helper, "export async function readSignPhoto(", "\n}\n");
     assert.match(readFn, /voidedAt: null/, "作废的图还能取");
+    assert.match(readFn, /mainVersionOf\(base64\) !== ref\.version\) return null;/, "第一张换了以后旧编号还取得到（编号和图对不上）");
     assert.match(readFn, /shipmentId: \{ in: \[\.\.\.shipmentIds\] \}/, "单张取没按能看的那几票限制");
   });
 
@@ -98,11 +112,15 @@ async function main(): Promise<void> {
     const helper = read("apps/api/src/modules/admin-ops/sign-photos.ts");
     // 锁直接写在每个事务里（tests/test-lock-order 的静态检查认这个写法），锁完才重读、数张数
     for (const fn of ["export async function addSignPhoto(", "export async function voidSignPhoto("]) {
-      assert.match(slice(helper, fn, "\n}\n"), /prisma\.\$transaction\(async \(tx\) => \{\s*\/\/[^\n]*\n\s*await tx\.\$queryRaw`SELECT id FROM admin_lastmile_orders WHERE id = \$\{lastmileId\} AND company_id = \$\{companyId\} FOR UPDATE`;\s*const cur = await countAfterLock\(tx, companyId, lastmileId\);/, `${fn} 没有先锁再数`);
+      assert.match(slice(helper, fn, "\n}\n"), /prisma\.\$transaction\(async \(tx\) => \{\s*\/\/[^\n]*\n\s*await tx\.\$queryRaw`SELECT id FROM admin_lastmile_orders WHERE id = \$\{lastmileId\} AND company_id = \$\{companyId\} FOR UPDATE`;\s*const cur = await readAfterLock\(tx, companyId, lastmileId\);/, `${fn} 没有先锁再数`);
     }
-    assert.ok(!/FOR UPDATE/.test(slice(helper, "async function countAfterLock(", "\n}\n")), "数张数那个函数不该自己再锁（锁在事务开头）");
+    assert.ok(!/FOR UPDATE/.test(slice(helper, "async function readAfterLock(", "\n}\n")), "锁后重读那个函数不该自己再锁（锁在事务开头）");
     const voidFn = slice(helper, "export async function voidSignPhoto(", "\n}\n");
-    assert.match(voidFn, /ref\.version !== cur\.row\.updatedAt\.getTime\(\)/, "作废第一张没核编号版本（会作废一张管理员没看过的图）");
+    assert.match(voidFn, /mainVersionOf\(cur\.main\) !== ref\.version/, "作废第一张没核编号版本（会作废一张管理员没看过的图）");
+    // 补传第一张、作废挪位都保住派送单的更新时间（不然老一趟会变成轨迹里的「最新派送」，Codex 审查第 1 轮）
+    assert.equal((helper.match(/updatedAt: cur\.row\.updatedAt/g) ?? []).length, 2, "补传第一张 / 作废挪位没保住更新时间");
+    // 签收接口换上来的第一张跟补传的一样：删掉那张补传的（同一张图只存一份）
+    assert.match(read("apps/api/src/modules/admin-ops/routes.ts"), /if \(hasSignImage\) await dropExtrasSameAsMain\(tx, own\.id, rawSignImage as string\);/);
     assert.ok((voidFn.match(/cur\.count <= 1/g) ?? []).length === 2, "两条作废的路都要「至少留一张」");
   });
 
@@ -116,6 +134,8 @@ async function main(): Promise<void> {
     assert.match(handle, /if \(files\.length > room\)/, "选多了要整批挡、说清楚");
     assert.ok(!/files\.slice\(0, room\)|slice\(0, MAX_SIGN_PHOTOS\)/.test(handle), "不许偷偷只传前几张");
     assert.match(w, /const canVoid = props\.canUnsign === true;/, "作废按钮只给管理端");
+    assert.match(w, /setSignRoom\(signRoomOf\(order, mode\)\);/, "能选几张没按规则算（撤销签收后重新签收会算错）");
+    assert.match(w, /disabled=\{props\.busy\} className="is-danger"[\s\S]{0,200}?>删除<\/button>/, "传图 / 作废进行中「删除」没锁");
     assert.match(w, /order\.status === "SIGNED" && signPhotoCountOf\(order\) < MAX_SIGN_PHOTOS && \(/, "满 5 张还出补传按钮");
   });
 
@@ -160,6 +180,26 @@ async function main(): Promise<void> {
     assert.equal(calls.length, 5, "作废了一张却重取了别的");
     assert.deepEqual(ui.texts(), ["img:data:a", "img:data:c", "img:data:d"]);
     assert.ok(maxInflight <= 2, `同时取了 ${maxInflight} 张`);
+  });
+
+  await check("S9 大图拿到的是「现在取到了哪几张」：慢网下先点开第一张，后面的取到了照样翻得到；每取到一张叫一次重画", async () => {
+    const Strip = loadStrip();
+    const pending = new Map<string, (v: string) => void>();
+    const load = (ref: string) => new Promise<string>((resolve) => pending.set(ref, resolve));
+    // 写成 as：只在回调里赋值，TypeScript 会把它一直当成 null（CI 的 tsc 会报 never）
+    let zoomed = null as { list: () => Array<string | null>; index: number } | null;
+    let progress = 0;
+    const tick = async () => { for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r)); };
+    const ui = Strip.mount({ refs: ["a", "b"], load, onZoom: (list: () => Array<string | null>, index: number) => { zoomed = { list, index }; }, onProgress: () => { progress++; } });
+    await tick();
+    pending.get("a")!("data:a"); await tick();
+    ui.clickImg(0);
+    assert.ok(zoomed, "点小图没打开大图");
+    assert.deepEqual([...zoomed!.list()], ["data:a", null]); // 组件在沙盒里跑，数组要摊开到这边再比
+    assert.equal(zoomed!.index, 0);
+    pending.get("b")!("data:b"); await tick();
+    assert.deepEqual([...zoomed!.list()], ["data:a", "data:b"], "后取到的那张大图里翻不到");
+    assert.equal(progress, 2, "每取到一张要叫一次 onProgress");
   });
 
   console.log(`\n签收图多张（不连库）：通过 ${passed}，不通过 ${failed}`);
@@ -208,6 +248,7 @@ function loadStrip() {
             .map((n) => (n.type === "img" ? `img:${n.props.src}` : n.type === "button" ? "retry" : "loading"));
         },
         clickRetry() { const b = flat(tree).find((n) => n.type === "button"); assert.ok(b, "没有重试按钮"); b.props.onClick(); },
+        clickImg(i: number) { const img = flat(tree).filter((n) => n.type === "img")[i]; assert.ok(img, `没有第 ${i + 1} 张小图`); img.props.onClick(); },
       };
     },
   };

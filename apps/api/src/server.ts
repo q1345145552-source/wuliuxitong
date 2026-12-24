@@ -12,6 +12,7 @@ import { FINANCE_LINK_PATHS } from "./modules/finance-link/paths";
 import { FINANCE2_WAYBILL_ITEM_ROUTE, finance2WaybillNoFromPath, isFinance2Path } from "./modules/finance2/paths";
 import { isFinance2BalancePath } from "./modules/finance2-balance/paths";
 import { CLIENT_FINANCE2_BILLS_PATH } from "./modules/finance2-bills/paths";
+import { SIGN_PHOTO_PATHS } from "./modules/admin-ops/sign-photo-paths";
 import { openEventStream, REALTIME_STREAM_PATH } from "./realtime-stream";
 import { publishAfterWrite } from "./modules/realtime/publish";
 import type { UserRole } from "../../../packages/shared-types/role";
@@ -230,7 +231,8 @@ export function createApp(): MinimalHttpApp {
         const requestUrl = new URL(rawReq.url ?? "/", "http://localhost");
         const path = requestUrl.pathname;
         // 账单 URL 对每位客户都相同，公用设备换号时不能复用上个客户的响应。
-        if (path === CLIENT_FINANCE2_BILLS_PATH || path.startsWith("/staff/origin-transfer/")) rawRes.setHeader("Cache-Control", "private, no-store");
+        // 签收图单张取（2026-12-24）：收货人的签收单，公用设备换号时也不许留在缓存里
+        if (path === CLIENT_FINANCE2_BILLS_PATH || path.startsWith("/staff/origin-transfer/") || SIGN_PHOTO_PATHS.has(path)) rawRes.setHeader("Cache-Control", "private, no-store");
         const query: Record<string, string | undefined> = {};
         requestUrl.searchParams.forEach((value, key) => {
           query[key] = value;

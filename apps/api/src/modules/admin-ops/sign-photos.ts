@@ -4,18 +4,24 @@
  *
  * 一票货在一张派送单上（admin_lastmile_orders 一行）最多 MAX_SIGN_PHOTOS 张有效签收图：
  *  · 第一张 = 老那一列 sign_product_image_base64（签收时传的那张；员工重新签收、拆派仓自动签收也只换这一张，原来就这样）；
- *  · 补传的 = admin_lastmile_sign_photos（生图 bytea）。两边不存同一张。
+ *  · 补传的 = admin_lastmile_sign_photos（生图 bytea）。
+ *  · 同一张图（字节一模一样）只存一份：补传一张已经有的 → 当成传过了（不报错、不多占名额，网断了重传也没事）；
+ *    签收 / 重新签收换上来的第一张跟某张补传的一样 → 那张补传的删掉（图还在第一张里）。
  *  · 作废不真删，记下谁、什么时候；作废以后谁都看不到（只留底）。至少留一张有效的（签收凭证），要换就先补传对的、再作废错的。
  *    作废第一张：最早那张补传的挪上去当第一张，原来那张原图挪进新表留底（was_main）。
  *  · 补传只给已签收的行；签收了却没有图的老行（线上有），补的第一张就放回老那一列当第一张。
+ *  · 补传 / 作废都不改派送单那一行的更新时间：轨迹、代理页按更新时间挑「最新那张派送单」，
+ *    给老一趟补图、作废不能让老一趟变成「最新」（Codex 审查第 1 轮）。
  *
  * 轨迹接口只给「图的编号」，图走单张取的接口（客户开着轨迹弹窗每 10 秒刷新一次，不能每次都把图带上）：
- *  · 第一张 "m.<派送单行 id>.<行更新时间毫秒>"：重新签收、拆派仓换图、作废挪位都会改这一行，编号跟着变，弹窗才知道要重取；
+ *  · 第一张 "m.<派送单行 id>.<图内容的 md5 前 16 位>"：图换了编号就变（弹窗才知道要重取），派送单别的字段改了编号不变；
+ *    取图、作废都核这个版本，对不上就是「这张已经被换掉了」；
  *  · 补传的 "p.<图 id>"：一张图一个号，不会变。
  *
  * 锁序：跟签收 / 撤销签收 / 删派送单一样先锁派送单那一行（FOR UPDATE），锁后重读再判断（CLAUDE.md 第 28 条）。
  */
-import type { Prisma } from "@prisma/client";
+import { createHash } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prisma";
 import { sniffImageBase64, type SniffedImage } from "../core/image-sniff";
 import { UPLOAD_IMAGE_MAX_BASE64, uploadTooLargeMessage } from "../core/upload-limit";
@@ -27,11 +33,16 @@ export { MAX_SIGN_PHOTOS };
 type Db = typeof prisma | Prisma.TransactionClient;
 
 export type SignPhotoRef =
-  | { kind: "main"; lastmileId: string; version: number }
+  | { kind: "main"; lastmileId: string; version: string }
   | { kind: "photo"; photoId: string };
 
-export function mainRef(lastmileId: string, updatedAt: Date): string {
-  return `m.${lastmileId}.${updatedAt.getTime()}`;
+/** 第一张的版本：图内容（老那一列存的 base64 文字）的 md5 前 16 位 —— 跟数据库 left(md5(列), 16) 算出来一样 */
+export function mainVersionOf(base64: string): string {
+  return createHash("md5").update(base64, "utf8").digest("hex").slice(0, 16);
+}
+
+export function mainRef(lastmileId: string, version: string): string {
+  return `m.${lastmileId}.${version}`;
 }
 
 export function photoRef(photoId: string): string {
@@ -41,17 +52,12 @@ export function photoRef(photoId: string): string {
 /** 认不出就 null（接口回 400）。只认字母数字和 _ . : -，长度有限 */
 export function parseSignPhotoRef(raw: unknown): SignPhotoRef | null {
   if (typeof raw !== "string" || raw.length > 200 || !/^[A-Za-z0-9_.:-]+$/.test(raw)) return null;
-  const main = /^m\.(.+)\.(\d{1,15})$/.exec(raw);
-  if (main) return { kind: "main", lastmileId: main[1], version: Number(main[2]) };
+  const main = /^m\.(.+)\.([0-9a-f]{16})$/.exec(raw);
+  if (main) return { kind: "main", lastmileId: main[1], version: main[2] };
   const photo = /^p\.(.+)$/.exec(raw);
   if (photo) return { kind: "photo", photoId: photo[1] };
   return null;
 }
-
-/** 「这一行有第一张」的条件：历史数据里 null 和 "" 两种空值都有（跟派送单列表 hasSignImage 一样） */
-export const HAS_MAIN_PHOTO = {
-  AND: [{ signImageBase64: { not: null } }, { signImageBase64: { not: "" } }],
-} satisfies Prisma.AdminLastmileOrderWhereInput;
 
 /** 补传的图跟签收时那张一样查：要真是一张图、不超过上传上限（2026-10-23 安全审查 S3 那套） */
 export function checkSignImageBase64(raw: unknown): { ok: true; base64: string; mime: SniffedImage } | { ok: false; message: string } {
@@ -64,27 +70,33 @@ export function checkSignImageBase64(raw: unknown): { ok: true; base64: string; 
 }
 
 /**
- * 一批派送单行现在有效的签收图编号（只取 id，不碰图片内容）：第一张在前，补传的按上传先后。没有图的行给空数组。
+ * 一批派送单行现在有效的签收图编号（不把图读回来，第一张的版本在数据库里算）：第一张在前，补传的按上传先后。没有图的行给空数组。
+ * 历史数据里第一张的空值有 null 和 "" 两种（跟派送单列表 hasSignImage 一样都算没有）。
  */
 export async function signPhotoRefsFor(
   db: Db,
   companyId: string,
-  rows: ReadonlyArray<{ id: string; updatedAt: Date }>,
+  rows: ReadonlyArray<{ id: string }>,
 ): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>(rows.map((r) => [r.id, []]));
   if (rows.length === 0) return out;
   const ids = rows.map((r) => r.id);
-  const withMain = await db.adminLastmileOrder.findMany({
-    where: { id: { in: ids }, companyId, ...HAS_MAIN_PHOTO },
-    select: { id: true },
-  });
+  // 列名核过数据库（admin_lastmile_orders：id / company_id / sign_product_image_base64，CLAUDE.md 第 26 条）
+  const mains = await db.$queryRaw<Array<{ id: string; v: string }>>`
+    SELECT id, left(md5(sign_product_image_base64), 16) AS v
+    FROM admin_lastmile_orders
+    WHERE id IN (${Prisma.join(ids)}) AND company_id = ${companyId}
+      AND sign_product_image_base64 IS NOT NULL AND sign_product_image_base64 <> ''`;
   const extras = await db.adminLastmileSignPhoto.findMany({
     where: { lastmileOrderId: { in: ids }, companyId, voidedAt: null },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true, lastmileOrderId: true },
   });
-  const mainIds = new Set(withMain.map((r) => r.id));
-  for (const r of rows) if (mainIds.has(r.id)) out.get(r.id)?.push(mainRef(r.id, r.updatedAt));
+  const mainVersion = new Map(mains.map((m) => [m.id, m.v]));
+  for (const r of rows) {
+    const v = mainVersion.get(r.id);
+    if (v) out.get(r.id)?.push(mainRef(r.id, v));
+  }
   for (const e of extras) out.get(e.lastmileOrderId)?.push(photoRef(e.id));
   return out;
 }
@@ -105,7 +117,7 @@ export async function signPhotoCountsFor(db: Db, companyId: string, ids: readonl
 /**
  * 读一张签收图（单张取的接口用）。只认 shipmentIds 这几票货的派送单行（调用方按角色先算好能看哪几票），作废的不给。
  * lastmileId 给了就只认这一行的图（尾端派送「看凭证」按行取）。
- * 第一张不核编号里的版本：给的就是现在那张（版本只是弹窗缓存用的键）。
+ * 第一张要核编号里的版本：图已经换了（重新签收、拆派仓换图、作废挪位）就当不在，免得编号和图对不上。
  */
 export async function readSignPhoto(
   db: Db,
@@ -122,7 +134,7 @@ export async function readSignPhoto(
       select: { signImageBase64: true },
     });
     const base64 = row?.signImageBase64 || "";
-    if (!base64) return null;
+    if (!base64 || mainVersionOf(base64) !== ref.version) return null;
     return { mime: sniffImageBase64(base64) ?? "image/jpeg", base64 };
   }
   const photo = await db.adminLastmileSignPhoto.findFirst({
@@ -149,41 +161,67 @@ export class SignPhotoRuleError extends Error {
 
 const newPhotoId = (): string => `lsp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-/** 锁后重读状态、数现在有效的张数（第一张算一张）。调用前事务里必须已经 FOR UPDATE 锁住派送单那一行 */
-async function countAfterLock(tx: Prisma.TransactionClient, companyId: string, lastmileId: string) {
+/** 锁后重读：状态、更新时间、第一张、补传的（没作废的，按先后）。调用前事务里必须已经 FOR UPDATE 锁住派送单那一行 */
+async function readAfterLock(tx: Prisma.TransactionClient, companyId: string, lastmileId: string) {
   const row = await tx.adminLastmileOrder.findFirst({
     where: { id: lastmileId, companyId },
-    select: { id: true, status: true, updatedAt: true },
+    select: { id: true, status: true, updatedAt: true, signImageBase64: true },
   });
   if (!row) return null;
-  const hasMain = (await tx.adminLastmileOrder.count({ where: { id: lastmileId, ...HAS_MAIN_PHOTO } })) > 0;
+  const main = row.signImageBase64 || null;
   const extras = await tx.adminLastmileSignPhoto.findMany({
     where: { lastmileOrderId: lastmileId, voidedAt: null },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true },
   });
-  return { row, hasMain, extras, count: (hasMain ? 1 : 0) + extras.length };
+  return { row, main, extras, count: (main ? 1 : 0) + extras.length };
 }
 
-/** 补传一张（员工 / 管理员）。派送单不存在回 null */
+/**
+ * 签收 / 重新签收换上来的第一张跟哪张补传的一模一样，就把那张补传的删掉（图还在第一张里，不算丢）。
+ * 给签收接口（admin-ops/routes.ts 的 /admin/lastmile/status）在同一个事务里、锁住派送单之后调。返回删了几张。
+ */
+export async function dropExtrasSameAsMain(tx: Prisma.TransactionClient, lastmileId: string, mainBase64: string): Promise<number> {
+  const extras = await tx.adminLastmileSignPhoto.findMany({
+    where: { lastmileOrderId: lastmileId, voidedAt: null },
+    select: { id: true, content: true },
+  });
+  if (extras.length === 0) return 0;
+  const bytes = Buffer.from(mainBase64, "base64");
+  const same = extras.filter((e) => Buffer.from(e.content).equals(bytes)).map((e) => e.id);
+  if (same.length > 0) await tx.adminLastmileSignPhoto.deleteMany({ where: { id: { in: same } } });
+  return same.length;
+}
+
+/** 补传一张（员工 / 管理员）。派送单不存在回 null；跟已有的一模一样回 duplicate（不多存） */
 export async function addSignPhoto(
   companyId: string,
   lastmileId: string,
   image: { base64: string; mime: SniffedImage },
   by: { userId: string; userName: string },
-): Promise<{ count: number } | null> {
+): Promise<{ count: number; duplicate: boolean } | null> {
   return prisma.$transaction(async (tx) => {
     // 先锁派送单那一行（锁序跟签收 / 撤销签收 / 删派送单一样），锁后重读再判断（CLAUDE.md 第 28 条）
     await tx.$queryRaw`SELECT id FROM admin_lastmile_orders WHERE id = ${lastmileId} AND company_id = ${companyId} FOR UPDATE`;
-    const cur = await countAfterLock(tx, companyId, lastmileId);
+    const cur = await readAfterLock(tx, companyId, lastmileId);
     if (!cur) return null;
     if (cur.row.status !== "SIGNED") throw new SignPhotoRuleError("这票还没签收：请先点「上传签收」");
+    // 同一张图已经有了（选重了、网断了重传）：当成传过了，先于「满 5 张」判断，满了以后重传也不报错
+    const bytes = Buffer.from(image.base64, "base64");
+    if (cur.main && Buffer.from(cur.main, "base64").equals(bytes)) return { count: cur.count, duplicate: true };
+    if (cur.extras.length > 0) {
+      const contents = await tx.adminLastmileSignPhoto.findMany({
+        where: { id: { in: cur.extras.map((e) => e.id) } },
+        select: { content: true },
+      });
+      if (contents.some((c) => Buffer.from(c.content).equals(bytes))) return { count: cur.count, duplicate: true };
+    }
     if (cur.count >= MAX_SIGN_PHOTOS) {
       throw new SignPhotoRuleError(`每票最多 ${MAX_SIGN_PHOTOS} 张签收图，这票已经有 ${cur.count} 张了`);
     }
-    if (!cur.hasMain) {
-      // 签收了却没有图的老行：补的第一张就是第一张，放回老那一列（老页面、拆派仓核对都认那一列）
-      await tx.adminLastmileOrder.update({ where: { id: lastmileId }, data: { signImageBase64: image.base64 } });
+    if (!cur.main) {
+      // 签收了却没有图的老行：补的第一张就是第一张，放回老那一列（老页面、拆派仓核对都认那一列）。更新时间照旧（见文件头）
+      await tx.adminLastmileOrder.update({ where: { id: lastmileId }, data: { signImageBase64: image.base64, updatedAt: cur.row.updatedAt } });
     } else {
       await tx.adminLastmileSignPhoto.create({
         data: {
@@ -191,13 +229,15 @@ export async function addSignPhoto(
           companyId,
           lastmileOrderId: lastmileId,
           mime: image.mime,
-          content: Buffer.from(image.base64, "base64"),
+          content: bytes,
           uploadedBy: by.userId,
           uploadedByName: by.userName,
+          // 拿到锁以后才定先后（并发补传时谁先谁后跟拿锁的顺序一致，「最早补传的」挪位才确定）
+          createdAt: new Date(),
         },
       });
     }
-    return { count: cur.count + 1 };
+    return { count: cur.count + 1, duplicate: false };
   });
 }
 
@@ -211,36 +251,39 @@ export async function voidSignPhoto(
   return prisma.$transaction(async (tx) => {
     // 先锁派送单那一行（锁序跟签收 / 撤销签收 / 删派送单一样），锁后重读再判断（CLAUDE.md 第 28 条）
     await tx.$queryRaw`SELECT id FROM admin_lastmile_orders WHERE id = ${lastmileId} AND company_id = ${companyId} FOR UPDATE`;
-    const cur = await countAfterLock(tx, companyId, lastmileId);
+    const cur = await readAfterLock(tx, companyId, lastmileId);
     if (!cur) return null;
     const now = new Date();
     if (ref.kind === "main") {
-      if (ref.lastmileId !== lastmileId || !cur.hasMain) throw new SignPhotoRuleError("这张签收图不在这票上，或已经作废了", 404);
+      if (ref.lastmileId !== lastmileId || !cur.main) throw new SignPhotoRuleError("这张签收图不在这票上，或已经作废了", 404);
       // 管理员看的那张已经被换掉了（有人重新签收 / 拆派仓换了图 / 别人刚作废挪了位）—— 不许作废一张他没看过的图
-      if (ref.version !== cur.row.updatedAt.getTime()) {
+      if (mainVersionOf(cur.main) !== ref.version) {
         throw new SignPhotoRuleError("这张签收图刚被换过，请关掉「看凭证」重新打开再作废", 409);
       }
       if (cur.count <= 1) throw new SignPhotoRuleError("至少要留一张签收图：请先补传对的那张，再作废这张");
-      const main = await tx.adminLastmileOrder.findUniqueOrThrow({ where: { id: lastmileId }, select: { signImageBase64: true } });
-      const oldMain = main.signImageBase64 ?? "";
       const next = await tx.adminLastmileSignPhoto.findUniqueOrThrow({ where: { id: cur.extras[0].id }, select: { id: true, content: true } });
-      // 原来那张挪进新表留底（作废），最早那张补传的挪上去当第一张，再删掉它在新表里那一行（两边不存同一张）
+      // 原来那张挪进新表留底（作废），最早那张补传的挪上去当第一张，再删掉它在新表里那一行（同一张图只存一份）
       await tx.adminLastmileSignPhoto.create({
         data: {
           id: newPhotoId(),
           companyId,
           lastmileOrderId: lastmileId,
-          mime: sniffImageBase64(oldMain) ?? "image/jpeg",
-          content: Buffer.from(oldMain, "base64"),
+          mime: sniffImageBase64(cur.main) ?? "image/jpeg",
+          content: Buffer.from(cur.main, "base64"),
           wasMain: true,
           uploadedBy: null,
           uploadedByName: "",
+          createdAt: now,
           voidedAt: now,
           voidedBy: by.userId,
           voidedByName: by.userName,
         },
       });
-      await tx.adminLastmileOrder.update({ where: { id: lastmileId }, data: { signImageBase64: Buffer.from(next.content).toString("base64") } });
+      // 更新时间照旧：别让这一趟因为挪了张图就变成轨迹里的「最新派送」（见文件头）
+      await tx.adminLastmileOrder.update({
+        where: { id: lastmileId },
+        data: { signImageBase64: Buffer.from(next.content).toString("base64"), updatedAt: cur.row.updatedAt },
+      });
       await tx.adminLastmileSignPhoto.delete({ where: { id: next.id } });
     } else {
       if (!cur.extras.some((e) => e.id === ref.photoId)) throw new SignPhotoRuleError("这张签收图不在这票上，或已经作废了", 404);

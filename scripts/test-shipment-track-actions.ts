@@ -24,6 +24,8 @@ function match(row: Row, where: any = {}): boolean {
     if (k === "AND") return (Array.isArray(v) ? v : [v]).every((w: any) => match(row, w));
     if (k === "NOT") return !match(row, v);
     if (v === undefined) return true;
+    // 关联表上的条件（2026-12-24：客户看轨迹，子单也叠 order.clientId）：按那条关联记录再比一遍
+    if (relations.has(k) && v && typeof v === "object" && !Array.isArray(v) && !("in" in v) && !("some" in v) && !("is" in v)) return row[k] != null && match(row[k], v);
     if (v === null) return row[k] == null;
     if (typeof v !== "object" || v instanceof Date) return row[k] === v;
     if ("in" in v) return v.in.includes(row[k]);

@@ -6,7 +6,7 @@ import { openShipmentTrack } from "../shipment/ShipmentTrackModal";
 import { Finance2HoldPanel } from "../../components/finance2/Finance2HoldPanel";
 import { createRequestGate } from "../shared/request-gate";
 import { compressImageForUpload } from "../shared/image-compress";
-import { MAX_SIGN_PHOTOS, signPhotoCountOf } from "../../../../../packages/shared-types/sign-photos";
+import { MAX_SIGN_PHOTOS, signPhotoCountOf, signRoomOf } from "../../../../../packages/shared-types/sign-photos";
 import { downloadLastmileCustomerWorkbook } from "./exportDispatchWorkbooks";
 import type { LastmileOrderItem, LastmileShipmentOption, LastmileWdGroup } from "./types";
 import {
@@ -67,6 +67,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   /** 这次选照片是「上传签收」还是「补传签收图」、最多能选几张（2026-12-24） */
   const [signMode, setSignMode] = useState<"sign" | "add">("sign");
   const [signRoom, setSignRoom] = useState(MAX_SIGN_PHOTOS);
+  const [signHave, setSignHave] = useState(0);
   const [orderSearch, setOrderSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<LastmileStatusFilter>("all");
   const [busy, setBusy] = useState(false);
@@ -323,8 +324,13 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       setBusy(false);
     }
     if (!voided) return;
-    // 作废已经成了，下面是刷新：刷新出错不能再报成「作废失败」
+    // 作废已经成了，下面是刷新：刷新出错不能再报成「作废失败」；弹窗里先把这一张拿掉，刷新没成也不会还显示作废的那张
     props.onToast(`已作废运单 ${label} 的第 ${index + 1} 张签收图`);
+    setViewer((cur) => {
+      if (!cur || cur.order.id !== order.id) return cur;
+      const left = cur.refs.filter((r) => r !== ref);
+      return left.length === 0 ? null : { ...cur, refs: left, index: Math.min(cur.index, left.length - 1) };
+    });
     void openSignImage(order, index);
     await props.onReloadOrders();
   };
@@ -343,7 +349,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   const startSignPick = (order: LastmileOrderItem, mode: "sign" | "add") => {
     setSignTargetId(order.id);
     setSignMode(mode);
-    setSignRoom(mode === "sign" ? MAX_SIGN_PHOTOS : Math.max(0, MAX_SIGN_PHOTOS - signPhotoCountOf(order)));
+    setSignRoom(signRoomOf(order, mode));
+    setSignHave(signPhotoCountOf(order));
     signFileRef.current?.click();
   };
 
@@ -357,6 +364,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     const targetId = signTargetId;
     const mode = signMode;
     const room = signRoom;
+    const have = signHave;
     // 只清自己这一票：传完回来时员工可能已经点了别的票（dsh 第 3、4 轮）
     const clearTarget = () => setSignTargetId((cur) => (cur === targetId ? "" : cur));
     const unreadable = () => {
@@ -364,11 +372,13 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     };
     if (files.length === 0) { clearTarget(); return; }
     if (files.length > room) {
-      props.onToast(mode === "sign"
-        ? `每票最多 ${MAX_SIGN_PHOTOS} 张签收图，这次选了 ${files.length} 张，请少选几张再传`
-        : room === 0
+      props.onToast(mode === "add"
+        ? room === 0
           ? `这票已经有 ${MAX_SIGN_PHOTOS} 张签收图了，不能再补传`
-          : `这票还能补传 ${room} 张，这次选了 ${files.length} 张，请少选几张再传`);
+          : `这票还能补传 ${room} 张，这次选了 ${files.length} 张，请少选几张再传`
+        : have > 0
+          ? `这票撤销签收前的 ${have} 张签收图都还在，这次最多选 ${room} 张（第一张会换掉原来的第一张），这次选了 ${files.length} 张，请少选几张再传`
+          : `每票最多 ${MAX_SIGN_PHOTOS} 张签收图，这次选了 ${files.length} 张，请少选几张再传`);
       clearTarget();
       return;
     }
@@ -389,18 +399,22 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
         images.push(base64);
       }
       let done = 0;
+      let same = 0; // 跟已经有的一模一样、后端没多存的（选重了、上次其实传上了）
       try {
         if (mode === "sign") {
           await postLastmileJson("/admin/lastmile/status", { id: targetId, status: "SIGNED", signImageBase64: images[0] });
           done = 1;
         }
         for (const imageBase64 of images.slice(done)) {
-          await postLastmileJson("/admin/lastmile/sign-photos", { id: targetId, imageBase64 });
+          const r = await postLastmileJson("/admin/lastmile/sign-photos", { id: targetId, imageBase64 }) as { duplicate?: boolean } | null;
+          if (r?.duplicate) same += 1;
           done += 1;
         }
+        const saved = images.length - same;
+        const sameNote = same > 0 ? `（有 ${same} 张跟已经传的一模一样，没重复存）` : "";
         props.onToast(mode === "sign"
-          ? (images.length > 1 ? `该票运单已签收，传了 ${images.length} 张签收图` : "该票运单已签收")
-          : `补传了 ${images.length} 张签收图`);
+          ? (images.length > 1 ? `该票运单已签收，传了 ${saved} 张签收图${sameNote}` : "该票运单已签收")
+          : saved > 0 ? `补传了 ${saved} 张签收图${sameNote}` : `这几张跟已经传的一模一样，没重复存`);
       } catch (error) {
         const reason = error instanceof Error ? error.message : "请重试";
         props.onToast(done === 0
@@ -438,6 +452,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   };
 
   const deleteOrder = async (order: LastmileOrderItem) => {
+    if (busy) return; // 签收图还在传 / 在作废：别把这一行删在半路上（Codex 审查第 1 轮）
     if (!confirm(`确定从 ${order.deliveryNo} 删除运单 ${order.trackingNo || order.shipmentId}？`)) return;
     try {
       const response = await fetch(`${apiBaseUrl()}/admin/lastmile/orders?id=${encodeURIComponent(order.id)}`, {
@@ -951,7 +966,7 @@ function LastmileWdCard(props: WdCardProps) {
                         <button type="button" disabled={props.busy} style={{ background: "var(--white)" }} onClick={() => void props.onUnsign(order)}>撤销签收</button>
                       )}
                       <button type="button" disabled={!order.trackingNo} style={{ background: "var(--white)" }} onClick={() => order.trackingNo && openShipmentTrack({ trackingNo: order.trackingNo })}>物流轨迹</button>
-                      <button type="button" className="is-danger" style={{ background: "var(--white)" }} onClick={() => void props.onDelete(order)}>删除</button>
+                      <button type="button" disabled={props.busy} className="is-danger" style={{ background: "var(--white)" }} onClick={() => void props.onDelete(order)}>删除</button>
                     </div>
                   </div>
                 ))}

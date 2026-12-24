@@ -703,7 +703,7 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
 
     // 派送单一车拉多家的货：只取这张运单自己那一行，派送单号（能串到别人）不给
     // 签收图多张（2026-12-24）起图不塞进轨迹返回，只给编号 signPhotos，图走 /agent/shipments/sign-photo 单张取（跟客户那边一样）
-    const LASTMILE_SELECT = { id: true, updatedAt: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true } as const;
+    const LASTMILE_SELECT = { id: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true } as const;
     const lastmile = await prisma.adminLastmileOrder.findFirst({
       where: { shipmentId: shipment.id, companyId: auth.companyId },
       orderBy: { updatedAt: "desc" },

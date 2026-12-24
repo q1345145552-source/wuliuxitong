@@ -20,7 +20,7 @@ import { BusinessError } from "../core/business-error";
 import { UPLOAD_IMAGE_MAX_BASE64, uploadTooLargeMessage } from "../core/upload-limit";
 import { sniffImageBase64 } from "../core/image-sniff";
 import {
-  MAX_SIGN_PHOTOS, SignPhotoRuleError, addSignPhoto, checkSignImageBase64, parseSignPhotoRef,
+  MAX_SIGN_PHOTOS, SignPhotoRuleError, addSignPhoto, checkSignImageBase64, dropExtrasSameAsMain, parseSignPhotoRef,
   readSignPhoto, signPhotoCountsFor, signPhotoRefsFor, voidSignPhoto,
 } from "./sign-photos";
 
@@ -601,7 +601,7 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
     if (!id) { fail(res, 400, "BAD_REQUEST", "id 为必填"); return; }
     const row = await prisma.adminLastmileOrder.findFirst({
       where: { id, companyId: auth.companyId },
-      select: { id: true, status: true, updatedAt: true },
+      select: { id: true, status: true },
     });
     if (!row) { fail(res, 404, "NOT_FOUND", "派送单不存在"); return; }
     const refs = (await signPhotoRefsFor(prisma, auth.companyId, [row])).get(row.id) ?? [];
@@ -636,7 +636,8 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
     try {
       const result = await addSignPhoto(auth.companyId, id, image, { userId: auth.userId, userName: auth.name ?? "" });
       if (!result) { fail(res, 404, "NOT_FOUND", "派送单不存在"); return; }
-      ok(res, { count: result.count, max: MAX_SIGN_PHOTOS });
+      // duplicate：这张跟已有的一模一样，当成传过了（没多存、不占名额）
+      ok(res, { count: result.count, max: MAX_SIGN_PHOTOS, duplicate: result.duplicate });
     } catch (e) {
       if (e instanceof SignPhotoRuleError) { fail(res, e.status, e.status === 404 ? "NOT_FOUND" : "VALIDATION_ERROR", e.message); return; }
       throw e;
@@ -1100,6 +1101,8 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       }
 
       const row = await tx.adminLastmileOrder.update({ where: { id: own.id }, data: updateData });
+      // 签收图多张（2026-12-24）：换上来的第一张跟哪张补传的一模一样，那张补传的删掉（同一张图只存一份，见 ./sign-photos.ts）
+      if (hasSignImage) await dropExtrasSameAsMain(tx, own.id, rawSignImage as string);
       if (body.status !== "SIGNED") return row;
       /**
        * 已经签收过了就到此为止：派送单本身该改的（比如重新上传一张更清楚的签收图）

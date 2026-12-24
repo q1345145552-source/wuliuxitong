@@ -193,6 +193,8 @@ let trackChildren: any[] = [];         // 它的子单
     // 2026-09-28 分支审查后这句还并上了运单 / 订单 / 集货任务的柜号（仍以 container_no 列名返回）；
     // 另一句取「看的这个客户自己的运单号」（这些不抹）
     if (/SELECT lower\(s\.tracking_no\) AS t FROM shipments s JOIN orders o ON o\.id = s\.order_id/.test(sql)) return [];
+    // 2026-12-24 签收图多张：轨迹给签收图编号，第一张的版本在数据库里算（只回 id 和 md5 前 16 位，不把图读回来）；这里没有图
+    if (/^ SELECT id, left\(md5\(sign_product_image_base64\), 16\) AS v FROM admin_lastmile_orders WHERE id IN \(\?\) AND company_id = \? AND sign_product_image_base64 IS NOT NULL AND sign_product_image_base64 <> '' ?$/.test(sql)) return [];
     assert.match(sql, /SELECT DISTINCT btrim\(v\.no\) AS container_no FROM \( SELECT c\.container_no AS no FROM containers c/, `路由多了一句没见过的原生查询：${sql}`);
     return [];
   },

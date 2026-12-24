@@ -146,7 +146,7 @@ check("V6 父单轨迹查子单派送单：明着写 select，只要派送信息
   assert.match(block, /select: \{ shipmentId: true, \.\.\.LASTMILE_TRACK_SELECT \}/, "子单派送单没有明着写 select");
   const sel = /const LASTMILE_TRACK_SELECT = \{([^}]*)\} as const;/.exec(src);
   assert.ok(sel, "轨迹的派送单 select 常量没了");
-  assert.match(sel[1], /id: true, updatedAt: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true/);
+  assert.match(sel[1], /id: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true/);
   assert.doesNotMatch(sel[1], /signImageBase64/, "轨迹又把签收图那一列查回来了");
 });
 

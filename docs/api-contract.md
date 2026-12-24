@@ -1314,25 +1314,27 @@
 - 存法：
   - 第一张还在 `admin_lastmile_orders.sign_product_image_base64`。签收时选的第一张、重新签收、拆派仓自动签收都只换它。
   - 补传的进新表 `admin_lastmile_sign_photos`（迁移 `20261229_lastmile_sign_photos`，12 列）：生图 bytea；作废记 `voided_at / voided_by / voided_by_name`，不真删；派送单行删了跟着删。
-  - 两边不存同一张。
+  - 同一张图只存一份：补传重复的回 `duplicate: true`；签收接口换上来的第一张跟某张补传的一样，删掉那张补传的。
+  - 补传、作废都不改派送单那一行的 `updated_at`（轨迹按它挑最新那张派送单）。
 - 轨迹（`GET /client/shipments/track`、`GET /agent/shipments/track`）：
   - `lastmile`（父单、每张子单各一份）不再有 `signImageBase64`，改成 `signPhotos: string[]` 编号，第一张在前。
-  - 编号格式：第一张 `m.<派送单行 id>.<行更新时间毫秒>`，换图版本就变；补传的 `p.<图 id>`。
+  - 编号格式：第一张 `m.<派送单行 id>.<图内容 md5 前 16 位>`，换图才变；补传的 `p.<图 id>`。
+  - 客户看轨迹，子单也只给自己订单上的（脏子单不给）。
 - 单张取：
   - `GET /client/shipments/sign-photo?trackingNo=&ref=`（客户 / 员工 / 管理员）、`GET /agent/shipments/sign-photo?trackingNo=&ref=`（代理），返回 `{ mime, base64 }`。
   - 能看哪几票跟轨迹一样：`trackingNo` 那票加它的子单。客户只认自己的单（子单也叠这个条件），代理只认名下客户的。
-  - 查不到、别人的、作废的，一律 `404`。`ref` 认不出 `400`。
+  - 查不到、别人的、作废的、第一张已经换掉的旧编号，一律 `404`。`ref` 认不出 `400`。响应带 `Cache-Control: private, no-store`。
 - 尾端派送：
   - `GET /admin/lastmile/sign-photos?id=`（员工 / 管理员）：返回 `{ refs, max, status }`。
   - `GET /admin/lastmile/sign-photo?id=&ref=`：返回 `{ mime, base64 }`，只认这一行的图。
   - 派送单列表每行多 `signPhotoCount`（第一张加上没作废的补传）。
   - 老的 `GET /admin/lastmile/sign-image` 照旧只给第一张，留给老页面。
 - `POST /admin/lastmile/sign-photos` `{ id, imageBase64 }`（员工 / 管理员）：
-  - 只给已签收的行，否则 `400`。满 5 张 `400`；不是图、超大 `400`（跟签收同一套检查）；派送单不存在或是别家的 `404`。
+  - 只给已签收的行，否则 `400`。跟已有的一模一样回 `200 { duplicate: true }`（满 5 张也一样）；满 5 张传新的 `400`；不是图、超大 `400`（跟签收同一套检查）；派送单不存在或是别家的 `404`。
   - 签收了却没有图的老行，补的第一张放回老那一列。
-  - 成功返回 `{ count, max }`。
+  - 成功返回 `{ count, max, duplicate }`。
 - `POST /admin/lastmile/sign-photos/void` `{ id, ref }`（只给管理员，员工 `403`）：
   - 只剩一张 `400`；不在这一行或已作废 `404`。
-  - 作废第一张：编号里的版本要等于这一行现在的更新时间，不然 `409`（图刚被换过）。然后最早那张补传的挪上去当第一张，原图挪进新表留底（`was_main = true`）。
+  - 作废第一张：编号里的版本要等于现在那张图的 md5 前 16 位，不然 `409`（图刚被换过）。然后最早那张补传的挪上去当第一张，原图挪进新表留底（`was_main = true`）。
 - 补传、作废都先 `FOR UPDATE` 锁派送单那一行，锁后重读再数。
-- 测试：`test:sign-photos-multi`（不连库 8 项，含轨迹弹窗小图组件真跑）、`test:sign-photos-multi-db`（真库 16 项）。
+- 测试：`test:sign-photos-multi`（不连库 9 项，含轨迹弹窗小图组件真跑）、`test:sign-photos-multi-db`（真库 21 项）。

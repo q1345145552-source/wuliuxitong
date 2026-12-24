@@ -184,6 +184,9 @@ function workspaceFixture(orderRows: Row[], replies: Array<{status:number;data?:
     /** 在隐藏的选文件框里选一个文件（用最新一次渲染的处理函数，跟页面一样） */
     async chooseFile(file:Row){const input=nodes(render()).find(n=>n.type==="input"&&n.props.type==="file");assert.ok(input,"file input");input.props.onChange({target:{files:[file],value:"x"}});
       for(let i=0;i<5;i++)await new Promise<void>(resolve=>setImmediate(resolve));},
+    /** 一次选好几张（2026-12-24 签收图多张） */
+    async chooseFiles(files:Row[]){const input=nodes(render()).find(n=>n.type==="input"&&n.props.type==="file");assert.ok(input,"file input");input.props.onChange({target:{files,value:"x"}});
+      for(let i=0;i<10;i++)await new Promise<void>(resolve=>setImmediate(resolve));},
   };
 }
 
@@ -577,6 +580,20 @@ async function main() {
     ⚠️ 上面那些假运单的 containerItems 都是空的，所以整柜排除那条在它们身上**等于没测**
     （2026-09-23 第 2 轮复核点名要补的）。这里专门造一张「装在整柜里」的单，
     证明 /staff/shipments 的候选真的把它筛掉了 —— 尾端派送的候选走的就是这个接口。 */
+ /* 2026-12-24 签收图多张（Codex 审查第 1 轮）：撤销签收后重新签收，原来留着的图都还在 —— 第一张是换掉原来的第一张，
+    这次最多能选「5 − 现有 + 1」张；选多了整批不传、说清楚；补传回来「一模一样」的照实说没重复存。 */
+ check("36) 撤销签收后重新签收：最多能选几张按留着的图算，选多了整批不传；补传重复的照实说",async()=>{
+  const row={...delivery("lm1","S1","WD000001","DELIVERING"),trackingNo:"S1",hasSignImage:true,signPhotoCount:4};
+  const Reader=class{result:string|null=null;onload:any;onerror:any;onabort:any;readAsDataURL(file:Row){this.result=`data:image/jpeg;base64,${file.b64}`;setImmediate(()=>this.onload?.());}};
+  const ui=workspaceFixture([row],[{status:200,data:{}},{status:200,data:{count:5,duplicate:true}}],[],false,{FileReader:Reader});
+  ui.clickSign(0);await ui.chooseFiles([{size:10,name:"a.jpg",b64:"QUFB"},{size:10,name:"b.jpg",b64:"QkJC"},{size:10,name:"c.jpg",b64:"Q0ND"}]);
+  assert.equal(ui.requests.length,0,`选多了还发了请求：${JSON.stringify(ui.requests)}`);
+  assert.match(ui.toasts.at(-1)??"",/撤销签收前的 4 张签收图都还在，这次最多选 2 张/,`提示不对：${ui.toasts.at(-1)}`);
+  ui.clickSign(0);await ui.chooseFiles([{size:10,name:"a.jpg",b64:"QUFB"},{size:10,name:"b.jpg",b64:"QkJC"}]);
+  assert.deepEqual(ui.requests,[{id:"lm1",status:"SIGNED",signImageBase64:"QUFB"},{id:"lm1",imageBase64:"QkJC"}],`发出去的不对：${JSON.stringify(ui.toasts)}`);
+  assert.match(ui.toasts.at(-1)??"",/该票运单已签收，传了 1 张签收图（有 1 张跟已经传的一模一样，没重复存）/,`提示不对：${ui.toasts.at(-1)}`);
+ });
+
  check("28) 装在整柜里的运单，不出现在尾端派送候选里", async () => {
   const normal=ship("NORMAL1");const inFcl=ship("INFCL1");
   (inFcl as any).containerItems=[{container:{isFcl:true}}];

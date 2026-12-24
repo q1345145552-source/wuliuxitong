@@ -1579,7 +1579,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     // 签收图多张（2026-12-24）起不再把图塞进轨迹返回（客户弹窗每 10 秒刷新一次），只给编号 signPhotos，
     // 图走下面 /client/shipments/sign-photo 单张取 —— 所以这里明着写 select，不读图片那一列
     const LASTMILE_TRACK_SELECT = {
-      id: true, updatedAt: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true,
+      id: true, carrierName: true, driverName: true, licensePlate: true, phoneNumber: true, status: true,
     } as const;
     const lastmileOrder = await prisma.adminLastmileOrder.findFirst({
       where: { shipmentId: shipment.id },
@@ -1590,7 +1590,13 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     const childShipments = shipment.parentTrackingNo
       ? []
       : await prisma.shipment.findMany({
-          where: { parentTrackingNo: shipment.trackingNo, companyId: auth.companyId },
+          // 客户：子单也叠「是自己的单」（2026-12-24 签收图多张 Codex 审查第 1 轮：历史脏数据里挂在别家订单上的子单，
+          // 原来会连轨迹带签收图编号一起给到父单的客户；代理那边 9-16 就这么加固了）。员工 / 管理员照旧看全部子单
+          where: {
+            parentTrackingNo: shipment.trackingNo,
+            companyId: auth.companyId,
+            ...(auth.role === "client" ? { order: { clientId: auth.userId } } : {}),
+          },
           include: {
             statusLogs: { orderBy: { changedAt: "asc" } },
             // 子单装在哪个柜：抹备注里的柜号要用（2026-09-28）；「装柜时间」那块也从这里来（2026-10-18，见 track-containers.ts）

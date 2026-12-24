@@ -9,6 +9,7 @@ import { useEffect, useReducer, useRef } from "react";
  * 客户开着弹窗每 10 秒刷新一次轨迹，编号没变就不再取；补传 / 作废 / 换图以后编号变了，只取新的那几张。
  * 同时最多取 2 张（单张最大好几 MB，别一下子把带宽占满）。
  * 一张：跟原来一样大图；几张：排成一排小图。点图看大图（大图能左右翻，由弹窗那边管）。
+ * 大图拿到的是「现在取到了哪几张」的查询函数，不是点那一刻的快照：慢网下先点开第一张，后面的取到了照样翻得到（Codex 审查第 1 轮）。
  */
 export type SignPhotoLoader = (ref: string, signal: AbortSignal) => Promise<string>;
 
@@ -20,10 +21,14 @@ export function SignPhotoStrip({
   refs,
   load,
   onZoom,
+  onProgress,
 }: {
   refs: readonly string[];
   load: SignPhotoLoader;
-  onZoom: (srcs: string[], index: number) => void;
+  /** list()：按编号顺序，每张取到了给图、还没取到给 null（大图那边每次画都重新问一遍） */
+  onZoom: (list: () => Array<string | null>, index: number) => void;
+  /** 每取到 / 取失败一张叫一次（大图开着时让它重画，刚取到的那张就出来了） */
+  onProgress?: () => void;
 }) {
   // 取到的图记在 ref 里（同步写，下一轮刷新马上认得出「这张取过了」），再用一个计数触发重画
   const cache = useRef(new Map<string, Thumb>());
@@ -31,6 +36,8 @@ export function SignPhotoStrip({
   const [retryTick, retry] = useReducer((n: number) => n + 1, 0);
   const loadRef = useRef(load);
   loadRef.current = load;
+  const progressRef = useRef(onProgress);
+  progressRef.current = onProgress;
   const key = refs.join("|");
 
   useEffect(() => {
@@ -50,6 +57,7 @@ export function SignPhotoStrip({
           cache.current.set(ref, { error: e instanceof Error ? e.message : "签收图没加载出来" });
         }
         redraw();
+        progressRef.current?.();
       }
     };
     for (let i = 0; i < PARALLEL; i++) void worker();
@@ -60,13 +68,14 @@ export function SignPhotoStrip({
 
   if (refs.length === 0) return null;
 
-  const loaded = refs.flatMap((ref) => {
-    const t = cache.current.get(ref);
-    return t && "src" in t ? [{ ref, src: t.src }] : [];
-  });
   const zoom = (ref: string) => {
-    const index = loaded.findIndex((x) => x.ref === ref);
-    if (index >= 0) onZoom(loaded.map((x) => x.src), index);
+    const snapshot = [...refs];
+    const index = snapshot.indexOf(ref);
+    if (index < 0) return;
+    onZoom(() => snapshot.map((r) => {
+      const t = cache.current.get(r);
+      return t && "src" in t ? t.src : null;
+    }), index);
   };
   const single = refs.length === 1;
   const box = single

@@ -5,7 +5,7 @@ import { subscribeRealtime } from "../../services/realtime";
 import { watchTracking } from "./watch-tracking";
 import { SignPhotoStrip, type SignPhotoLoader } from "./SignPhotoStrip";
 import { createRoot } from "react-dom/client";
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { authHeaders, apiBaseUrl, apiRequest, parseApiResponse, fetchWithSession as fetch } from "../../services/core-api";
 import { beijingDate } from "../shared/beijing-date";
 import { createRequestDeadline } from "../shared/request-deadline";
@@ -337,15 +337,22 @@ function TimelineNode({ item, isLast, isChild, index, tabTrackingNo, hideOperato
 
 function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; onReload?: () => void; signPhotoEndpoint: SignPhotoEndpoint }) {
   const [activeNo, setActiveNo] = useState(data.trackingNo);
-  // 大图：一组图 + 现在看第几张（签收图多张时能左右翻，2026-12-24）
-  const [zoom, setZoom] = useState<{ srcs: string[]; index: number } | null>(null);
-  const zoomCount = zoom?.srcs.length ?? 0;
+  // 大图：一组图（每次画都问一遍取到了哪几张，没取到的是 null）+ 现在看第几张（签收图多张时能左右翻，2026-12-24）
+  const [zoom, setZoom] = useState<{ list: () => Array<string | null>; index: number } | null>(null);
+  // 签收图每取到一张就重画一次：大图开着时刚取到的那张马上出来
+  const [, redrawZoom] = useReducer((n: number) => n + 1, 0);
+  const zoomList = zoom ? zoom.list() : [];
+  const zoomCount = zoomList.length;
   useEffect(() => {
     if (!zoomCount) return;
+    const step = (z: { list: () => Array<string | null>; index: number } | null, d: number) => {
+      const n = z ? z.list().length : 0;
+      return z && n > 1 ? { ...z, index: (z.index + d + n) % n } : z;
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setZoom(null);
-      else if (e.key === "ArrowLeft") setZoom((z) => (z && z.srcs.length > 1 ? { ...z, index: (z.index - 1 + z.srcs.length) % z.srcs.length } : z));
-      else if (e.key === "ArrowRight") setZoom((z) => (z && z.srcs.length > 1 ? { ...z, index: (z.index + 1) % z.srcs.length } : z));
+      else if (e.key === "ArrowLeft") setZoom((z) => step(z, -1));
+      else if (e.key === "ArrowRight") setZoom((z) => step(z, 1));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -505,13 +512,14 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
             key={tab.trackingNo}
             refs={tab.lastmile.signPhotos ?? []}
             load={loadSignPhoto}
-            onZoom={(srcs, index) => setZoom({ srcs, index })}
+            onZoom={(list, index) => setZoom({ list, index })}
+            onProgress={redrawZoom}
           />
         </div>
       ) : null}
 
       {/* 拆派仓的派送照片（2026-10-12）：只给员工 / 管理员看（老板第 256 条），按页签各查各的；没经过拆派仓的票整块不显示 */}
-      {canEditTimeline ? <ChaipaiPhotos key={tab.trackingNo} trackingNo={tab.trackingNo} onZoom={(src) => setZoom({ srcs: [src], index: 0 })} /> : null}
+      {canEditTimeline ? <ChaipaiPhotos key={tab.trackingNo} trackingNo={tab.trackingNo} onZoom={(src) => setZoom({ list: () => [src], index: 0 })} /> : null}
 
       {/* 产品信息 */}
       <div style={{ marginBottom: 14, fontSize: 13, color: "var(--t-muted)" }}>
@@ -663,7 +671,11 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
             cursor: "zoom-out",
           }}
         >
-          <img src={zoom.srcs[zoom.index]} alt={zoomCount > 1 ? `查看大图 第 ${zoom.index + 1} 张` : "查看大图"} style={{ maxWidth: "100%", maxHeight: "100%", borderRadius: 8 }} />
+          {zoomList[zoom.index] ? (
+            <img src={zoomList[zoom.index]!} alt={zoomCount > 1 ? `查看大图 第 ${zoom.index + 1} 张` : "查看大图"} style={{ maxWidth: "100%", maxHeight: "100%", borderRadius: 8 }} />
+          ) : (
+            <div style={{ color: "var(--white)", fontSize: 14 }}>这张还在加载…</div>
+          )}
           <div style={{ position: "absolute", top: 16, right: 20, color: "var(--white)", fontSize: 28, lineHeight: 1 }}>×</div>
           {zoomCount > 1 ? (
             <>
