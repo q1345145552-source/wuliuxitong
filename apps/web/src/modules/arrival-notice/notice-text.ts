@@ -10,6 +10,9 @@
  *   · 2 款及以上：第一句「共 2 款、17 件」，下面一款一行「1. 灯具 × 12 件　国内快递单号：…」，再一行「合计：…」。
  *     ⚠️ 多款的样子是统一方案第 4 节的示例，老板还没回话，定了只改这里。
  *   货型、单箱重、尺寸都不进文案。
+ *
+ * 2026-12-24 加运单号（客服叶伊宁：「发给客户的时候，客户就不用再问这个包裹对应的运单号是什么了」，
+ *   老板选「改，放第二行」）：第一句后面紧跟一行「运单号：GZ…」，一款、多款都在第二行；没填（或只有空格）就不写这一行。
  */
 import { noticeProductTotals } from "../../../../../packages/shared-types/arrival-notice-products";
 
@@ -29,6 +32,8 @@ export interface NoticeTextInput {
   volumeM3: number | null;
   /** YYYY-MM-DD */
   arrivedAt: string | null;
+  /** 运单号（2026-12-24）。卡片上传的是到货通知那格；已转出去的票后端给的是运单现在的号 */
+  trackingNo?: string | null;
   /** 各款（按页面顺序）。卡片上传的是 noticeProductsOf(n)，老后端没回 products 也拼得出一款 */
   products: ReadonlyArray<{ itemName: string | null; packageCount: number | null; domesticTrackingNo: string | null }>;
 }
@@ -69,6 +74,10 @@ export function buildArrivalNoticeText(n: NoticeTextInput): string {
     const sum = [total !== null ? `${total} 件` : "", ...size];
     if (sum.some(Boolean)) lines.push(`合计：${sum.filter(Boolean).join("　")}`);
   }
+
+  // 运单号放第二行，紧跟第一句（一款、多款一样；老板 12-24 选的位置）
+  const trackingNo = n.trackingNo?.trim();
+  if (trackingNo) lines.splice(1, 0, `运单号：${trackingNo}`);
 
   if (n.arrivedAt) lines.push(`到仓日期：${monthDay(n.arrivedAt)}`);
   lines.push("如需安排发货或有疑问，请随时联系我们，谢谢！");

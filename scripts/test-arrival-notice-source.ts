@@ -107,6 +107,38 @@ async function main(): Promise<void> {
     assert.equal(extra, buildArrivalNoticeText(two));
   });
 
+  await check("A1b 文案加运单号（2026-12-24 客服叶伊宁要、老板选「放第二行」）：一款 / 多款都紧跟第一句；没填、只有空格、不传都不写；前后空格去掉", async () => {
+    const base = {
+      clientId: "XHH-6661", warehouseId: "wh_guangzhou_01", weightKg: 7, volumeM3: 0.042, arrivedAt: "2026-12-23",
+      products: [{ itemName: "手机壳", packageCount: 1, domesticTrackingNo: "KK000041085144" }],
+    };
+    const full = { ...base, trackingNo: "GZ261201713" };
+    assert.equal(buildArrivalNoticeText(full), [
+      "您好！唛头 XHH-6661 的货已到广州仓，共 1 件。",
+      "运单号：GZ261201713",
+      "品名：手机壳",
+      "重量：7 公斤　体积：0.042 立方",
+      "国内快递单号：KK000041085144",
+      "到仓日期：12月23日",
+      "如需安排发货或有疑问，请随时联系我们，谢谢！",
+    ].join("\n"), "跟问老板时给他看的那一版不一样了");
+    const two = { ...full, products: [full.products[0], { itemName: "鞋", packageCount: 5, domesticTrackingNo: null }] };
+    assert.deepEqual(buildArrivalNoticeText(two).split("\n").slice(0, 3), [
+      "您好！唛头 XHH-6661 的货已到广州仓，共 2 款、6 件。",
+      "运单号：GZ261201713",
+      "1. 手机壳 × 1 件　国内快递单号：KK000041085144",
+    ], "多款时运单号也要在第二行");
+    const without = buildArrivalNoticeText(base);
+    assert.ok(!without.includes("运单号"), "不传运单号还写了那一行");
+    assert.equal(buildArrivalNoticeText({ ...base, trackingNo: null }), without, "没填运单号要跟不传一样");
+    assert.equal(buildArrivalNoticeText({ ...base, trackingNo: "   " }), without, "只有空格当没填");
+    assert.equal(buildArrivalNoticeText({ ...base, trackingNo: " GZ1 " }).split("\n")[1], "运单号：GZ1", "前后空格要去掉");
+    assert.equal(
+      buildArrivalNoticeText({ clientId: null, warehouseId: null, weightKg: null, volumeM3: null, arrivedAt: null, products: [], trackingNo: "GZ2" }),
+      "您好！您的货已到仓。\n运单号：GZ2\n如需安排发货或有疑问，请随时联系我们，谢谢！",
+    );
+  });
+
   await check("A2 菜单：员工、超管「运单」组第一项都是「到货通知」→ /staff/arrival-notices；顶栏标题登记了", () => {
     for (const role of ["staff", "admin"] as const) {
       const group = roleFunctionGroups[role].find((g) => g.groupLabel === "运单");
