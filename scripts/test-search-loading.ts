@@ -45,6 +45,12 @@
  *        整柜：更晚发的那次先失败、更早发的后成功，那句报错不被吞
  *   Q5f 粘贴以后改了框里的号 / 点了「清空已选」：上一轮没找到的号不再被后台刷新自动勾上
  *   Q5g 说了「没加载出来」以后列表好了：按框里现在的号自动再比，红字不再挂着
+ *
+ * dsh 审查第 1 轮（2026-12-25）补的：
+ *   Q4c / Q5c「可能不是最新的」旁边直接放「重新加载」（原来叫人点右上角「刷新数据」，管理员端没有那个按钮）
+ *   Q5h 等着拉完自动匹配时点「清空已选」：取消等待，拉完不再把号勾回去
+ *   Q7b 员工端第一次没加载出来：原因直接写进卡片（原来写「上面写了原因」，原因在页面最下面）
+ *   Q16 整柜柜子列表：查的时候「查询中」，没拉下来写原因，有条件没查到说「没有匹配的整柜」
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -205,6 +211,7 @@ async function main(): Promise<void> {
     const css = read("apps/web/src/app/globals.css");
     assert.match(css, /\.searching-state \{\s*animation: searching-in 0\.18s ease 0\.2s both;\s*\}/, "要晚 0.2 秒、先透明再淡入（both）");
     assert.match(css, /\.searching-icon \{[^}]*animation: searching-orbit 1\.4s linear infinite;/);
+    assert.match(css, /@keyframes searching-in \{\s*from \{ opacity: 0; \}\s*to \{ opacity: 1; \}\s*\}/, "淡入的关键帧没了（dsh 第 1 轮：原来只查了用到它）");
     assert.match(css, /@keyframes searching-orbit \{\s*from \{ transform: rotate\(0deg\) translateX\(3px\) rotate\(0deg\); \}\s*to \{ transform: rotate\(360deg\) translateX\(3px\) rotate\(-360deg\); \}\s*\}/, "放大镜绕小圈（自己不转）");
     assert.match(css, /\.searching-dots > span \{[^}]*animation: typingDot 1s infinite;/);
     assert.match(css, /\.searching-state--center \{\s*justify-content: center;\s*\}/);
@@ -297,7 +304,8 @@ async function main(): Promise<void> {
   const wd = (id: string, sid: string, no: string) => ({ id, companyId: "c", shipmentId: sid, trackingNo: sid, deliveryNo: no, status: "DELIVERING", driverName: "司机", phoneNumber: "123", licensePlate: "车", deliveryDate: "2026-12-25", signImageBase64: null });
 
   await check("Q4 尾端派送真跑：可派送运单还在拉、手上又搜不到写「查询中」，拉完真没有才写「没有匹配」；派送任务刷新中搜不到也是「查询中」", () => {
-    const ui = mountWorkspace({ shipmentsLoading: true });
+    const loadCalls = { n: 0 };
+    const ui = mountWorkspace({ shipmentsLoading: true, onLoadShipments() { loadCalls.n += 1; } });
     ui.openCreate();
     let pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("正在加载可派送运单") && !pick.includes("没有匹配"), `一张还没拉到：${pick}`);
@@ -333,6 +341,11 @@ async function main(): Promise<void> {
     ui.searchShipments("S9");
     pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("这份刚才没刷新成功，可能不是最新的") && !pick.includes("没有匹配的可派送运单"), `手上可能是旧的还说没有：${pick}`);
+    assert.ok(!pick.includes("刷新数据"), "还在叫人点右上角「刷新数据」（管理员端没有那个按钮）");
+    const reloadBtn = ui.find((n) => n.type === "button" && ui.textOf(n) === "重新加载");
+    assert.ok(reloadBtn, "「可能不是最新的」旁边要有「重新加载」");
+    reloadBtn.props.onClick();
+    assert.equal(loadCalls.n, 1, "点「重新加载」没去重拉可派送运单");
     ui.setProps({ shipmentsStale: false });
     pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("没有匹配的可派送运单"), `刷新成功了就照常说：${pick}`);
@@ -383,6 +396,9 @@ async function main(): Promise<void> {
     stale.paste("S1 S9");
     assert.equal(stale.checked(), 1);
     assert.ok(stale.text().includes("1 个运单号没能确认") && stale.text().includes("刚才没刷新成功，可能不是最新的") && !stale.text().includes("没找到"), stale.text());
+    const staleAlert = stale.find((n) => n.props?.className === "lastmile-alert lastmile-alert--error");
+    assert.ok(staleAlert && !stale.textOf(staleAlert).includes("刷新数据"), "粘贴那句还在叫人找右上角「刷新数据」（管理员端没有）");
+    assert.ok(stale.find((n) => n.type === "button" && stale.textOf(n) === "重新加载可派送运单"), "粘贴那句要直接给「重新加载可派送运单」");
 
     // Q5d 手上是空的、又可能是旧的：粘贴照样说「没能确认」
     const emptyStale = mountWorkspace({ lmShipments: [], shipmentsStale: true });
@@ -441,6 +457,19 @@ async function main(): Promise<void> {
     assert.equal(waiting.checked(), 1, "拉完要只按框里最新的号（S2）比");
     assert.ok(waiting.find((n) => n.type === "input" && n.props.type === "checkbox" && n.props.checked) !== undefined);
 
+    // Q5h 等着拉完自动匹配时点「清空已选」：取消等待，拉完不再把号勾回去（dsh 第 1 轮）
+    const clearWaiting = mountWorkspace({ lmShipments: [ship("S1")] });
+    clearWaiting.openCreate();
+    clearWaiting.paste("S1");
+    assert.equal(clearWaiting.checked(), 1);
+    clearWaiting.setProps({ shipmentsLoading: true });
+    clearWaiting.paste("S1 S2");
+    assert.ok(clearWaiting.text().includes("加载完自动匹配并勾选"));
+    clearWaiting.find((n) => n.type === "button" && clearWaiting.textOf(n) === "清空已选").props.onClick(); clearWaiting.flush();
+    assert.ok(!clearWaiting.text().includes("加载完自动匹配并勾选"), "点了清空已选还在等着自动匹配");
+    clearWaiting.setProps({ shipmentsLoading: false, lmShipments: [ship("S1"), ship("S2")] });
+    assert.equal(clearWaiting.checked(), 0, "点了清空已选，拉完又把号勾回来了");
+
     // Q5g 说了「没加载出来」以后列表好了：按框里现在的号自动再比，红字不挂着
     const recover = mountWorkspace({ lmShipments: [], shipmentsError: "可派送运单加载失败：网断了" });
     recover.openCreate();
@@ -488,8 +517,11 @@ async function main(): Promise<void> {
     const block = slice(staff, "{!shipmentsReady ? (", "没有匹配结果");
     assert.match(block, /shipmentsLoadFailed\s*\?\s*<EmptyStateCard title="运单列表没加载出来"[^>]*\/>\s*:\s*<SearchingState description="运单还在加载，加载完马上显示结果。" \/>\s*\) : shipments\.length === 0 \? \(\s*<EmptyStateCard title="暂无运单数据"/, "员工端顺序不对");
     // 拉到了才算：跟写列表同一处；第一次没拉下来记一笔
-    assert.match(staff, /shownShipmentItemsRef\.current = shipmentItems;\s*setShipments\(shipmentItems\.filter\(s => !s\.parentTrackingNo\)\);\s*setShipmentsReady\(true\);\s*setShipmentsLoadFailed\(false\);/);
-    assert.match(slice(staff, "    loadPageData()\n      .catch((error) => {", "});"), /setShipmentsLoadFailed\(true\)/);
+    assert.match(staff, /shownShipmentItemsRef\.current = shipmentItems;\s*setShipments\(shipmentItems\.filter\(s => !s\.parentTrackingNo\)\);\s*setShipmentsReady\(true\);\s*setShipmentsLoadFailed\(""\);/);
+    assert.match(slice(staff, "    loadPageData()\n      .catch((error) => {", "});"), /setShipmentsLoadFailed\(text\)/);
+    // Q7b 原因直接写进卡片（dsh 第 1 轮：原来写「上面写了原因」，原因在页面最下面）
+    assert.match(staff, /<EmptyStateCard title="运单列表没加载出来" description=\{`\$\{shipmentsLoadFailed\}。刷新一下页面再试。`\} \/>/);
+    assert.ok(!staff.includes('description="上面写了原因'), "卡片还写着「上面写了原因」");
 
     const admin = read("apps/web/src/app/admin/page.tsx");
     const ab = slice(admin, "{!ordersLoaded ? (", "没有匹配结果");
@@ -898,6 +930,18 @@ async function main(): Promise<void> {
       assert.equal(r2.now.ready, true, "先发的成功被扔掉了（只认最新一次的老毛病）");
       assert.deepEqual(r2.now.list, [{ id: "s9", trackingNo: "Z9" }]);
     }
+  });
+
+  // ---------- Q16 整柜柜子列表 ----------
+  await check("Q16 整柜柜子列表：查的时候「查询中」，没拉下来写原因，有条件没查到说「没有匹配的整柜」，都排在「还没有整柜」前面（dsh 第 1 轮）", () => {
+    const fcl = read("apps/web/src/components/fcl/FclContainerWorkbench.tsx");
+    const block = slice(fcl, "{rows.length === 0 && loading ? (", "<div style={card}>");
+    assert.match(block, /\{rows\.length === 0 && loading \? \(\s*<SearchingState description="正在查整柜，马上就好。" \/>\s*\) : rows\.length === 0 && listError \? \(\s*<EmptyStateCard title="整柜列表没加载出来"[^>]*\/>\s*\) : rows\.length === 0 && \(search\.clientId\.trim\(\) \|\| search\.containerNo\.trim\(\) \|\| search\.trackingNo\.trim\(\)\) \? \(\s*<EmptyStateCard title="没有匹配的整柜"[^>]*\/>\s*\) : rows\.length === 0 \? \(\s*<EmptyStateCard title="还没有整柜"/);
+    assert.match(fcl, /共 \{rows\.length\} 个整柜\{loading \? <SearchingState variant="inline" as="span" className="fcl-count-searching" \/> : null\}/);
+    const loader = slice(fcl, "const loadList = useCallback(async (opts?: { silent?: boolean }) => {", "}, [search, listGate]);");
+    assert.match(loader, /setToast\(\(prev\) => \(prev\.startsWith\(LIST_LOAD_FAILED\) \? "" : prev\)\);\s*setListError\(""\);/, "成功了要清掉「没加载出来」");
+    assert.match(loader, /&& !listGate\.superseded\(ticket\)\) setListError\(e instanceof Error \? e\.message : "请稍后重试"\);/, "没拉下来要记原因");
+    assert.match(read("apps/web/src/app/globals.css"), /\.fcl-count-searching \{\s*display: inline-flex;/);
   });
 
   // ---------- Q15 load-tracker 本身 ----------

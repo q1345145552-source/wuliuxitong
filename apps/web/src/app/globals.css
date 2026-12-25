@@ -1474,6 +1474,12 @@ table tbody tr:hover {
   font-size: 13px;
   color: var(--t-strong);
 }
+/* 整柜「共 N 个整柜」后面跟的「查询中」（FclContainerWorkbench.tsx）：那一行不是横排的，跟在字后面、不另起一行 */
+.fcl-count-searching {
+  display: inline-flex;
+  margin-left: 8px;
+  vertical-align: middle;
+}
 /* 代理端运单页（agent-ui.tsx LoadState），跟原来那行「加载中…」一样的位置和字号 */
 .agent-load-searching {
   padding: 12px 0;

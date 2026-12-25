@@ -36,6 +36,7 @@ import type { LastmileOrderItem, LastmileShipmentOption } from "../../modules/la
 import { shipmentStatusZh } from "../../modules/shipment/shipment-status";
 import { formatBeijingTime } from "../../modules/staff/utils";
 import EmptyStateCard from "../../modules/layout/EmptyStateCard";
+import SearchingState from "../../modules/layout/SearchingState";
 import { FCL_TEMPLATE_HEADERS, fclRowFromSheet, missingFclHeaders } from "../../modules/fcl/template";
 import { apiBaseUrl, apiRequest } from "../../services/core-api";
 import { beijingDate, beijingToday } from "../../modules/shared/beijing-date";
@@ -221,6 +222,8 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
   const searchRef = useRef(search);
   searchRef.current = search;
   const pendingListRef = useRef(0);
+  /* 列表这次没拉下来（2026-12-25 dsh 审查第 1 轮）：原来只弹一句提示，列表那块照样写「还没有整柜」。成功一次就清 */
+  const [listError, setListError] = useState("");
   const loadList = useCallback(async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = listGate.begin(search);
@@ -231,11 +234,14 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       setRows(r.items ?? []);
       // 前面那次失败弹过「加载整柜列表失败」、这次成功了：把那句收掉（别的提示不动，Codex 第 11 轮）
       setToast((prev) => (prev.startsWith(LIST_LOAD_FAILED) ? "" : prev));
+      setListError("");
       // 到顶了要说出来，不能静默截断（CLAUDE.md 第 21 条：看不到的数据，用户得有办法知道它存在）
       setListNote(r.truncated ? (r.note ?? "只显示最近 500 个整柜，请用上面的条件缩小范围") : "");
     } catch (e) {
       // 失败只在「还是现在的条件」、而且没有更新的结果已经显示出来时提示；不动列表、不作废别的请求
       if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setToast(`${LIST_LOAD_FAILED}：${e instanceof Error ? e.message : "请稍后重试"}`);
+      // 列表那块也写原因，不再写「还没有整柜」（dsh 第 1 轮）；同一个条件判断
+      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setListError(e instanceof Error ? e.message : "请稍后重试");
     } finally {
       if (!silent) { pendingListRef.current -= 1; if (pendingListRef.current === 0) setLoading(false); }
     }
@@ -964,12 +970,21 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
         <button type="button" className="workbench-button" onClick={() => setSearch({ clientId: "", containerNo: "", trackingNo: "" })}>清空条件</button>
       </div>
 
-      {rows.length === 0 ? (
+      {/* 2026-12-25（dsh 审查第 1 轮，跟搜运单那批一样的毛病）：边打字边查，原来查的时候手上是空的就先写「还没有整柜」，查失败了也这么写；
+          有条件时没查到写成「还没有整柜」也不对 */}
+      {rows.length === 0 && loading ? (
+        <SearchingState description="正在查整柜，马上就好。" />
+      ) : rows.length === 0 && listError ? (
+        <EmptyStateCard title="整柜列表没加载出来" description={`${listError}。点「查询」再试一次。`} />
+      ) : rows.length === 0 && (search.clientId.trim() || search.containerNo.trim() || search.trackingNo.trim()) ? (
+        <EmptyStateCard title="没有匹配的整柜" description="换个条件试试，或者点「清空条件」看全部。" />
+      ) : rows.length === 0 ? (
         <EmptyStateCard title="还没有整柜" description="点右上角「新建整柜」，选客户、填柜号，再把客户那份货物清单传进来。" />
       ) : (
         <div style={card}>
           <div style={{ fontSize: 13, color: "var(--t-muted)", marginBottom: 8 }}>
-            共 {rows.length} 个整柜
+            {/* 手上有上一组条件的结果、新的还在查：照旧列着，后面跟「查询中」 */}
+            共 {rows.length} 个整柜{loading ? <SearchingState variant="inline" as="span" className="fcl-count-searching" /> : null}
             {listNote && <span style={{ color: "var(--c-amber-deep)", marginLeft: 8 }}>· {listNote}</span>}
           </div>
           <div style={{ overflowX: "auto" }}>

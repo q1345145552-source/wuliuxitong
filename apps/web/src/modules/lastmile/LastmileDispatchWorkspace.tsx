@@ -703,7 +703,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                   <strong>{batchMissing.length} 个运单号{batchUnsure ? "没能确认" : "没找到"}，未加入：</strong>
                   <span>{batchMissing.join("、")}</span>
                   {batchUnsure === "cut" ? <span>可派送运单这次可能不全或不是最新的（原因写在列表下面），这几个号不一定不能派送，好了以后再点「匹配并勾选」。</span> : null}
-                  {batchUnsure === "stale" ? <span>可派送运单刚才没刷新成功，可能不是最新的，这几个号不一定不能派送，点右上角「刷新数据」以后再点「匹配并勾选」。</span> : null}
+                  {/* 「重新加载」就在这里（2026-12-25 dsh 审查第 1 轮）：原来叫人点右上角「刷新数据」，管理员端没有那个标题栏；拉回来以后上面会自动再核这几个号 */}
+                  {batchUnsure === "stale" ? <span>可派送运单刚才没刷新成功，可能不是最新的，这几个号不一定不能派送。<button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)", marginLeft: 8 }} onClick={() => void props.onLoadShipments()}>重新加载可派送运单</button></span> : null}
                 </div>
               )}
 
@@ -748,7 +749,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                   <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}</div>
                 ) : filteredShipments.length === 0 ? (
                   // 手上这份不全：只能说「手上这份里没有」，不能说没有（原因写在列表下面）
-                  <div className="lastmile-picker-state">{shipmentsIncomplete === "cut" ? "已拿到的可派送运单里没有匹配的；这份可能不全或不是最新的（原因见下面），不一定是没有" : shipmentsIncomplete === "stale" ? "已拿到的可派送运单里没有匹配的；这份刚才没刷新成功，可能不是最新的（点右上角「刷新数据」再搜），不一定是没有" : "没有匹配的可派送运单"}</div>
+                  <div className="lastmile-picker-state">{shipmentsIncomplete === "cut" ? "已拿到的可派送运单里没有匹配的；这份可能不全或不是最新的（原因见下面），不一定是没有" : shipmentsIncomplete === "stale" ? <>已拿到的可派送运单里没有匹配的；这份刚才没刷新成功，可能不是最新的，不一定是没有。<button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)", marginLeft: 8 }} onClick={() => void props.onLoadShipments()}>重新加载</button></> : "没有匹配的可派送运单"}</div>
                 ) : filteredShipments.map((shipment) => (
                   <label key={shipment.id} className={`lastmile-shipment-option ${selected.has(shipment.id) ? "is-selected" : ""}`}>
                     <input
@@ -779,7 +780,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               <div className="lastmile-picker-footer">
                 {/* 一张都还没拉到：不写「0 / 0 票」（上面正写着正在加载，2026-12-25） */}
                 <span>{props.shipmentsLoading && props.lmShipments.length === 0 ? "当前列出 — 票" : `当前列出 ${filteredShipments.length} / ${props.lmShipments.length} 票`}</span>
-                <button type="button" style={{ background: "transparent" }} onClick={() => { setSelected(new Set()); dropBatchResult(); }} disabled={selected.size === 0}>清空已选</button>
+                <button type="button" style={{ background: "transparent" }} onClick={() => { setSelected(new Set()); setBatchPending(false); dropBatchResult(); /* 等着拉完自动匹配的也取消：不然拉完又把刚清掉的勾回来（dsh 第 1 轮） */ }} disabled={selected.size === 0}>清空已选</button>
               </div>
             </div>
 

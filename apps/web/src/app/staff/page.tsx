@@ -242,7 +242,8 @@ export default function StaffHomePage() {
      原来刚打开页面、列表还没拉完（线上 8 页），下面就写「暂无运单数据」，这时候搜单号像是搜不到。
      拉到以前放「查询中」；第一次就没拉下来写清楚「没加载出来」，不说「暂无」。拉到一次以后再刷新（推送 / 保存后）手上有旧的，不受影响 */
   const [shipmentsReady, setShipmentsReady] = useState(false);
-  const [shipmentsLoadFailed, setShipmentsLoadFailed] = useState(false);
+  /** 第一次就没拉下来的原因（"" = 没失败）：直接写进列表那块的卡片（原来写「上面写了原因」，原因其实在页面最下面，dsh 第 1 轮） */
+  const [shipmentsLoadFailed, setShipmentsLoadFailed] = useState("");
   /* 「编辑运单」（2026-10-19 老板拍板「给员工加权限」：员工也能改运单）：跟超管「运单管理」同一个编辑框（modules/orders/WaybillEditDialog.tsx），
      开 / 关 / 第几次打开的规矩也照超管页（admin/page.tsx 的 startEditOrder / closeEditOrder / beginCloseEditOrder） */
   const [waybillEditId, setWaybillEditId] = useState("");
@@ -634,7 +635,7 @@ export default function StaffHomePage() {
     shownShipmentItemsRef.current = shipmentItems;
     setShipments(shipmentItems.filter(s => !s.parentTrackingNo));
     setShipmentsReady(true);
-    setShipmentsLoadFailed(false);
+    setShipmentsLoadFailed("");
     setPrealerts(prealertItems);
     // 2026-08-31（排查报告 44）：这里原来还调了一次 loadLmOrders() —— 页面一打开会和下面那个
     // useEffect 各拉一遍派送订单，而且之后每次保存订单/传图（loadPageData 的所有调用方）都会
@@ -855,7 +856,7 @@ export default function StaffHomePage() {
         if (cancelled) return;
         const text = error instanceof Error ? error.message : "加载失败";
         setMessage(`加载失败：${text}`);
-        setShipmentsLoadFailed(true); // 列表那块不再一直写「查询中」（还没拉到过才看这个，见 shipmentsReady）
+        setShipmentsLoadFailed(text); // 列表那块不再一直写「查询中」，写清楚原因（还没拉到过才看这个，见 shipmentsReady）
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -2120,7 +2121,7 @@ export default function StaffHomePage() {
           <>
             {!shipmentsReady ? (
               shipmentsLoadFailed
-                ? <EmptyStateCard title="运单列表没加载出来" description="上面写了原因，刷新一下页面再试。" />
+                ? <EmptyStateCard title="运单列表没加载出来" description={`${shipmentsLoadFailed}。刷新一下页面再试。`} />
                 : <SearchingState description="运单还在加载，加载完马上显示结果。" />
             ) : shipments.length === 0 ? (
               <EmptyStateCard title="暂无运单数据" description="先创建订单或等待系统分配运单后，这里会展示可操作记录。" />
