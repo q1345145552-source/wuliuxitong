@@ -134,6 +134,10 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   const [candError, setCandError] = useState("");
   /** 员工点了「找能放的运单」/ 回车、结果还没回来：只显示「查询中」（2026-12-25）。放完 / 移出后照同样条件悄悄重查不算，不闪 */
   const [candSearching, setCandSearching] = useState(false);
+  /* 员工自己点的那次还在路上（它的号）；那会儿放完 / 移出要悄悄重查，先记下、不抢（2026-12-25 Codex 审查第 1 轮）：
+     原来悄悄重查一领号就把员工刚点的查询作废，最后输入框里是新词、下面却是上一个词的结果。等员工那次回来，再照它的条件悄悄重查一次（箱数跟着变） */
+  const userCandTicketRef = useRef<number | null>(null);
+  const candRequeryAfterRef = useRef(false);
   const [picked, setPicked] = useState<Record<string, string>>({});
   const candGate = useRef(createRequestGate()).current;
   /** 「能放的运单」现在有没有展开、按什么搜的：放完 / 移出 / 改箱数后照同样的条件重查一次，「这张已放」「最多能放」跟着变 */
@@ -156,6 +160,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     setDetailError("");
     setPaste(""); setResults(null); setCandQuery(""); setCands(null); setCandError(""); setCandSearching(false); setPicked({});
     candShownRef.current = null;
+    userCandTicketRef.current = null; candRequeryAfterRef.current = false;
     candGate.begin(); // 领一个新号：之前发出去的候选请求晚到也用不上了
     setPieceDrafts({}); setNoteDraft(null); setActionError(""); setConfirmArmed(false); setCancelArmed(false); setConfirmed(null);
     setConfirmForm({ containerNo: "", voyage: "", vesselName: "" });
@@ -237,24 +242,34 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     setAdding(false);
   };
 
-  /** quiet：放完 / 移出 / 改箱数后照同样条件重查，不显示「查询中」（表格原地刷新） */
+  /** quiet：放完 / 移出 / 改箱数后照同样条件重查，不显示「查询中」（表格原地刷新）；员工自己点的还在路上就不抢，等它回来再查 */
   const loadCands = async (query = candQuery, quiet = false) => {
     const { id, seq } = viewRef.current;
     if (!id) return;
+    if (quiet && userCandTicketRef.current !== null) { candRequeryAfterRef.current = true; return; }
     const ticket = candGate.begin();
     setCandError("");
-    setCandSearching(!quiet);
+    if (!quiet) { userCandTicketRef.current = ticket; candRequeryAfterRef.current = false; setCandSearching(true); }
     const mine = () => candGate.isCurrent(ticket) && viewRef.current.id === id && viewRef.current.seq === seq;
+    let fresh = false;
     try {
       const data = await fetchPreloadCandidates(id, query);
       if (!mine()) return;
       setCands(data);
       candShownRef.current = { id, q: query };
+      fresh = true;
     } catch (e) {
       if (!mine()) return;
+      // 员工点的这次没查到：只说没查到，不把上一次（别的词）的结果摆回来冒充这次的
+      if (!quiet) { setCands(null); candShownRef.current = null; }
       setCandError(errNow(e, "plCandFailed"));
     } finally {
-      if (mine()) setCandSearching(false);
+      if (!quiet && userCandTicketRef.current === ticket) {
+        userCandTicketRef.current = null;
+        if (mine()) setCandSearching(false);
+        // 等的时候有过放完 / 移出：照这次的条件悄悄再查一次（这次查的时候可能还没算上那一下）
+        if (fresh && candRequeryAfterRef.current) { candRequeryAfterRef.current = false; void loadCands(query, true); }
+      }
     }
   };
 

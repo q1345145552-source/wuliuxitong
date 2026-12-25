@@ -9,9 +9,17 @@
  *   Q4 尾端派送真跑：可派送运单还在拉、手上又搜不到写「查询中」，拉完真没有才写「没有匹配」；派送任务刷新中搜不到也是「查询中」
  *   Q5 尾端派送真跑：粘贴单号时列表还在拉 → 不说「没找到」，拉完自动匹配并勾选；拉失败说没加载出来；拉完了照旧列出没找到的号
  *   Q6 代理端运单真跑 LoadState：传了「查询中」放带动画的那个；别的页面不传，照旧一行「加载中…」
- *   Q7 员工端 / 管理员端运单列表：没拉到过放「查询中」，第一次就没拉下来写「没加载出来」，都排在「暂无运单数据」前面
+ *   Q7 员工端 / 管理员端运单列表：没拉到过放「查询中」，第一次就没拉下来写「没加载出来」，都排在「暂无运单数据」前面；条数写「—」不写「共 0 条」
  *   Q8 客户端运单查询：没查到过、查询中且手上是空的都是「查询中」；手上有旧结果时条数后面跟「查询中」；底下那张重复的「无匹配订单」去掉了
  *   Q9 装柜「选运单」、预装清单（列表 + 找能放的运单）：没拉到 / 还在查放「查询中」；泰语词条两边都有
+ *
+ * Codex 审查第 1 轮（2026-12-25）补的：
+ *   Q4b 尾端派送手上那份不全（超过上限没拿全 / 刷新没成功）：搜不到只说「已拿到的里没有」，粘贴对不上说「没能确认」，不说「没找到」
+ *   Q8b 客户端查询没成功：一次都没查到过 / 上一次是空的写「查询没成功」，不一直「查询中」、不挂「无匹配订单」；表里还是上一次的结果要说
+ *   Q9b 装柜「选运单」用「成功才作废」的门闩：先发的成功、后发的失败，不会一直「查询中」
+ *   Q10 预装清单真跑：放完 / 移出后的悄悄重查不抢员工自己点的查询（等它回来再照它的条件查）；员工点的查询失败了不拿上一次的结果冒充
+ *   Q11 尾端派送三处拉取（员工 / 管理员 / 整柜）：按在途个数算「在拉」、先回来的失败了还有别的在路上就不报、用上了就清报错；整柜派送单也传「在拉」、推送重拉是悄悄的
+ *   Q12 到货通知：搜索框里的字一变就算「新的还没回来」（停手 0.3 秒那一会儿也是），真跑在 test-arrival-notice-warehouse 的 W16
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -71,6 +79,7 @@ function createRuntime() {
     },
   };
   react.useLayoutEffect = react.useEffect;
+  react.Fragment = "fragment";
   function mount(Component: (p: any) => any, props: any) {
     hooks = []; let tree: any = null; let current = props;
     const once = () => { cursor = 0; dirty = false; effects = []; tree = Component(current); const run = effects; effects = []; run.forEach((e) => e()); };
@@ -268,6 +277,8 @@ async function main(): Promise<void> {
     let pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("正在加载可派送运单") && !pick.includes("没有匹配"), `一张还没拉到：${pick}`);
     assert.ok(ui.searching(), "要带动画");
+    const footer = () => ui.textOf(ui.find((n) => n.props?.className === "lastmile-picker-footer"));
+    assert.ok(footer().includes("当前列出 — 票") && !footer().includes("0 / 0"), `一张还没拉到，底下写成了：${footer()}`);
     // 手上有旧的一份、正在重拉（点搜索框会重拉）：搜个旧单子里没有的号
     ui.setProps({ lmShipments: [ship("S1")] });
     ui.searchShipments("S9");
@@ -276,6 +287,7 @@ async function main(): Promise<void> {
     ui.setProps({ shipmentsLoading: false, lmShipments: [ship("S1"), ship("S9")] });
     pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("S9") && !pick.includes("查询中"), `拉完应该搜到 S9：${pick}`);
+    assert.ok(footer().includes("当前列出 1 / 2 票"), footer());
     ui.searchShipments("S77");
     pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("没有匹配的可派送运单") && !pick.includes("查询中"), `拉完真没有要照说：${pick}`);
@@ -284,6 +296,12 @@ async function main(): Promise<void> {
     ui.searchShipments("S1");
     pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("S1") && !pick.includes("查询中"), `手上搜得到的就照样列：${pick}`);
+
+    // Q4b 手上那份不全（超过上限没拿全 / 刷新没成功、手上是旧的）：搜不到只能说「已拿到的里没有」
+    ui.setProps({ shipmentsLoading: false, shipmentsError: "可派送运单超过上限，只拿到前 1 票", lmShipments: [ship("S1")] });
+    ui.searchShipments("S9");
+    pick = ui.textOf(ui.picker());
+    assert.ok(pick.includes("已拿到的可派送运单里没有匹配的") && !pick.includes("没有匹配的可派送运单"), `列表不全还说没有：${pick}`);
 
     // 派送任务那一栏
     const tasks = mountWorkspace({ ordersLoading: true });
@@ -312,6 +330,13 @@ async function main(): Promise<void> {
     bad.paste("S1");
     bad.setProps({ shipmentsLoading: false, shipmentsError: "可派送运单加载失败：网断了", lmShipments: [] });
     assert.ok(!bad.text().includes("没找到") && bad.text().includes("可派送运单没加载出来"), bad.text());
+
+    // 手上那份不全：对得上的照勾，对不上的说「没能确认」，不说「没找到」
+    const part = mountWorkspace({ lmShipments: [ship("S1")], shipmentsError: "可派送运单超过上限，只拿到前 1 票" });
+    part.openCreate();
+    part.paste("S1 S9");
+    assert.equal(part.checked(), 1);
+    assert.ok(part.text().includes("1 个运单号没能确认，未加入") && part.text().includes("不一定不能派送") && !part.text().includes("没找到"), part.text());
 
     // 没在拉：跟原来一样当场比
     const done = mountWorkspace({ lmShipments: [ship("S1")] });
@@ -342,7 +367,7 @@ async function main(): Promise<void> {
   });
 
   // ---------- Q7 ----------
-  await check("Q7 员工端 / 管理员端运单列表：没拉到过放「查询中」，第一次就没拉下来写「没加载出来」，都排在「暂无运单数据」前面", () => {
+  await check("Q7 员工端 / 管理员端运单列表：没拉到过放「查询中」，第一次就没拉下来写「没加载出来」，都排在「暂无运单数据」前面；条数写「—」不写「共 0 条」", () => {
     const staff = read("apps/web/src/app/staff/page.tsx");
     const block = slice(staff, "{!shipmentsReady ? (", "没有匹配结果");
     assert.match(block, /shipmentsLoadFailed\s*\?\s*<EmptyStateCard title="运单列表没加载出来"[^>]*\/>\s*:\s*<SearchingState description="运单还在加载，加载完马上显示结果。" \/>\s*\) : shipments\.length === 0 \? \(\s*<EmptyStateCard title="暂无运单数据"/, "员工端顺序不对");
@@ -355,13 +380,16 @@ async function main(): Promise<void> {
     assert.match(ab, /ordersError\s*\?\s*<EmptyStateCard title="运单列表没拉下来" description="稍后会自动重试，也可以刷新一下页面。" \/>\s*:\s*<SearchingState description="运单还在加载，加载完马上显示结果。" \/>\s*\) : orderList\.length === 0 \? \(\s*<EmptyStateCard title="暂无运单数据"/, "管理员端顺序不对");
     // ordersLoaded / ordersError 是列表加载器写的（成功开、失败记）
     assert.match(admin, /setOrderList\(list\);\s*setOrdersLoaded\(true\);\s*setOrdersError\(false\);/);
+    // 还没拉到过：条数那行写「—」（原来跟「查询中」一起写「共 0 条」）
+    assert.match(staff, /共 <strong>\{shipmentsReady \? filteredShipmentList\.length : "—"\}<\/strong> 条/);
+    assert.match(admin, /共 <strong>\{ordersLoaded \? filteredOrderList\.length : "—"\}<\/strong> 条/);
   });
 
   // ---------- Q8 ----------
   await check("Q8 客户端运单查询：没查到过、查询中且手上是空的都是「查询中」；手上有旧结果时条数后面跟「查询中」；底下那张重复的「无匹配订单」去掉了", () => {
     const client = read("apps/web/src/app/client/page.tsx");
-    const top = slice(client, "{!hasQueried ? (", "<div className=\"shipment-results\">{exportPanel}</div>");
-    assert.match(top, /\{!hasQueried \? \(\s*<SearchingState description=\{queryMode === "all" \? "正在为你加载“全部订单”，你也可调整条件后点击“执行查询”。" : "正在加载这一组运单，马上就好。"\} \/>\s*\) : queriedOrders\.length === 0 && loading \? \(\s*<SearchingState description="正在按你的条件查，马上就好。" \/>\s*\) : queriedOrders\.length === 0 \? \(\s*<>\s*<EmptyStateCard title="无匹配订单"/);
+    const top = slice(client, "{orderQueryError && !loading && (!hasQueried", "<div className=\"shipment-results\">{exportPanel}</div>");
+    assert.match(top, /\) : !hasQueried \? \(\s*<SearchingState description=\{queryMode === "all" \? "正在为你加载“全部订单”，你也可调整条件后点击“执行查询”。" : "正在加载这一组运单，马上就好。"\} \/>\s*\) : queriedOrders\.length === 0 && loading \? \(\s*<SearchingState description="正在按你的条件查，马上就好。" \/>\s*\) : queriedOrders\.length === 0 \? \(\s*<>\s*<EmptyStateCard title="无匹配订单"/);
     assert.equal(client.split('title="无匹配订单"').length - 1, 1, "「无匹配订单」只该剩一张（原来底下还叠一张）");
     assert.match(client, /共 \{queriedOrders\.length\} 条 · 第 \{currentPage\}\/\{totalPages\} 页\{loading \? <SearchingState variant="inline" as="span" live=\{false\} \/> : null\}<\/span>/);
     // loading 只给客户自己点的查询（执行查询、切分组）开，10 秒轮询不开（不然表格底下一直闪查询中）
@@ -370,6 +398,26 @@ async function main(): Promise<void> {
     assert.ok(slice(client, "const runOrderQuery = async () => {", "const handleOrderSearchKeyDown").includes("setLoading(true)"));
     assert.ok(slice(client, "const changeQueryMode = (mode: ShipmentGroupFilter) => {", ".then((orders) => {").includes("setLoading(true)"));
     assert.ok(!slice(client, "silentOrderRefreshRef.current = async (isStillWanted) => {", "/* 主页、预报单这两栏").includes("setLoading(true)"), "轮询不该开查询中");
+
+    // Q8b 查询没成功（Codex 审查第 1 轮）：一次都没查到过 / 上一次是空的，写「查询没成功」（排在「查询中」「无匹配订单」前面）
+    assert.match(top, /\{orderQueryError && !loading && \(!hasQueried \|\| queriedOrders\.length === 0\) \? \(\s*<EmptyStateCard title="查询没成功" description=\{`\$\{orderQueryError\}。可以再点“执行查询”试一次。`\} \/>\s*\) : !hasQueried \? \(/);
+    // 表里还是上一次的结果：说出来
+    assert.match(client, /\{orderQueryError && !loading \? <span className="shipment-query-stale" role="alert">这次查询没成功（\{orderQueryError\}），下面还是上一次的结果<\/span> : null\}/);
+    // 客户点的查询 / 切分组：一开始清掉，失败了记下（只认还是这一号的）
+    const run = slice(client, "const runOrderQuery = async () => {", "const handleOrderSearchKeyDown");
+    before(run, 'setOrderQueryError("");', "const ticket = orderListGate.begin();", "执行查询出发前要先清掉上一次的「没查成」");
+    assert.match(run, /if \(!orderListGate\.isCurrent\(ticket\)\) return;\s*const text = orderQueryFailReason\(error\);\s*setMessage\(`查询失败：\$\{text\}`\);\s*setOrderQueryError\(text\);/, "执行查询没成功没记下");
+    // 断网时浏览器给的英文「Failed to fetch」换成中文
+    assert.match(client, /function orderQueryFailReason\(error: unknown\): string \{\s*return error instanceof TypeError \? "网络连接异常，请检查网络后重试" : error instanceof Error \? error\.message : "查询失败";\s*\}/);
+    const mode = slice(client, "const changeQueryMode = (mode: ShipmentGroupFilter) => {", "const runAiSearch");
+    before(mode, 'setOrderQueryError("");', "const ticket = orderListGate.begin();", "切分组出发前要先清掉");
+    assert.match(mode, /setMessage\(`查询失败：\$\{text\}`\);\s*setOrderQueryError\(text\);/);
+    // 一打开就没查到、也没缓存：记下（原来吞掉，一直「查询中」）；有缓存摆着不说
+    const mount = slice(client, "const cached = loadOrdersFromCache();", "}, []);");
+    assert.match(mount, /\.catch\(\(error\) => \{[\s\S]*if \(!orderListGate\.isCurrent\(ticket\) \|\| hasQueriedRef\.current \|\| queryModeRef\.current !== "all"\) return;\s*if \(cached && cached\.length > 0\) return;\s*setOrderQueryError\(orderQueryFailReason\(error\)\);/);
+    assert.ok(!/\.catch\(\(\) => \{\}\)/.test(mount), "一打开没查到还在吞");
+    // 轮询按现在的条件查到了：收起来
+    assert.match(slice(client, "silentOrderRefreshRef.current = async (isStillWanted) => {", "/* 主页、预报单这两栏"), /setHasQueried\(true\);\s*setOrderQueryError\(""\);/);
   });
 
   // ---------- Q9 ----------
@@ -381,13 +429,18 @@ async function main(): Promise<void> {
     assert.match(pickBlock, /onClick=\{retryShipmentList\}[\s\S]*\{t\("clRetry"\)\}/, "没拉下来要能重试");
     assert.match(cl, /setAllShipments\([^\n]+\);\s*setShipmentsReady\(true\);\s*setShipmentsLoadFailed\(false\);/);
     assert.match(cl, /useEffect\(\(\) => \{\s*loadShipmentList\(\)\.catch\(\(\) => setShipmentsLoadFailed\(true\)\);\s*\}, \[\]\);/);
+    // Q9b「成功才作废」（Codex 审查第 1 轮）：原来「只认最新一次」的序号 —— 一打开那次还没回来、推送又拉一次失败了被吞，前一次成功回来却被扔掉，一直「查询中」
+    assert.ok(!cl.includes("shipmentListSeqRef"), "还留着只认最新一次的序号");
+    assert.match(cl, /const shipmentListGate = useRef\(createQueryGate<null>\(\)\)\.current;/);
+    assert.match(slice(cl, "const loadShipmentList = async () => {", "setLoadedShipments(mapping);"), /const ticket = shipmentListGate\.begin\(null\);\s*const \[shipments, map\] = await Promise\.all\(\[fetchStaffShipments\(\), fetchLoadingShipmentMap\(\)\]\);\s*if \(!shipmentListGate\.accept\(ticket, null\)\) return;/);
 
     const pl = read("apps/web/src/components/staff/ContainerPreloads.tsx");
     assert.match(pl, /\{shownFilter !== filter \? \(\s*listError \? null : <SearchingState variant="inline" center title=\{t\("plSearching"\)\} className=\{s\.empty\} \/>\s*\) : list\.length === 0 \? \(/);
     assert.match(slice(pl, "const loadList = useCallback(async (silent = false) => {", "}, [listGate]);"), /if \(!listGate\.accept\(ticket, filterRef\.current\)\) return;\s*setList\(data\.items\);\s*setTotal\(data\.total\);\s*setShownFilter\(cond\);/);
     const lc = slice(pl, "const loadCands = async (query = candQuery, quiet = false) => {", "\n  };");
-    assert.match(lc, /setCandSearching\(!quiet\);/);
-    assert.match(lc, /finally \{\s*if \(mine\(\)\) setCandSearching\(false\);\s*\}/);
+    // 员工点的才开「查询中」；回来（成功或失败）只收自己那一次的（行为在 Q10 真跑）
+    assert.match(lc, /if \(!quiet\) \{ userCandTicketRef\.current = ticket; candRequeryAfterRef\.current = false; setCandSearching\(true\); \}/);
+    assert.match(lc, /if \(!quiet && userCandTicketRef\.current === ticket\) \{\s*userCandTicketRef\.current = null;\s*if \(mine\(\)\) setCandSearching\(false\);/);
     assert.match(pl, /if \(candShownRef\.current\?\.id === id\) void loadCands\(candShownRef\.current\.q, true\);/, "放完 / 移出后的重查要悄悄的（不闪查询中）");
     assert.match(pl, /\{candSearching \? <SearchingState variant="inline" title=\{t\("plSearching"\)\} className=\{s\.hint\} \/> : cands && \(/);
     assert.match(pl, /setCands\(null\); setCandError\(""\); setCandSearching\(false\);/, "换清单要把查询中收掉");
@@ -399,6 +452,111 @@ async function main(): Promise<void> {
     const pm = read("apps/web/src/modules/staff-i18n/messages/preloads.ts");
     assert.match(pm, /plSearching: "查询中",/);
     assert.match(pm, /plSearching: "กำลังค้นหา",/);
+  });
+
+  // ---------- Q10 预装清单真跑 ----------
+  await check("Q10 预装清单真跑：放完 / 移出后的悄悄重查不抢员工自己点的查询（等它回来再照它的条件查）；员工点的查询失败了不拿上一次的结果冒充", async () => {
+    const rt = createRuntime();
+    type Pending = { args: any[]; resolve: (v: any) => void; reject: (e: any) => void };
+    const pend = (list: Pending[]) => (...args: any[]) => new Promise((resolve, reject) => list.push({ args, resolve, reject }));
+    const lists: Pending[] = [], details: Pending[] = [], cands: Pending[] = [], notes: Pending[] = [];
+    const msgs = loadModule("apps/web/src/modules/staff-i18n/messages/index.ts", {}, rt.react, () => undefined);
+    const zh = (k: string, v?: any) => msgs.staffText("zh", k, v);
+    const P = loadModule("apps/web/src/components/staff/ContainerPreloads.tsx", { window: { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} }, setTimeout, clearTimeout, Intl }, rt.react, (name) => {
+      if (name.endsWith("layout/Toast")) return { __esModule: true, default: () => null };
+      if (name.endsWith("layout/useIsPhone")) return { useIsPhone: () => false };
+      if (name.endsWith("realtime/useRealtime")) return { useLiveRefresh: () => {} };
+      if (name.endsWith("staff-i18n/useStaffLang")) return {
+        useStaffLang: () => ({ lang: "zh", setLang() {}, t: zh }), staffTextNow: zh, staffNoticeNow: (raw: string) => raw,
+        staffErrorNow: (e: unknown, fb: string) => (e instanceof Error ? e.message : zh(fb)),
+      };
+      if (name.endsWith("services/container-preloads-api")) return {
+        PRELOAD_STATUS_ZH: { open: "预装中", loaded: "已装柜", cancelled: "已取消" },
+        fetchPreloads: pend(lists), fetchPreloadDetail: pend(details), fetchPreloadCandidates: pend(cands), savePreloadNote: pend(notes),
+        putPreloadItems: () => { throw new Error("不该放运单"); }, removePreloadItem: () => { throw new Error("不该移出"); },
+        cancelPreload: () => { throw new Error("不该取消"); }, confirmPreload: () => { throw new Error("不该确认"); }, createPreload: () => { throw new Error("不该新建"); },
+      };
+      if (name.endsWith(".module.css")) return { __esModule: true, default: new Proxy({}, { get: (_t, k) => String(k) }) };
+      return undefined;
+    }).default;
+    const head = { id: "p1", preloadNo: "YZ-1", warehouseId: "wh_yiwu_01", transportMode: "sea", status: "open", note: "", createdAt: "2026-12-25T00:00:00.000Z", updatedAt: "2026-12-25T00:00:00.000Z", closedAt: null, containerId: null, containerNo: null };
+    const detail = { ...head, items: [], totals: { bills: 0, pieces: 0, weightKg: null, volumeM3: null }, customsVersion: 0, problems: [] };
+    const cand = (no: string) => ({ shipmentId: `s-${no}`, trackingNo: no, clientId: "C1", itemNames: "鞋", currentStatus: "inWarehouseCN", transportMode: "sea", remaining: 5, reservedOther: 0, others: [], inThisPreload: 0, maxPieces: 5 });
+    const candReply = (...nos: string[]) => ({ items: nos.map(cand), truncated: false, limit: 200 });
+    const h = rt.mount(P, {});
+    assert.ok(h.searching(), "清单列表还没回来：要显示查询中");
+    assert.ok(!h.text().includes("还没有预装中的清单"), "还没回来就说没有清单");
+    lists[0].resolve({ items: [{ ...head, bills: 0, pieces: 0 }], total: 1 }); await h.settle();
+    assert.ok(!h.searching() && h.text().includes("YZ-1"), h.text().slice(0, 200));
+    h.find((n) => n.type === "button" && h.textOf(n).includes("YZ-1")).props.onClick(); h.flush();
+    details[0].resolve(detail); await h.settle();
+    const candInput = () => h.find((n) => n.type === "input" && n.props.placeholder === "搜运单号、唛头、品名");
+    const findBtn = () => h.find((n) => n.type === "button" && h.textOf(n) === "找能放的运单");
+    const search = (q: string) => { candInput().props.onChange({ target: { value: q } }); h.flush(); findBtn().props.onClick(); h.flush(); };
+    search("A");
+    assert.equal(cands.length, 1); assert.deepEqual(cands[0].args, ["p1", "A"]);
+    assert.ok(h.searching(), "点了找运单：要显示查询中");
+    cands[0].resolve(candReply("A001")); await h.settle();
+    assert.ok(!h.searching() && h.text().includes("A001"));
+    // 改备注（一个会改清单的操作）还在路上，员工又查 B
+    h.find((n) => n.type === "button" && h.textOf(n) === "改备注").props.onClick(); h.flush();
+    h.find((n) => n.type === "button" && h.textOf(n) === "保存").props.onClick(); h.flush();
+    assert.equal(notes.length, 1, "保存备注没发出去");
+    search("B");
+    assert.deepEqual(cands[1].args, ["p1", "B"]);
+    assert.ok(h.searching() && !h.text().includes("A001"), "查 B 的时候还摆着 A 的结果");
+    // 备注存好了：原来这时会悄悄按 A 重查、把员工查 B 的那次作废，最后输入框是 B、下面是 A
+    notes[0].resolve(undefined); await h.settle();
+    assert.equal(cands.length, 2, `员工查 B 还在路上，悄悄重查不该抢着发：${cands.map((c) => c.args[1]).join(",")}`);
+    assert.ok(h.searching(), "员工查 B 还没回来，查询中被关了");
+    for (const x of [...lists.slice(1), ...details.slice(1)]) x.resolve(x === lists[1] ? { items: [{ ...head, bills: 0, pieces: 0 }], total: 1 } : detail);
+    cands[1].resolve(candReply("B001")); await h.settle();
+    assert.ok(!h.searching() && h.text().includes("B001") && !h.text().includes("A001"), h.text().slice(-300));
+    assert.equal(cands.length, 3, "B 回来以后没有照 B 补一次悄悄重查（箱数可能没算上刚才那一下）");
+    assert.deepEqual(cands[2].args, ["p1", "B"], "补的那次不是按 B 查的");
+    assert.equal(h.searching(), undefined, "补的那次是悄悄的，不该闪查询中");
+    cands[2].resolve(candReply("B001")); await h.settle();
+    // 员工点的查询失败了：只说没查到，不把 B 的结果摆回来冒充 C 的
+    search("C");
+    cands[3].reject(new Error("网断了")); await h.settle();
+    assert.ok(h.text().includes("网断了") && !h.text().includes("B001") && !h.searching(), h.text().slice(-300));
+  });
+
+  // ---------- Q11 尾端派送三处拉取 ----------
+  await check("Q11 尾端派送三处拉取（员工 / 管理员 / 整柜）：按在途个数算「在拉」、先回来的失败了还有别的在路上就不报、用上了就清报错；整柜派送单也传「在拉」、推送重拉是悄悄的", () => {
+    const files: Array<[string, string, string, string]> = [
+      ["员工", "apps/web/src/app/staff/page.tsx", "loadLmShipments", "setLmShipmentsLoading"],
+      ["管理员", "apps/web/src/app/admin/page.tsx", "loadLmShipments", "setLmShipmentsLoading"],
+      ["整柜", "apps/web/src/components/fcl/FclContainerWorkbench.tsx", "loadLmShipments", "setLmLoading"],
+    ];
+    for (const [who, file, fn, setLoading] of files) {
+      const src = read(file);
+      const body = slice(src, `const ${fn} = `, "\n  };").length > 200 ? slice(src, `const ${fn} = `, who === "整柜" ? "}, [lmShipmentsGate]);" : "\n  };") : "";
+      assert.match(body, /if \(!silent\) \{\s*lmShipmentsInflight\.current \+= 1;/, `${who}：非静默的拉取没记在途`);
+      assert.match(body, /if \(!lmShipmentsGate\.accept\(ticket, null\)\) return;\s*setLmShipments\(list\);[^\n]*\n(\s*\/\/[^\n]*\n)?\s*setLmShipmentsError\(""\);/, `${who}：用上了完整的一份没清报错`);
+      assert.match(body, new RegExp(`finally \\{\\s*if \\(!silent\\) \\{\\s*lmShipmentsInflight\\.current -= 1;\\s*if \\(lmShipmentsInflight\\.current === 0\\) ${setLoading}\\(false\\);`), `${who}：不是都回来了才关「在拉」`);
+      assert.ok(/lmShipmentsInflight\.current > 1\) return;|lmShipmentsInflight\.current === 1\)/.test(body), `${who}：先回来的失败了、还有别的在路上照样报错`);
+      assert.ok(!/finally \{ if \(!silent\) set\w+Loading\(false\); \}/.test(body) && !/if \(!silent\) setLmShipmentsLoading\(false\);/.test(body), `${who}：还有谁先回来谁关「在拉」的老写法`);
+    }
+    for (const [who, file, fn] of [["员工", "apps/web/src/app/staff/page.tsx", "loadLmOrders"], ["管理员", "apps/web/src/app/admin/page.tsx", "loadLastmileOrders"], ["整柜", "apps/web/src/components/fcl/FclContainerWorkbench.tsx", "loadLmOrders"]] as const) {
+      const src = read(file);
+      const body = slice(src, `const ${fn} = `, who === "整柜" ? "}, [lmOrdersGate]);" : "\n  };");
+      assert.match(body, /lmOrdersInflight\.current \+= 1;/, `${who}：派送单没记在途`);
+      assert.match(body, /lmOrdersInflight\.current -= 1;\s*if \(lmOrdersInflight\.current === 0\) setLmOrdersLoading\(false\);/, `${who}：派送单不是都回来了才关「在拉」`);
+      assert.match(body, /&& lmOrdersInflight\.current === 1\) setLmOrdersError\(/, `${who}：派送单先回来的失败了照样报错`);
+      assert.match(body, /if \(!lmOrdersGate\.accept\(ticket, null\)\) return;[^\n]*\n\s*setLmOrder\w*\([^\n]+\);\s*setLmOrdersError\(""\);/, `${who}：派送单用上了没清报错`);
+    }
+    const fcl = read("apps/web/src/components/fcl/FclContainerWorkbench.tsx");
+    assert.match(fcl, /ordersError=\{lmOrdersError\}\s*ordersLoading=\{lmOrdersLoading\}/, "整柜没把派送单「在拉」传给工作台（原来先写「还没有 WD 派送任务」）");
+    assert.match(fcl, /tab === "lastmile" \? loadLmOrders\(\{ silent: true \}\) : null,/, "推送来的重拉要悄悄的，不然每次推送都闪查询中");
+  });
+
+  // ---------- Q12 到货通知 ----------
+  await check("Q12 到货通知：搜索框里的字一变就算「新的还没回来」（停手 0.3 秒那一会儿也是）；在搜时空列表放带动画的「查询中」（真跑在 test-arrival-notice-warehouse W16）", () => {
+    const an = read("apps/web/src/modules/arrival-notice/ArrivalNoticesView.tsx");
+    assert.match(an, /const typingPending = keywordInput\.trim\(\) !== keyword;\s*const showingOther = data !== null && \(typingPending \|\| shownKeyRef\.current !== JSON\.stringify\(\[tab, keyword, page, warehouse\]\)\);/);
+    assert.match(an, /typingPending \|\| keyword \? <SearchingState variant="inline" className="an-muted an-pad" \/> : <p className="an-muted an-pad an-late">正在加载…<\/p>/);
+    assert.ok(read("scripts/test-arrival-notice-warehouse.ts").includes('await check("W16 搜索框打了新字'), "真跑那项不在了");
   });
 
   console.log(`\n${passed} 项通过，${failed} 项失败`);

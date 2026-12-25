@@ -165,6 +165,11 @@ const CLIENT_TABLE_MIN_WIDTH = CLIENT_COL_WIDTHS.reduce((a, b) => a + b, 0);
 /** 弹性列＝「备注」（表头第 11 个） */
 const CLIENT_FLEX_COL_INDEX = 10;
 
+/** 运单查询没成功的原因：断网 / 连不上时浏览器给的是英文「Failed to fetch」（运单列表走 fetchAllPages，不走 apiRequest 的中文兜底），换成中文（2026-12-25） */
+function orderQueryFailReason(error: unknown): string {
+  return error instanceof TypeError ? "网络连接异常，请检查网络后重试" : error instanceof Error ? error.message : "查询失败";
+}
+
 export default function ClientHomePage() {
   const [loading, setLoading] = useState(false);
   const [dashboardLoading, setDashboardLoading] = useState(false);
@@ -183,6 +188,9 @@ export default function ClientHomePage() {
      切分组、查询、10 秒轮询、缓存）都不用各改一遍。 */
   const sortedOrders = useMemo(() => [...queriedOrders].sort(compareWaybillsByArrival), [queriedOrders]);
   const [hasQueried, setHasQueried] = useState(false);
+  /* 最近一次运单查询没成功（2026-12-25 Codex 审查第 1 轮）：原来失败了只在顶上提示一句，列表那块一直写「查询中」（一次都没查到过）、
+     或者摆着上一次的「无匹配订单」/ 上一次的结果，跟这次的条件对不上。客户点查询 / 切分组时清掉；任何一次查回来用上了也清掉 */
+  const [orderQueryError, setOrderQueryError] = useState("");
   /* 2026-09-01 竞态全扫（Codex 复核缺口②）：「运单列表」唯一的门闩（见 modules/shared/request-gate.ts）。
      所有会写 queriedOrders 的入口 —— 挂载兜底、changeQueryMode、runOrderQuery、10 秒轮询 ——
      共用这一个：任何入口出发都领新号，晚到的旧响应（连同它的报错、它的 loading 收尾）一律作废。
@@ -630,6 +638,7 @@ export default function ClientHomePage() {
 
     setLoading(true);
     setMessage("");
+    setOrderQueryError("");
     /* 2026-09-01（老板实测抓到的竞态）：出发时记住当时的分组。
        原来这里没有「过期作废」防线——在「全部订单」下点「执行查询」、
        紧接着切到「在途」，慢的那个「全部」响应晚到会把在途列表整个盖掉：
@@ -662,8 +671,9 @@ export default function ClientHomePage() {
     } catch (error) {
       // 2026-09-01 竞态全扫（缺口①）：旧请求的失败不许把「查询失败」红字安到新请求头上
       if (!orderListGate.isCurrent(ticket)) return;
-      const text = error instanceof Error ? error.message : "查询失败";
+      const text = orderQueryFailReason(error);
       setMessage(`查询失败：${text}`);
+      setOrderQueryError(text);
     } finally {
       // 2026-09-01 竞态全扫（缺口①）：旧请求不许提前掐掉新请求的 loading
       if (orderListGate.isCurrent(ticket)) setLoading(false);
@@ -710,6 +720,7 @@ export default function ClientHomePage() {
     setQueriedOrders([]);
     setCurrentPage(1); // 2026-08-31（条目19）：切分组页码回第 1 页
     setMessage("");
+    setOrderQueryError("");
     setLoading(true);
     // 2026-09-01 竞态全扫（缺口②）：从运单列表统一门闩领号，作废所有在途的旧请求（含带条件的手动查询）
     const ticket = orderListGate.begin();
@@ -726,8 +737,9 @@ export default function ClientHomePage() {
       .catch((error) => {
         if (!orderListGate.isCurrent(ticket)) return; // 旧请求的失败不许安到新请求头上
         if (queryModeRef.current !== mode) return;
-        const text = error instanceof Error ? error.message : "查询失败";
+        const text = orderQueryFailReason(error);
         setMessage(`查询失败：${text}`);
+        setOrderQueryError(text);
       })
       // 2026-09-01 竞态全扫：旧请求不许提前掐掉新请求的 loading
       .finally(() => { if (orderListGate.isCurrent(ticket)) setLoading(false); endUser(); });
@@ -779,9 +791,16 @@ export default function ClientHomePage() {
         setQueryMode("all");
         // 2026-08-31（条目20）：自动加载成功也要开「已查询」开关，别等 10 秒轮询
         setHasQueried(true);
+        setOrderQueryError("");
         saveOrdersToCache(orders);
       })
-      .catch(() => {})
+      .catch((error) => {
+        /* 一打开就没查到、手上也没有缓存（2026-12-25 Codex 审查第 1 轮）：原来吞掉，列表那块一直写「查询中」。
+           现在写清楚没查到；10 秒轮询照旧在后台再试，查到了自己换上。有缓存摆着就不说（轮询会刷新） */
+        if (!orderListGate.isCurrent(ticket) || hasQueriedRef.current || queryModeRef.current !== "all") return;
+        if (cached && cached.length > 0) return;
+        setOrderQueryError(orderQueryFailReason(error));
+      })
       .finally(() => setDashboardLoading(false));
   }, []);
 
@@ -833,6 +852,7 @@ export default function ClientHomePage() {
           setQueriedOrders(visible);
           setCurrentPage(p => Math.max(1, Math.min(p, Math.ceil(visible.length / pageSize))));
           setHasQueried(true);
+          setOrderQueryError(""); // 按现在的条件查到了（轮询只在没改条件时跑）：之前那次没查到的话收起来
           // 只缓存未筛选的全量结果。
           if (mode === "all") saveOrdersToCache(orders);
         }
@@ -1251,7 +1271,10 @@ export default function ClientHomePage() {
             {/* 2026-12-25 老板：搜运单时先显示「查询中」，别先冒「没搜到」再突然查到。
                 还没查到过：查询中（带动画）。点了「执行查询」/ 切了分组、结果还没回来（loading）、手上又是空的：
                 也是查询中 —— 原来这时候上一次的「无匹配订单」一直挂着，等新结果回来才突然变成有。 */}
-            {!hasQueried ? (
+            {/* 这次没查成、手上又没有能摆的（一次都没查到过 / 上一次就是空的）：写清楚没查成，不写「查询中」也不写「无匹配订单」 */}
+            {orderQueryError && !loading && (!hasQueried || queriedOrders.length === 0) ? (
+              <EmptyStateCard title="查询没成功" description={`${orderQueryError}。可以再点“执行查询”试一次。`} />
+            ) : !hasQueried ? (
               <SearchingState description={queryMode === "all" ? "正在为你加载“全部订单”，你也可调整条件后点击“执行查询”。" : "正在加载这一组运单，马上就好。"} />
             ) : queriedOrders.length === 0 && loading ? (
               <SearchingState description="正在按你的条件查，马上就好。" />
@@ -1272,6 +1295,8 @@ export default function ClientHomePage() {
                 <div className="shipment-results">
                   {/* 手上有上一次的结果、新的还在查：照旧列着，后面跟一个「查询中」，别让人以为表里这些就是新结果（2026-12-25） */}
                   <span className="shipment-results-meta" role="status" aria-live="polite">共 {queriedOrders.length} 条 · 第 {currentPage}/{totalPages} 页{loading ? <SearchingState variant="inline" as="span" live={false} /> : null}</span>
+                  {/* 这次没查成、表里还是上一次的结果：说清楚，别当成这次条件查出来的（2026-12-25 Codex 审查第 1 轮） */}
+                  {orderQueryError && !loading ? <span className="shipment-query-stale" role="alert">这次查询没成功（{orderQueryError}），下面还是上一次的结果</span> : null}
                   {exportPanel}
                   <nav className="shipment-pagination" aria-label="我的运单分页">
                     <button type="button" className="workbench-button" onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} disabled={currentPage <= 1}>上一页</button>

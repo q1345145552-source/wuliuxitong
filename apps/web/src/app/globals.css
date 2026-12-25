@@ -1454,8 +1454,13 @@ table tbody tr:hover {
   font-weight: 700;
 }
 .lastmile-batch-searching {
-  margin-top: 6px;
+  margin: 6px 0 10px;
   font-size: 12px;
+}
+/* 客户运单查询：这次没查成、表里还是上一次的结果（client/page.tsx） */
+.shipment-query-stale {
+  color: var(--c-red-deep);
+  font-size: 13px;
 }
 /* 客服对话「选运单」框（cs-chat/ChatRefPicker.tsx），跟原来那行「加载中…」一样大小 */
 .cs-ref-picker-searching {

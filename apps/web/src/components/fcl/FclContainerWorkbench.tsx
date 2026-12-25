@@ -127,6 +127,8 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
   const [lmShipments, setLmShipments] = useState<LastmileShipmentOption[]>([]);
   const [lmOrders, setLmOrders] = useState<LastmileOrderItem[]>([]);
   const [lmLoading, setLmLoading] = useState(false);
+  /** 派送单在拉（2026-12-25 Codex 审查第 1 轮）：原来没传给工作台，切到「尾端派送」时派送单还在路上就先写「还没有 WD 派送任务」，回来了才突然冒出来 */
+  const [lmOrdersLoading, setLmOrdersLoading] = useState(false);
   /* 派送单、可派送整柜各报各的错（2026-12-01 复查 Codex 第 1 轮 + 全系统审查 B4）：原来共用一个，派送单刷成功会把候选的报错 / 「没拿全」抹掉，
      候选的错还会显示到派送单那块去 */
   const [lmOrdersError, setLmOrdersError] = useState("");
@@ -249,20 +251,37 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
      先发的后回来会把刚派的车 / 刚签收的柜又变回原样。成功回来的只要不比已显示的旧就用，失败的谁也不作废（用法三） */
   const lmOrdersGate = useRef(createQueryGate<null>()).current;
   const lmShipmentsGate = useRef(createQueryGate<null>()).current;
-  const loadLmOrders = useCallback(async () => {
+  /* 员工点出来的（非静默）拉取还有几个在路上（2026-12-25 Codex 审查第 1 轮，同员工 / 超管页）：都回来了才算拉完；
+     先回来的失败了、还有别的在路上就先不报；有变化时的悄悄重拉（silent）不开「在拉」、失败不报 */
+  const lmOrdersInflight = useRef(0);
+  const lmShipmentsInflight = useRef(0);
+  const loadLmOrders = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
     const ticket = lmOrdersGate.begin(null);
+    if (!silent) {
+      lmOrdersInflight.current += 1;
+      setLmOrdersLoading(true);
+      setLmOrdersError("");
+    }
     try {
       const list = (await fetchFclLastmileOrders()) as unknown as LastmileOrderItem[];
       if (!lmOrdersGate.accept(ticket, null)) return;
       setLmOrders(list);
       setLmOrdersError("");
     }
-    catch (e) { if (!lmOrdersGate.superseded(ticket)) setLmOrdersError(e instanceof Error ? e.message : "加载派送单失败"); }
+    catch (e) { if (!silent && !lmOrdersGate.superseded(ticket) && lmOrdersInflight.current === 1) setLmOrdersError(e instanceof Error ? e.message : "加载派送单失败"); }
+    finally {
+      if (!silent) {
+        lmOrdersInflight.current -= 1;
+        if (lmOrdersInflight.current === 0) setLmOrdersLoading(false);
+      }
+    }
   }, [lmOrdersGate]);
   const loadLmShipments = useCallback(async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmShipmentsGate.begin(null);
     if (!silent) {
+      lmShipmentsInflight.current += 1;
       setLmLoading(true);
       setLmShipmentsError("");
     }
@@ -281,9 +300,14 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
         setLmShipmentsError(e.message);
         return;
       }
-      if (!silent && !lmShipmentsGate.superseded(ticket)) setLmShipmentsError(e instanceof Error ? e.message : "加载可派送整柜失败");
+      if (!silent && !lmShipmentsGate.superseded(ticket) && lmShipmentsInflight.current === 1) setLmShipmentsError(e instanceof Error ? e.message : "加载可派送整柜失败");
     }
-    finally { if (!silent) setLmLoading(false); }
+    finally {
+      if (!silent) {
+        lmShipmentsInflight.current -= 1;
+        if (lmShipmentsInflight.current === 0) setLmLoading(false);
+      }
+    }
   }, [lmShipmentsGate]);
   useEffect(() => {
     if (tab !== "lastmile") return;
@@ -335,7 +359,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
         loadList({ silent: true }),
         loadOverview(),
         detailTask,
-        tab === "lastmile" ? loadLmOrders() : null,
+        tab === "lastmile" ? loadLmOrders({ silent: true }) : null,
         tab === "lastmile" ? loadLmShipments({ silent: true }) : null,
       ]);
     },
@@ -899,6 +923,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
             shipmentsLoading={lmLoading}
             shipmentsError={lmShipmentsError}
             ordersError={lmOrdersError}
+            ordersLoading={lmOrdersLoading}
             onToast={setToast}
             onReloadOrders={loadLmOrders}
             onLoadShipments={loadLmShipments}

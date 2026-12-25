@@ -7,7 +7,7 @@ import Toast from "../../../modules/layout/Toast";
 import SearchingState from "../../../modules/layout/SearchingState";
 import { getOptionalSession } from "../../../auth/auth-session";
 import { openShipmentTrack } from "../../../modules/shipment/ShipmentTrackModal";
-import { createRequestGate } from "../../../modules/shared/request-gate";
+import { createQueryGate, createRequestGate } from "../../../modules/shared/request-gate";
 import { useLiveRefresh } from "../../../modules/realtime/useRealtime";
 import { createYieldGuard } from "../../../modules/realtime/yield-guard";
 import { useIsPhone } from "../../../modules/layout/useIsPhone";
@@ -301,16 +301,19 @@ export default function StaffContainerLoadingPage() {
 
   /* 「已装 → 柜号」原来是把每个柜的详情挨个拉一遍拼出来（线上 353 个柜 = 353 个请求），2026-10-05 改成后端一次查出来
      （/staff/loading-manifests/shipment-map，结果口径一样：同一票在几个柜里取最早建的那个柜）。
-     加了序号：操作完的刷新和有变化时的重拉同时在路上，晚到的旧结果不许盖新的（Codex 复查）。 */
-  const shipmentListSeqRef = useRef(0);
+     加了门闩：操作完的刷新和有变化时的重拉同时在路上，晚到的旧结果不许盖新的（Codex 复查）。
+     2026-12-25（Codex 审查第 1 轮）原来是「只认最新一次」的序号：页面刚打开那次还没回来、推送又重拉一次，后一次失败了被吞掉、
+     前一次成功回来却因为不是最新被扔掉 —— 下面「选运单」那块就一直「查询中」。改成「成功才作废」（request-gate 用法三）：
+     成功回来的只要不比已经显示的旧就用，失败的谁也不作废 */
+  const shipmentListGate = useRef(createQueryGate<null>()).current;
   /* 下面「选运单」那块拉到过没有（2026-12-25 老板：搜运单时先显示「查询中」，别先冒「没有」再突然查到）：
      运单要翻好几页才拉完，原来没拉完就写「暂无匹配运单」，员工这时候搜单号像是搜不到。第一次就没拉下来写清楚、给个重试 */
   const [shipmentsReady, setShipmentsReady] = useState(false);
   const [shipmentsLoadFailed, setShipmentsLoadFailed] = useState(false);
   const loadShipmentList = async () => {
-    const seq = ++shipmentListSeqRef.current;
+    const ticket = shipmentListGate.begin(null);
     const [shipments, map] = await Promise.all([fetchStaffShipments(), fetchLoadingShipmentMap()]);
-    if (seq !== shipmentListSeqRef.current) return;
+    if (!shipmentListGate.accept(ticket, null)) return;
     setAllShipments(shipments.map(s => s.loadingTransportMode == null ? s : { ...s, transportMode: s.loadingTransportMode }));
     setShipmentsReady(true);
     setShipmentsLoadFailed(false);

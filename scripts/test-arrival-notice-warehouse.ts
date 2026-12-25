@@ -19,6 +19,8 @@
  *       新登记到别的仓：只大声刷新、不锁（新卡本来不在屏上）；刷成了按现在看的仓重拉、挪走的卡没了
  *   W15 作废之前就在路上的悄悄重拉（推送）、作废之后那次大声刷新先失败、悄悄那次后成功：列表接着锁、报错和「重试」都还在；
  *       列表灰着（没报错）时再点同一个仓也会重拉
+ *   W16 搜索框打了新字、还没停手 0.3 秒（2026-12-25 Codex 审查第 1 轮）：旧卡片马上变灰锁住；旧的是空的说「查询中」（带动画），
+ *       不再挂着「没有搜到「上一个词」」；停手查回来恢复
  *   W13 这页只在浏览器里画（外壳挂上之前是骨架），所以开页时读本机存储不会跟服务端那份对不上
  *   W10 门闩接线：列表的条件（listKey / 显示的是哪份 / 取数）都带仓库；弹窗真跑时新登记的仓库框先填正看的仓、修改时用原来的
  *   W9 后端：仓库参数只认四个仓 + other，「其他」把 NULL 单独 OR 进来；两种数字各数各的那一维
@@ -547,6 +549,37 @@ async function main(): Promise<void> {
     // 页面上数字那两个 span 的类名没改（不然上面那条样式就挂空了）
     const v = read("apps/web/src/modules/arrival-notice/ArrivalNoticesView.tsx");
     assert.ok(v.includes('<span className="an-wh-count">') && v.includes('<span className="an-tab-count">'));
+  });
+
+  await check("W16 搜索框打了新字、还没停手 0.3 秒：旧卡片马上变灰锁住；旧的是空的说「查询中」，不再挂着「没有搜到「上一个词」」；停手查回来恢复", async () => {
+    store = new Map();
+    reply = { items: [], counts: COUNTS, warehouseCounts: WH };
+    await mount();
+    const search = () => nodes((n) => n.type === "input" && n.props?.className === "an-search", viewTree)[0];
+    const searching = () => nodes((n) => typeof n.type === "function" && n.type.name === "SearchingState", viewTree);
+    search().props.onChange({ target: { value: "ZZZ" } });
+    await settle();
+    assert.match(text(nodes((n) => n.props?.className === "an-empty", viewTree)[0]), /没有搜到「ZZZ」/, "真没搜到要照说");
+    assert.equal(searching().length, 0);
+    // 再打新词、还没停手：不能挂着上一个词的「没有搜到」
+    search().props.onChange({ target: { value: "YYY" } });
+    render();
+    assert.equal(nodes((n) => n.props?.className === "an-empty", viewTree).length, 0, "打着字还挂着上一个词的「没有搜到」");
+    assert.equal(searching().length, 1, "打着字、旧的是空的：要显示查询中");
+    await settle();
+    assert.match(text(nodes((n) => n.props?.className === "an-empty", viewTree)[0]), /没有搜到「YYY」/);
+    // 有卡片时打字：马上变灰、点不了；停手查回来恢复
+    reply = { items: [{ id: "g1", images: [], products: [], prealertMatches: [] }], counts: COUNTS, warehouseCounts: WH };
+    search().props.onChange({ target: { value: "" } });
+    await settle();
+    assert.equal(listEl().props.className, "an-list");
+    search().props.onChange({ target: { value: "Q" } });
+    render();
+    assert.equal(listEl().props.className, "an-list is-stale", "打着字旧卡片要变灰");
+    assert.equal(listEl().props.inert, true, "打着字旧卡片点不了");
+    await settle();
+    assert.equal(listEl().props.className, "an-list", "停手查回来恢复");
+    assert.equal(listEl().props.inert, undefined);
   });
 
   await check("W10 门闩接线：列表条件、显示的是哪份、取数、load 的依赖都带仓库（依赖数组写漏了假 React 照不出来，看源码钉住）", () => {

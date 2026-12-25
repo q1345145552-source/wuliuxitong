@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import DetailModal from "../layout/DetailModal";
 import Toast from "../layout/Toast";
+import SearchingState from "../layout/SearchingState";
 import { useLiveRefresh } from "../realtime/useRealtime";
 import { createQueryGate, createRequestGate } from "../shared/request-gate";
 import { beijingToday } from "../shared/beijing-date";
@@ -383,7 +384,10 @@ export default function ArrivalNoticesView() {
   /* 屏上这份是不是别的条件的（2026-11-20 审查：刚换了仓 / 页签 / 搜索词，新的还没回来，或者没取到）：
      先变灰、点不了，免得在「深圳仓」底下点到广州的卡；页签 / 仓库按钮上的数字、分页也是上一个条件的，一起变灰（审查第 2 轮），
      分页点不了。变灰晚 0.25 秒才显出来（globals.css），回得快的不闪 */
-  const showingOther = data !== null && shownKeyRef.current !== JSON.stringify([tab, keyword, page, warehouse]);
+  /* 搜索框里打了新的字、还没停手 0.3 秒（2026-12-25 Codex 审查第 1 轮）：原来这一会儿 keyword 还是上一个词，正文照旧摆着上一个词的卡片
+     （能点）或「没有搜到「上一个词」」，连着打字能挂好几秒。现在框里的字一变就算「新的还没回来」：旧卡片变灰锁住，空的说「查询中」 */
+  const typingPending = keywordInput.trim() !== keyword;
+  const showingOther = data !== null && (typingPending || shownKeyRef.current !== JSON.stringify([tab, keyword, page, warehouse]));
   /** 屏上这份不能当真：条件换了没取到，或者存完挪走了一张卡还没刷新成（审查第 3 轮） */
   const stale = showingOther || (data !== null && outdatedAfter !== null);
   const whCounts = data?.warehouseCounts;
@@ -468,7 +472,10 @@ export default function ArrivalNoticesView() {
 
       {loading && !data ? <p className="an-muted an-pad">加载中…</p> : null}
       {/* 上一个条件本来就是空的：等新的那会儿正文什么都没有，说一句（晚 0.25 秒才出来，回得快就看不到）；没取到时上面有报错，不说 */}
-      {data && data.items.length === 0 && stale && !loadError ? <p className="an-muted an-pad an-late">正在加载…</p> : null}
+      {data && data.items.length === 0 && stale && !loadError ? (
+        // 在搜（框里有字 / 刚打了字）：带动画的「查询中」（2026-12-25 老板）；换仓 / 换页签照旧「正在加载…」
+        typingPending || keyword ? <SearchingState variant="inline" className="an-muted an-pad" /> : <p className="an-muted an-pad an-late">正在加载…</p>
+      ) : null}
       {data && data.items.length === 0 && !stale ? (
         <div className="an-empty">
           {(warehouse && warehouseSupported ? `${warehouseViewLabel(warehouse)}：` : "") + (keyword ? `没有搜到「${keyword}」` : tab === "todo" ? "没有要通知的到货。新到的货点右上角「登记到货」。" : "这里还没有记录。")}

@@ -436,12 +436,17 @@ export default function AdminHomePage() {
   /* 晚到的旧列表不盖新的（2026-10-18 全系统审查 B-P2-4）：实时推送的重拉、操作后的刷新、页面初次加载同时在路上，
      先发的后回来会把刚派出去的车 / 刚签收的单又变回原样。成功回来的只要不比已显示的旧就用，失败的谁也不作废（用法三） */
   const lmShipmentsGate = useRef(createQueryGate<null>()).current;
+  /* 员工点出来的（非静默）拉取还有几个在路上（2026-12-25 Codex 审查第 1 轮）：都回来了才算拉完 ——
+     进这一栏拉一次、点搜索框又拉一次，先回来的那次（尤其是失败的）原来就把「在拉」关了，工作台拿着空的 / 旧的列表说「没找到」、
+     粘贴的单号也提前比了。先回来的失败了、还有别的在路上就先不报（等它回来定）；用上了一份新的，不管是哪一次，之前的报错都清掉 */
+  const lmShipmentsInflight = useRef(0);
   const loadLmShipments = async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmShipmentsGate.begin(null);
     // 2026-08-06：和员工端犯的是同一个错 —— 只拿第 1 页 500 条再在前端筛状态，
     // 能派送的 571 张里只到 126 张。改为统一走 fetchLastmileShipments()（后端按状态筛 + 翻页拿完）。
     if (!silent) {
+      lmShipmentsInflight.current += 1;
       setLmShipmentsLoading(true);
       setLmShipmentsError("");
     }
@@ -449,7 +454,7 @@ export default function AdminHomePage() {
       const list = await fetchLastmileShipments();
       if (!lmShipmentsGate.accept(ticket, null)) return;
       setLmShipments(list);
-      if (silent) setLmShipmentsError("");
+      setLmShipmentsError("");
     }
     catch (e) {
       // 超过一次能拿的上限（2026-12-01 全系统审查 F2）：拿到的那部分照样能选，同时在列表下面明说后面的选不到（同员工页）
@@ -461,21 +466,28 @@ export default function AdminHomePage() {
       }
       console.error(e);
       if (silent || lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
+      if (lmShipmentsInflight.current > 1) return; // 还有别的在路上：等它回来再定
       const reason = e instanceof Error ? e.message : "未知错误";
       setLmShipmentsError(reason);
       setToast(`可派送运单加载失败：${reason}`);
     } finally {
-      if (!silent) setLmShipmentsLoading(false);
+      if (!silent) {
+        lmShipmentsInflight.current -= 1;
+        if (lmShipmentsInflight.current === 0) setLmShipmentsLoading(false);
+      }
     }
   };
   const [lmOrders, setLmOrders] = useState<LastmileOrderItem[]>([]);
   const [lmOrdersLoading, setLmOrdersLoading] = useState(false);
   const [lmOrdersError, setLmOrdersError] = useState("");
   const lmOrdersGate = useRef(createQueryGate<null>()).current;
+  /** 同上：派送单也按在途个数算「在拉」（2026-12-25） */
+  const lmOrdersInflight = useRef(0);
   const loadLastmileOrders = async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmOrdersGate.begin(null);
     if (!silent) {
+      lmOrdersInflight.current += 1;
       setLmOrdersLoading(true);
       setLmOrdersError("");
     }
@@ -484,12 +496,15 @@ export default function AdminHomePage() {
       const data = await parseApiResponse<{ items: LastmileOrderItem[] }>(response);
       if (!lmOrdersGate.accept(ticket, null)) return; // 比已经显示的旧（2026-10-18 全系统审查 B-P2-4）
       setLmOrders(data.items ?? []);
-      if (silent) setLmOrdersError("");
+      setLmOrdersError("");
     } catch (e) {
       console.error(e);
-      if (!silent && !lmOrdersGate.superseded(ticket)) setLmOrdersError(e instanceof Error ? e.message : "未知错误");
+      if (!silent && !lmOrdersGate.superseded(ticket) && lmOrdersInflight.current === 1) setLmOrdersError(e instanceof Error ? e.message : "未知错误");
     } finally {
-      if (!silent) setLmOrdersLoading(false);
+      if (!silent) {
+        lmOrdersInflight.current -= 1;
+        if (lmOrdersInflight.current === 0) setLmOrdersLoading(false);
+      }
     }
   };
   // 充值审核
@@ -2133,7 +2148,8 @@ export default function AdminHomePage() {
           />}
           <div className="shipment-results" id="admin-order-list-results">
             <div className="shipment-results-meta">
-              <span role="status" aria-live="polite">共 <strong>{filteredOrderList.length}</strong> 条 · 第 {currentPage}/{totalPages} 页</span>
+              {/* 还没拉到过：条数写「—」，别跟下面的「查询中」一起写「共 0 条」（2026-12-25） */}
+              <span role="status" aria-live="polite">共 <strong>{ordersLoaded ? filteredOrderList.length : "—"}</strong> 条 · 第 {currentPage}/{totalPages} 页</span>
               {selectedOrders.size > 0 && (
                 <span className="shipment-selection">
                   已选 {selectedResultOrders.length} 条（含其他页）

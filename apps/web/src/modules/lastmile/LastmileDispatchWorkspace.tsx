@@ -62,6 +62,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   const [batchPending, setBatchPending] = useState(false);
   /** 列表根本没拉下来时不说「没找到」，说这一句 */
   const [batchNote, setBatchNote] = useState("");
+  /** 比的时候手上那份可派送运单不全（超过上限没拿全 / 刷新没成功、手上是旧的）：对不上的号只说「没能确认」，不说「没找到」（2026-12-25 Codex 审查第 1 轮） */
+  const [batchUnsure, setBatchUnsure] = useState(false);
   const [driverName, setDriverName] = useState("");
   const [licensePlate, setLicensePlate] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
@@ -141,11 +143,15 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setBatchMissing([]);
     setBatchPending(false);
     setBatchNote("");
+    setBatchUnsure(false);
     setDriverName("");
     setLicensePlate("");
     setPhoneNumber("");
     setDeliveryDate("");
   };
+
+  /** 手上有一份、但不全（超过上限没拿全，或者刷新没成功、手上是旧的）：搜不到 / 对不上不能说「没有」（2026-12-25 Codex 审查第 1 轮） */
+  const shipmentsIncomplete = !!props.shipmentsError && props.lmShipments.length > 0;
 
   const matchBatchInput = () => {
     const numbers = batchInput.split(/[,\s\n]+/).map((value) => value.trim()).filter(Boolean);
@@ -153,6 +159,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       setBatchMissing([]);
       setBatchPending(false);
       setBatchNote("");
+      setBatchUnsure(false);
       return;
     }
     if (props.shipmentsLoading) {
@@ -181,6 +188,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     }
     setSelected((current) => new Set([...current, ...matchedIds]));
     setBatchMissing(numbers.filter((number) => !matchedNumbers.has(number)));
+    setBatchUnsure(shipmentsIncomplete);
     setBatchInput(numbers.join(", "));
   };
 
@@ -645,8 +653,9 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               )}
               {batchMissing.length > 0 && (
                 <div className="lastmile-alert lastmile-alert--error">
-                  <strong>{batchMissing.length} 个运单号没找到，未加入：</strong>
+                  <strong>{batchMissing.length} 个运单号{batchUnsure ? "没能确认" : "没找到"}，未加入：</strong>
                   <span>{batchMissing.join("、")}</span>
+                  {batchUnsure ? <span>可派送运单这次没拿全（原因写在列表下面），这几个号不一定不能派送，拿全以后再点「匹配并勾选」。</span> : null}
                 </div>
               )}
 
@@ -690,7 +699,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 ) : props.shipmentsError && props.lmShipments.length === 0 ? (
                   <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}</div>
                 ) : filteredShipments.length === 0 ? (
-                  <div className="lastmile-picker-state">没有匹配的可派送运单</div>
+                  // 手上这份不全：只能说「手上这份里没有」，不能说没有（原因写在列表下面）
+                  <div className="lastmile-picker-state">{shipmentsIncomplete ? "已拿到的可派送运单里没有匹配的；这份没拿全（原因见下面），不一定是没有" : "没有匹配的可派送运单"}</div>
                 ) : filteredShipments.map((shipment) => (
                   <label key={shipment.id} className={`lastmile-shipment-option ${selected.has(shipment.id) ? "is-selected" : ""}`}>
                     <input
@@ -719,7 +729,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}</div>
               ) : null}
               <div className="lastmile-picker-footer">
-                <span>当前列出 {filteredShipments.length} / {props.lmShipments.length} 票</span>
+                {/* 一张都还没拉到：不写「0 / 0 票」（上面正写着正在加载，2026-12-25） */}
+                <span>{props.shipmentsLoading && props.lmShipments.length === 0 ? "当前列出 — 票" : `当前列出 ${filteredShipments.length} / ${props.lmShipments.length} 票`}</span>
                 <button type="button" style={{ background: "transparent" }} onClick={() => setSelected(new Set())} disabled={selected.size === 0}>清空已选</button>
               </div>
             </div>
