@@ -168,7 +168,7 @@ const CLIENT_FLEX_COL_INDEX = 10;
 /** 运单查询没成功的原因：断网 / 连不上时浏览器给的是英文「Failed to fetch」（运单列表走 fetchAllPages，不走 apiRequest 的中文兜底），换成中文（2026-12-25） */
 function orderQueryFailReason(error: unknown): string {
   // 报错原因是空的也得有一句（不然 orderQueryError 是空串，列表那块一直「查询中」，dsh 第 2 轮）
-  return error instanceof TypeError ? "网络连接异常，请检查网络后重试" : (error instanceof Error && error.message) || "查询失败";
+  return error instanceof TypeError ? "网络连接异常，请检查网络后重试" : (error instanceof Error && error.message.trim()) || "查询失败";
 }
 
 export default function ClientHomePage() {

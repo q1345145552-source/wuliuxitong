@@ -724,7 +724,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 <input
                   value={shipmentSearch}
                   onChange={(event) => setShipmentSearch(event.target.value)}
-                  onFocus={() => void props.onLoadShipments()}
+                  onFocus={() => { if (!props.shipmentsLoading) void props.onLoadShipments(); /* 已经在拉就不再多发一趟（几趟叠在一起说法会乱，dsh 第 4 轮建议） */ }}
                   placeholder="运单号 / 唛头 / 品名 / 地址"
                   style={inputStyle}
                 />
@@ -790,11 +790,12 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               ) : null}
               {/* 悄悄重拉没成功、手上可能是旧的、又搜得到（dsh 第 3 轮）：原来只在搜不到时说，搜得到时屏上看着完全正常，照着勾可能漏勾 */}
               {!props.shipmentsError && props.shipmentsStale && props.lmShipments.length > 0 && filteredShipments.length > 0 ? (
-                <div className="lastmile-picker-state">这份刚才没刷新成功，可能不是最新的。</div>
+                // 紧凑的提示条、跟重拉按钮放一起（dsh 第 4 轮建议：原来用空列表那种上下 30px 的灰字，像空白占位，按钮又另起一行）
+                <div className="lastmile-picker-stale" role="status">这份刚才没刷新成功，可能不是最新的。{batchShowsReload ? null : reloadShipmentsButton("重新加载可派送运单")}</div>
               ) : null}
               {/* 列表有东西、又报了错或可能是旧的：底下也给个重拉（dsh 第 2、3 轮：管理员端没有别的地方能重拉）。
                   搜不到时上面那句、粘贴那块已经带着一个了，不重复出；重拉期间灰着写「加载中…」（报错先不清，见拉取函数） */}
-              {(props.shipmentsError || props.shipmentsStale) && props.lmShipments.length > 0 && filteredShipments.length > 0 && !batchShowsReload ? reloadShipmentsButton("重新加载可派送运单") : null}
+              {props.shipmentsError && props.lmShipments.length > 0 && filteredShipments.length > 0 && !batchShowsReload ? reloadShipmentsButton("重新加载可派送运单") : null}
               <div className="lastmile-picker-footer">
                 {/* 一张都还没拉到：不写「0 / 0 票」（上面正写着正在加载，2026-12-25） */}
                 <span>{props.shipmentsLoading && props.lmShipments.length === 0 ? "当前列出 — 票" : `当前列出 ${filteredShipments.length} / ${props.lmShipments.length} 票`}</span>

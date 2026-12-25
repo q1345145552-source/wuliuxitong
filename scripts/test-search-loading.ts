@@ -583,7 +583,7 @@ async function main(): Promise<void> {
     assert.match(block, /shipmentsLoadFailed\s*\?\s*<EmptyStateCard title="运单列表没加载出来"[^>]*\/>\s*:\s*<SearchingState description="运单还在加载，加载完马上显示结果。" \/>\s*\) : shipments\.length === 0 \? \(\s*<EmptyStateCard title="暂无运单数据"/, "员工端顺序不对");
     // 拉到了才算：跟写列表同一处；第一次没拉下来记一笔
     assert.match(staff, /shownShipmentItemsRef\.current = shipmentItems;\s*setShipments\(shipmentItems\.filter\(s => !s\.parentTrackingNo\)\);\s*setShipmentsReady\(true\);\s*setShipmentsLoadFailed\(""\);/);
-    assert.match(slice(staff, "    loadPageData()\n      .catch((error) => {", "});"), /setShipmentsLoadFailed\(text \|\| "加载失败"\)/, "原因是空的也要有一句（不然一直查询中）");
+    assert.match(slice(staff, "    loadPageData()\n      .catch((error) => {", "});"), /setShipmentsLoadFailed\(text\.trim\(\) \|\| "加载失败"\)/, "原因是空的也要有一句（不然一直查询中）");
     // Q7b 原因直接写进卡片（dsh 第 1 轮：原来写「上面写了原因」，原因在页面最下面）
     assert.match(staff, /<EmptyStateCard title="运单列表没加载出来" description=\{`\$\{shipmentsLoadFailed\.replace\(\/\[。\.\]\\s\*\$\/, ""\)\}。刷新一下页面再试。`\} \/>/, "原因末尾带句号会叠成「。。」");
     assert.ok(!staff.includes('description="上面写了原因'), "卡片还写着「上面写了原因」");
@@ -621,7 +621,7 @@ async function main(): Promise<void> {
     before(run, 'setOrderQueryError("");', "const ticket = orderListGate.begin();", "执行查询出发前要先清掉上一次的「没查成」");
     assert.match(run, /if \(!orderListGate\.isCurrent\(ticket\)\) return;[\s\S]{0,300}?setOrderQueryError\(orderQueryFailReason\(error\)\);/, "执行查询没成功没记下");
     // 断网时浏览器给的英文「Failed to fetch」换成中文
-    assert.match(client, /function orderQueryFailReason\(error: unknown\): string \{[^}]*return error instanceof TypeError \? "网络连接异常，请检查网络后重试" : \(error instanceof Error && error\.message\) \|\| "查询失败";\s*\}/, "原因是空的也要有一句（不然一直查询中）");
+    assert.match(client, /function orderQueryFailReason\(error: unknown\): string \{[^}]*return error instanceof TypeError \? "网络连接异常，请检查网络后重试" : \(error instanceof Error && error\.message\.trim\(\)\) \|\| "查询失败";\s*\}/, "原因是空的也要有一句（不然一直查询中）");
     const mode = slice(client, "const changeQueryMode = (mode: ShipmentGroupFilter) => {", "const runAiSearch");
     before(mode, 'setOrderQueryError("");', "const ticket = orderListGate.begin();", "切分组出发前要先清掉");
     assert.match(mode, /if \(queryModeRef\.current !== mode\) return;\s*setOrderQueryError\(orderQueryFailReason\(error\)\);/, "切分组没成功没记下");
@@ -901,7 +901,10 @@ async function main(): Promise<void> {
       assert.equal(r.now.stale, false, `${who}：更晚发的成功了还没清`);
       // Q13e 报错原因是空的：也得有一句（原来整句被吞，一张都没拉到时还会说「没有匹配」）
       void load(); calls[17].reject(new Error("")); await settle();
-      assert.ok(r.now.error && /失败/.test(String(r.now.error)), `${who}：原因是空的，报错被吞了：${JSON.stringify(r.now.error)}`);
+      assert.ok(String(r.now.error ?? "").trim(), `${who}：原因是空的，报错被吞了：${JSON.stringify(r.now.error)}`);
+      if (who !== "整柜") assert.ok(!/可派送运单加载失败：可派送运单加载失败/.test(String(r.now.toast)), `${who}：兜底那句跟提示前缀叠成重复话（dsh 第 4 轮）`);
+      void load(); calls[18].reject(new Error("   ")); await settle();
+      assert.ok(String(r.now.error ?? "").trim(), `${who}：原因只有空格，报错成了一段空白`);
     }
 
     const orderLoaders: Array<[string, string, string, string, string]> = [
@@ -920,7 +923,7 @@ async function main(): Promise<void> {
       void load(); void load();
       calls[0].reject(new Error("第一趟坏了")); await settle();
       assert.equal(r.now.loading, true, `${who}：派送单先回来的失败了就关「在拉」`);
-      assert.equal(r.now.error, "", `${who}：派送单还有一趟在路上就报错`);
+      assert.ok(!r.now.error, `${who}：派送单还有一趟在路上就报错`);
       calls[1].resolve([{ id: "L1" }]); await settle();
       assert.equal(r.now.loading, false); assert.equal(r.now.error, ""); assert.deepEqual(r.now.list, [{ id: "L1" }]);
       void load(); calls[2].reject(new Error("坏了")); await settle();
@@ -952,13 +955,20 @@ async function main(): Promise<void> {
       // Q13d 更早发的员工那趟还在路上、更晚发的推送那趟先失败，然后员工那趟成功
       void load(); void load({ silent: true });
       calls[12].reject(new Error("推送那趟坏了")); await settle();
-      assert.equal(r.now.error, "", `${who}：更早发的员工那趟还在路上，推送那趟的失败要先压着（Codex 第 6 轮建议）`);
+      assert.ok(!/推送那趟坏了/.test(String(r.now.error ?? "")), `${who}：更早发的员工那趟还在路上，推送那趟的失败要先压着（Codex 第 6 轮建议）`);
       assert.equal(r.now.loading, true, `${who}：员工那趟还在路上，「在拉」不能收`);
       calls[11].resolve([{ id: "L5" }]); await settle();
       assert.deepEqual(r.now.list, [{ id: "L5" }]);
       if (who === "整柜") assert.match(String(r.now.error), /推送那趟坏了/, "整柜：更晚发的推送那趟失败了，被更早发的成功吞掉（屏上是推送以前的旧列表）");
       else assert.equal(r.now.error, "", `${who}：悄悄那趟失败照旧不报`);
       assert.equal(r.now.loading, false);
+      // 员工点重拉：原来的报错先不清（dsh 第 4 轮建议），拉成功才清
+      { const i = calls.length; void load(); calls[i].reject(new Error("又坏了")); await settle(); }
+      assert.match(String(r.now.error), /又坏了/);
+      { const i = calls.length; void load();
+        assert.match(String(r.now.error), /又坏了/, `${who}：派送单员工点重拉时就把报错清了（重拉期间屏上像已经好了）`);
+        calls[i].resolve([{ id: "LX" }]); await settle(); }
+      assert.equal(r.now.error, "", `${who}：派送单重拉成功了没清报错`);
     }
 
     // 装柜「可选运单」
@@ -1009,7 +1019,7 @@ async function main(): Promise<void> {
     assert.match(fcl, /共 \{rows\.length\} 个整柜\{loading \? <SearchingState variant="inline" as="span" className="fcl-count-searching" \/> : null\}/);
     const loader = slice(fcl, "const loadList = useCallback(async (opts?: { silent?: boolean }) => {", "}, [search, listGate]);");
     assert.match(loader, /setToast\(\(prev\) => \(prev\.startsWith\(LIST_LOAD_FAILED\) \? "" : prev\)\);\s*setListError\(""\);/, "成功了要清掉「没加载出来」");
-    assert.match(loader, /&& !listGate\.superseded\(ticket\)\) setListError\(\(e instanceof Error && e\.message\) \|\| "请稍后重试"\);/, "没拉下来要记原因（空原因也要有一句）");
+    assert.match(loader, /&& !listGate\.superseded\(ticket\)\) setListError\(\(e instanceof Error && e\.message\.trim\(\)\) \|\| "请稍后重试"\);/, "没拉下来要记原因（空原因也要有一句）");
     // Q16b 手上有旧结果、这次没查成：条数旁边说清楚 +「重新查询」（dsh 第 2 轮：原来只在页面最底下弹一句）
     assert.match(fcl, /\{listError && !loading \? <span className="shipment-query-stale" role="alert"[^>]*>这次查询没成功（\{listError\.replace\(\/\[。\.\]\\s\*\$\/, ""\)\}），下面还是上一次的结果<button type="button" className="workbench-button"[^>]*onClick=\{\(\) => void loadList\(\)\}>重新查询<\/button><\/span> : null\}/);
     // 一打开就是查询中（第一次在 useEffect 里才发，原来第一帧先写「还没有整柜」）

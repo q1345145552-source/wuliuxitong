@@ -240,9 +240,9 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       setListNote(r.truncated ? (r.note ?? "只显示最近 500 个整柜，请用上面的条件缩小范围") : "");
     } catch (e) {
       // 失败只在「还是现在的条件」、而且没有更新的结果已经显示出来时提示；不动列表、不作废别的请求
-      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setToast(`${LIST_LOAD_FAILED}：${(e instanceof Error && e.message) || "请稍后重试"}`);
+      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setToast(`${LIST_LOAD_FAILED}：${(e instanceof Error && e.message.trim()) || "请稍后重试"}`);
       // 列表那块也写原因，不再写「还没有整柜」（dsh 第 1 轮）；同一个条件判断
-      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setListError((e instanceof Error && e.message) || "请稍后重试");
+      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setListError((e instanceof Error && e.message.trim()) || "请稍后重试");
     } finally {
       if (!silent) { pendingListRef.current -= 1; if (pendingListRef.current === 0) setLoading(false); }
     }
@@ -272,7 +272,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
     lmOrdersTrack.start(ticket.seq, !silent);
     if (!silent) {
       setLmOrdersLoading(true);
-      setLmOrdersError("");
+      // 原来的报错先不清（dsh 第 4 轮建议，同可派送运单）：重拉期间手上还是上一份，报错和「重新加载」接着挂着，拉成功才清
     }
     try {
       const list = (await fetchFclLastmileOrders()) as unknown as LastmileOrderItem[];
@@ -285,7 +285,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       if (lmOrdersGate.superseded(ticket)) return;
       /* 推送来的悄悄重拉没成功也照样说（2026-12-25 Codex 审查第 2 轮）：整柜这里原来推送重拉失败是报错的（「派送单加载失败」+「重新加载」），
          改成悄悄（不闪「正在加载」）以后不能连报错也吞掉 —— 所以按「要说的」记（loud 传 true）：还有别的在路上先压着，都没成再说 */
-      const r = lmOrdersTrack.failed(ticket.seq, true, (e instanceof Error && e.message) || "加载派送单失败");
+      const r = lmOrdersTrack.failed(ticket.seq, true, (e instanceof Error && e.message.trim()) || "未知错误");
       if (r.report) setLmOrdersError(r.report);
     }
     finally {
@@ -327,7 +327,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       }
       if (lmShipmentsGate.superseded(ticket)) return;
       // 空原因兜底（dsh 第 3 轮）
-      const r = lmShipmentsTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message) || "加载可派送整柜失败");
+      const r = lmShipmentsTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message.trim()) || "加载可派送整柜失败");
       if (r.stale) setLmShipmentsStale(true);
       if (r.report) setLmShipmentsError(r.report);
     }

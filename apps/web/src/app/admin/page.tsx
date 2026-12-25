@@ -482,7 +482,7 @@ export default function AdminHomePage() {
       console.error(e);
       if (lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
       // 原因是空的也得有一句，不然整句报错被吞掉（dsh 第 3 轮）
-      const r = lmShipmentsTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message) || "可派送运单加载失败");
+      const r = lmShipmentsTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message.trim()) || "未知错误");
       if (r.stale) setLmShipmentsStale(true);
       if (r.report) say(r.report);
     } finally {
@@ -503,7 +503,7 @@ export default function AdminHomePage() {
     lmOrdersTrack.start(ticket.seq, !silent);
     if (!silent) {
       setLmOrdersLoading(true);
-      setLmOrdersError("");
+      // 原来的报错先不清（dsh 第 4 轮建议，同可派送运单）：重拉期间手上还是上一份，报错和「重新加载」接着挂着，拉成功才清
     }
     try {
       /* 走 apiRequest（2026-12-25 Codex 审查第 2 轮）：单次 30 秒超时 —— 「在拉」按在途算，原来的裸 fetch 没超时，
@@ -517,7 +517,7 @@ export default function AdminHomePage() {
       console.error(e);
       if (lmOrdersGate.superseded(ticket)) return;
       // 悄悄重拉失败照旧不报（10-05 定的）；员工点的失败了、还有别的在路上先压着
-      const r = lmOrdersTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message) || "派送单加载失败");
+      const r = lmOrdersTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message.trim()) || "未知错误");
       if (r.report) setLmOrdersError(r.report);
     } finally {
       const r = lmOrdersTrack.end(ticket.seq);

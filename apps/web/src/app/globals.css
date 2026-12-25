@@ -1444,6 +1444,19 @@ table tbody tr:hover {
 .searching-dots > span:nth-child(3) {
   animation-delay: 0.3s;
 }
+/* 尾端派送「这份刚才没刷新成功，可能不是最新的」：紧凑的黄色提示条，跟重拉按钮一块（dsh 第 4 轮建议） */
+.lastmile-picker-stale {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--c-amber-bg);
+  color: var(--c-amber-deep);
+  font-size: 12px;
+}
 /* 尾端派送（LastmileDispatchWorkspace）：派送任务那块沿用虚线框，字照原来 <strong> 的样子（那块的 span 规则是 11 号小字） */
 .a3-shell .lastmile-load-state.searching-state {
   gap: 8px;
