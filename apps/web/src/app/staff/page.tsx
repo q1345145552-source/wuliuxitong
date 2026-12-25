@@ -435,7 +435,7 @@ export default function StaffHomePage() {
     lmShipmentsTrack.start(ticket.seq, !silent);
     if (!silent) {
       setLmShipmentsLoading(true);
-      setLmShipmentsError("");
+      // 原来的报错先不清（dsh 第 3 轮）：重拉那几十秒里手上还是不全 / 旧的那份，报错和灰着的重拉按钮要接着挂着；拉成功了自然清
     }
     /** 用上了这一份：清「可能是旧的」（它比最近那次悄悄失败晚发才算）；员工点的都没了就收「在拉」 */
     const used = () => {
@@ -465,7 +465,8 @@ export default function StaffHomePage() {
       }
       console.error(e);
       if (lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
-      const r = lmShipmentsTrack.failed(ticket.seq, !silent, e instanceof Error ? e.message : "未知错误");
+      // 原因是空的也得有一句，不然整句报错被吞掉（dsh 第 3 轮）
+      const r = lmShipmentsTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message) || "可派送运单加载失败");
       if (r.stale) setLmShipmentsStale(true);
       if (r.report) say(r.report);
     } finally {
@@ -501,7 +502,7 @@ export default function StaffHomePage() {
       console.error(e);
       if (lmOrdersGate.superseded(ticket)) return;
       // 悄悄重拉失败照旧不报（10-05 定的）；员工点的失败了、还有别的在路上先压着
-      const r = lmOrdersTrack.failed(ticket.seq, !silent, e instanceof Error ? e.message : "未知错误");
+      const r = lmOrdersTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message) || "派送单加载失败");
       if (r.report) setLmOrdersError(r.report);
     } finally {
       const r = lmOrdersTrack.end(ticket.seq);

@@ -240,7 +240,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       setListNote(r.truncated ? (r.note ?? "只显示最近 500 个整柜，请用上面的条件缩小范围") : "");
     } catch (e) {
       // 失败只在「还是现在的条件」、而且没有更新的结果已经显示出来时提示；不动列表、不作废别的请求
-      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setToast(`${LIST_LOAD_FAILED}：${e instanceof Error ? e.message : "请稍后重试"}`);
+      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setToast(`${LIST_LOAD_FAILED}：${(e instanceof Error && e.message) || "请稍后重试"}`);
       // 列表那块也写原因，不再写「还没有整柜」（dsh 第 1 轮）；同一个条件判断
       if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setListError((e instanceof Error && e.message) || "请稍后重试");
     } finally {
@@ -285,7 +285,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       if (lmOrdersGate.superseded(ticket)) return;
       /* 推送来的悄悄重拉没成功也照样说（2026-12-25 Codex 审查第 2 轮）：整柜这里原来推送重拉失败是报错的（「派送单加载失败」+「重新加载」），
          改成悄悄（不闪「正在加载」）以后不能连报错也吞掉 —— 所以按「要说的」记（loud 传 true）：还有别的在路上先压着，都没成再说 */
-      const r = lmOrdersTrack.failed(ticket.seq, true, e instanceof Error ? e.message : "加载派送单失败");
+      const r = lmOrdersTrack.failed(ticket.seq, true, (e instanceof Error && e.message) || "加载派送单失败");
       if (r.report) setLmOrdersError(r.report);
     }
     finally {
@@ -300,7 +300,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
     lmShipmentsTrack.start(ticket.seq, !silent);
     if (!silent) {
       setLmLoading(true);
-      setLmShipmentsError("");
+      // 原来的报错先不清（dsh 第 3 轮）：重拉那几十秒里手上还是不全 / 旧的那份，报错和灰着的重拉按钮要接着挂着；拉成功了自然清
     }
     /** 用上了这一份：清「可能是旧的」（它比最近那次悄悄失败晚发才算）；员工点的都没了就收「在拉」 */
     const used = () => {
@@ -326,7 +326,8 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
         return;
       }
       if (lmShipmentsGate.superseded(ticket)) return;
-      const r = lmShipmentsTrack.failed(ticket.seq, !silent, e instanceof Error ? e.message : "加载可派送整柜失败");
+      // 空原因兜底（dsh 第 3 轮）
+      const r = lmShipmentsTrack.failed(ticket.seq, !silent, (e instanceof Error && e.message) || "加载可派送整柜失败");
       if (r.stale) setLmShipmentsStale(true);
       if (r.report) setLmShipmentsError(r.report);
     }
@@ -987,7 +988,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
             {/* 手上有上一组条件的结果、新的还在查：照旧列着，后面跟「查询中」 */}
             共 {rows.length} 个整柜{loading ? <SearchingState variant="inline" as="span" className="fcl-count-searching" /> : null}
             {/* 手上是上一组条件的、这次没查成（dsh 第 2 轮）：说清楚，别当成这组条件查出来的；原来只在页面最底下弹一句 */}
-            {listError && !loading ? <span className="shipment-query-stale" role="alert" style={{ marginLeft: 8 }}>这次查询没成功（{listError}），下面还是上一次的结果<button type="button" className="workbench-button" style={{ marginLeft: 8 }} onClick={() => void loadList()}>重新查询</button></span> : null}
+            {listError && !loading ? <span className="shipment-query-stale" role="alert" style={{ marginLeft: 8 }}>这次查询没成功（{listError.replace(/[。.]\s*$/, "")}），下面还是上一次的结果<button type="button" className="workbench-button" style={{ marginLeft: 8 }} onClick={() => void loadList()}>重新查询</button></span> : null}
             {listNote && <span style={{ color: "var(--c-amber-deep)", marginLeft: 8 }}>· {listNote}</span>}
           </div>
           <div style={{ overflowX: "auto" }}>

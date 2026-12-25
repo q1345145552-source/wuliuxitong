@@ -57,6 +57,10 @@
  *   Q5i 粘贴那句的「重新加载可派送运单」真能点；一票没勾、在等着自动匹配时「清空已选」也能点来取消；清空粘贴框也不再等
  *   Q16b 整柜：手上有旧结果、这次没查成，条数旁边说「下面还是上一次的结果」+「重新查询」；一打开就是查询中（不先冒一帧「还没有整柜」）
  *   空原因不卡「查询中」、原因末尾带句号不叠成「。。」（员工端卡片、客户端卡片、整柜卡片）
+ *
+ * dsh 审查第 3 轮（2026-12-25）补的：
+ *   Q13e 员工点重拉时原来的报错先不清（重拉期间手上还是不全 / 旧的），拉成功才清；报错原因是空的也有一句
+ *   Q4f 列表搜得到、又报错 / 可能是旧的：底下有提示和重拉，重拉期间灰着写「加载中…」；粘贴那块已经带着一个时下面不再重复出
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -370,6 +374,19 @@ async function main(): Promise<void> {
     ui.setProps({ shipmentsLoading: false, lmShipments: [], shipmentsError: "可派送运单加载失败：网断了", shipmentsStale: false });
     pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("可派送运单加载失败") && ui.find((n) => n.type === "button" && ui.textOf(n) === "重新加载"), `一张都没拉到又报错，没地方重拉：${pick}`);
+    // Q4f 列表搜得到、又报错：底下有重拉，重拉期间灰着写「加载中…」（dsh 第 3 轮：原来一点就跟报错一起没了）
+    ui.setProps({ lmShipments: [ship("S1"), ship("S2")], shipmentsError: "可派送运单超过上限，只拿到前 2 票" });
+    ui.searchShipments("S1");
+    assert.ok(ui.find((n) => n.type === "button" && ui.textOf(n) === "重新加载可派送运单"), "搜得到、又报错：底下要有重拉");
+    ui.setProps({ shipmentsLoading: true });
+    const busy = ui.find((n) => n.type === "button" && ui.textOf(n) === "加载中…");
+    assert.ok(busy && busy.props.disabled === true, "重拉期间按钮要灰着写「加载中…」");
+    assert.ok(ui.text().includes("可派送运单超过上限"), "重拉期间原来的报错不该先没了");
+    // 可能是旧的（没报错）、搜得到：底下也说、也给重拉
+    ui.setProps({ shipmentsLoading: false, shipmentsError: "", shipmentsStale: true });
+    assert.ok(ui.text().includes("这份刚才没刷新成功，可能不是最新的") && ui.find((n) => n.type === "button" && ui.textOf(n) === "重新加载可派送运单"), "可能是旧的、搜得到时屏上看着完全正常（照着勾可能漏勾）");
+    ui.setProps({ shipmentsStale: false });
+    ui.searchShipments("S9");
     ui.setProps({ shipmentsError: "", lmShipments: [ship("S1")] });
     ui.setProps({ shipmentsStale: false });
     pick = ui.textOf(ui.picker());
@@ -422,6 +439,9 @@ async function main(): Promise<void> {
     stale.paste("S1 S9");
     assert.equal(stale.checked(), 1);
     assert.ok(stale.text().includes("1 个运单号没能确认") && stale.text().includes("刚才没刷新成功，可能不是最新的") && !stale.text().includes("没找到"), stale.text());
+    stale.searchShipments("S9");
+    assert.equal(stale.nodes().filter((n) => n.type === "button" && /^重新加载/.test(stale.textOf(n))).length, 1, "粘贴那块带着一个重拉，下面搜不到那句又出一个（dsh 第 3 轮）");
+    stale.searchShipments("");
     const staleAlert = stale.find((n) => n.props?.className === "lastmile-alert lastmile-alert--error");
     assert.ok(staleAlert && !stale.textOf(staleAlert).includes("刷新数据"), "粘贴那句还在叫人找右上角「刷新数据」（管理员端没有）");
     const batchReload = stale.find((n) => n.type === "button" && stale.textOf(n) === "重新加载可派送运单");
@@ -817,7 +837,7 @@ async function main(): Promise<void> {
       void load(); void load();
       calls[0].reject(new TypeError("Failed to fetch")); await settle();
       assert.equal(r.now.loading, true, `${who}：先回来的失败了就把「在拉」关了（粘贴单号会提前比）`);
-      assert.equal(r.now.error, "", `${who}：还有一趟在路上就报错了`);
+      assert.ok(!r.now.error, `${who}：还有一趟在路上就报错了`);
       assert.equal(r.count.toast ?? 0, 0, `${who}：还有一趟在路上就弹了提示`);
       calls[1].resolve([{ id: "S1" }]); await settle();
       assert.equal(r.now.loading, false, `${who}：都回来了「在拉」要关`);
@@ -840,6 +860,7 @@ async function main(): Promise<void> {
       assert.equal(r.now.loading, false);
       // Q13b 新的一趟先用上了：比它早发、还在路上的不再撑着「在拉」（原来要等它回来，429 重试最坏要一分半）
       void load(); void load();
+      assert.equal(r.now.error, "超过上限，只拿到前 1 票", `${who}：员工点重拉时就把原来的报错清了（重拉期间手上还是不全的，屏上会像已经好了，dsh 第 3 轮）`);
       calls[7].resolve([{ id: "S4" }]); await settle();
       assert.equal(r.now.loading, false, `${who}：新的一趟已经用上了，还在等早发的那趟才关「在拉」`);
       assert.deepEqual(r.now.list, [{ id: "S4" }]);
@@ -878,6 +899,9 @@ async function main(): Promise<void> {
       assert.equal(r.now.stale, true, `${who}：更早发的成功把「可能是旧的」清了`);
       void load(); calls[16].resolve([{ id: "S8" }]); await settle();
       assert.equal(r.now.stale, false, `${who}：更晚发的成功了还没清`);
+      // Q13e 报错原因是空的：也得有一句（原来整句被吞，一张都没拉到时还会说「没有匹配」）
+      void load(); calls[17].reject(new Error("")); await settle();
+      assert.ok(r.now.error && /失败/.test(String(r.now.error)), `${who}：原因是空的，报错被吞了：${JSON.stringify(r.now.error)}`);
     }
 
     const orderLoaders: Array<[string, string, string, string, string]> = [
@@ -987,7 +1011,7 @@ async function main(): Promise<void> {
     assert.match(loader, /setToast\(\(prev\) => \(prev\.startsWith\(LIST_LOAD_FAILED\) \? "" : prev\)\);\s*setListError\(""\);/, "成功了要清掉「没加载出来」");
     assert.match(loader, /&& !listGate\.superseded\(ticket\)\) setListError\(\(e instanceof Error && e\.message\) \|\| "请稍后重试"\);/, "没拉下来要记原因（空原因也要有一句）");
     // Q16b 手上有旧结果、这次没查成：条数旁边说清楚 +「重新查询」（dsh 第 2 轮：原来只在页面最底下弹一句）
-    assert.match(fcl, /\{listError && !loading \? <span className="shipment-query-stale" role="alert"[^>]*>这次查询没成功（\{listError\}），下面还是上一次的结果<button type="button" className="workbench-button"[^>]*onClick=\{\(\) => void loadList\(\)\}>重新查询<\/button><\/span> : null\}/);
+    assert.match(fcl, /\{listError && !loading \? <span className="shipment-query-stale" role="alert"[^>]*>这次查询没成功（\{listError\.replace\(\/\[。\.\]\\s\*\$\/, ""\)\}），下面还是上一次的结果<button type="button" className="workbench-button"[^>]*onClick=\{\(\) => void loadList\(\)\}>重新查询<\/button><\/span> : null\}/);
     // 一打开就是查询中（第一次在 useEffect 里才发，原来第一帧先写「还没有整柜」）
     assert.match(fcl, /const \[loading, setLoading\] = useState\(true\);/);
     assert.match(fcl, /<EmptyStateCard title="整柜列表没加载出来" description=\{`\$\{listError\.replace\(\/\[。\.\]\\s\*\$\/, ""\)\}。点「查询」再试一次。`\} \/>/);
