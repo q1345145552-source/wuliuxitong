@@ -423,12 +423,33 @@ async function main(): Promise<void> {
     cleared.setProps({ lmShipments: [ship("S1"), ship("S9")] });
     assert.equal(cleared.checked(), 0, "点了清空已选，后台刷新又把 S9 勾上了");
 
+    // Q5f（Codex 第 6 轮建议）说了「没加载出来」以后改框：红字收起来
+    const noted = mountWorkspace({ lmShipments: [], shipmentsError: "可派送运单加载失败：网断了" });
+    noted.openCreate();
+    noted.paste("S1");
+    assert.ok(noted.text().includes("可派送运单没加载出来"));
+    noted.find((n) => n.type === "textarea" && n.props.placeholder === "用逗号、空格或换行分隔").props.onChange({ target: { value: "S2" } }); noted.flush();
+    assert.ok(!noted.text().includes("没加载出来"), "改了框里的号，「没加载出来」还挂着");
+    // 等着列表拉完的时候改框：照样等着，拉完只按框里最新的号比
+    const waiting = mountWorkspace({ shipmentsLoading: true });
+    waiting.openCreate();
+    waiting.paste("S1");
+    assert.ok(waiting.text().includes("加载完自动匹配并勾选"));
+    waiting.find((n) => n.type === "textarea" && n.props.placeholder === "用逗号、空格或换行分隔").props.onChange({ target: { value: "S2" } }); waiting.flush();
+    assert.ok(waiting.text().includes("加载完自动匹配并勾选"), "等着的时候改了框，就不等了");
+    waiting.setProps({ shipmentsLoading: false, lmShipments: [ship("S1"), ship("S2")] });
+    assert.equal(waiting.checked(), 1, "拉完要只按框里最新的号（S2）比");
+    assert.ok(waiting.find((n) => n.type === "input" && n.props.type === "checkbox" && n.props.checked) !== undefined);
+
     // Q5g 说了「没加载出来」以后列表好了：按框里现在的号自动再比，红字不挂着
     const recover = mountWorkspace({ lmShipments: [], shipmentsError: "可派送运单加载失败：网断了" });
     recover.openCreate();
     recover.paste("S1 S9");
     assert.ok(recover.text().includes("可派送运单没加载出来"));
-    recover.setProps({ shipmentsError: "", lmShipments: [ship("S1")] });
+    // 重新拉、还没回来（Codex 第 6 轮建议）：不能先拿空列表说「没找到」
+    recover.setProps({ shipmentsError: "", shipmentsLoading: true });
+    assert.ok(!recover.text().includes("没找到"), `重新拉还没回来就说没找到：${recover.text()}`);
+    recover.setProps({ shipmentsLoading: false, lmShipments: [ship("S1")] });
     assert.ok(!recover.text().includes("没加载出来"), `列表好了红字还挂着：${recover.text()}`);
     assert.equal(recover.checked(), 1, "列表好了要按框里的号自动再比");
     assert.ok(recover.text().includes("1 个运单号没找到") && recover.text().includes("S9"), recover.text());
@@ -830,6 +851,8 @@ async function main(): Promise<void> {
       // Q13d 更早发的员工那趟还在路上、更晚发的推送那趟先失败，然后员工那趟成功
       void load(); void load({ silent: true });
       calls[12].reject(new Error("推送那趟坏了")); await settle();
+      assert.equal(r.now.error, "", `${who}：更早发的员工那趟还在路上，推送那趟的失败要先压着（Codex 第 6 轮建议）`);
+      assert.equal(r.now.loading, true, `${who}：员工那趟还在路上，「在拉」不能收`);
       calls[11].resolve([{ id: "L5" }]); await settle();
       assert.deepEqual(r.now.list, [{ id: "L5" }]);
       if (who === "整柜") assert.match(String(r.now.error), /推送那趟坏了/, "整柜：更晚发的推送那趟失败了，被更早发的成功吞掉（屏上是推送以前的旧列表）");
@@ -909,7 +932,8 @@ async function main(): Promise<void> {
     // 更晚发的那次先失败（压着），更早发的后成功：救不了更晚那次，压着的接着压，最后说
     t = createLoadTracker();
     t.start(1, true); t.start(2, true);
-    t.failed(2, true, "后一趟坏了"); t.end(2);
+    assert.deepEqual(t.failed(2, true, "后一趟坏了"), { report: null, stale: false }, "更早发的还在路上：先压着（Codex 第 6 轮建议）");
+    assert.deepEqual(t.end(2), { idle: false, report: null }, "压着、还在等：不说、不收在拉");
     assert.equal(t.applied(1).idle, false, "压着一句、自己还没回来：不收在拉");
     assert.deepEqual(t.end(1), { idle: true, report: "后一趟坏了" }, "更早发的成功救不了更晚发的失败：要说");
     // 两次失败都压着：说最晚发的那次
