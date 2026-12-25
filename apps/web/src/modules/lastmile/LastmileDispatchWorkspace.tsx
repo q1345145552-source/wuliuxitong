@@ -153,8 +153,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setDeliveryDate("");
   };
 
-  /** 手上有一份、但不全（超过上限没拿全，或者刷新没成功、手上是旧的）：搜不到 / 对不上不能说「没有」（2026-12-25 Codex 审查第 1、3 轮） */
-  const shipmentsIncomplete: false | "cut" | "stale" = props.lmShipments.length === 0 ? false : props.shipmentsError ? "cut" : props.shipmentsStale ? "stale" : false;
+  /** 手上那份不能当真：搜不到 / 对不上不能说「没有」（2026-12-25 Codex 审查第 1、3、4 轮）。
+      "cut"：有一份、但报了错（超过上限没拿全，或者刷新没成功、手上是旧的 —— 原因写在列表下面）；
+      "stale"：有变化时悄悄重拉没成功、可能不是最新的（不报错）—— 手上是空的也一样（原来空列表就当真了，说「没找到」）。
+      一张都没拉到又报了错的，走「没加载出来」那条，不在这里 */
+  const shipmentsIncomplete: false | "cut" | "stale" = props.shipmentsError ? (props.lmShipments.length > 0 ? "cut" : false) : props.shipmentsStale ? "stale" : false;
 
   const matchBatchInput = () => {
     const numbers = batchInput.split(/[,\s\n]+/).map((value) => value.trim()).filter(Boolean);
@@ -194,6 +197,29 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setBatchUnsure(shipmentsIncomplete);
     setBatchInput(numbers.join(", "));
   };
+
+  /* 粘贴对不上的号，列表变了就再核一次（2026-12-25 Codex 审查第 4 轮）：新拉回来一份、变成「可能是旧的」、报错变了 ——
+     原来那句是比的那一刻定死的：后来列表变旧了还写「没找到」，后来刷新成了还写「刚才没刷新成功」。
+     只核先前没找到的那几个号：新冒出来的照样勾上（员工自己取消勾的不会被勾回去）；说法跟着现在这份列表走；
+     列表变成一张都没拉到、又报错了，改说「没加载出来」 */
+  useEffect(() => {
+    if (batchMissing.length === 0 || batchPending || props.shipmentsLoading) return;
+    if (props.lmShipments.length === 0 && props.shipmentsError) {
+      setBatchMissing([]);
+      setBatchUnsure(false);
+      setBatchNote("可派送运单没加载出来，加载好了再点「匹配并勾选」。");
+      return;
+    }
+    const idByNo = new Map(props.lmShipments.map((shipment) => [shipment.trackingNo, shipment.id]));
+    const found = batchMissing.filter((no) => idByNo.has(no));
+    if (found.length > 0) {
+      setSelected((current) => new Set([...current, ...found.map((no) => idByNo.get(no)!)]));
+      setBatchMissing(batchMissing.filter((no) => !idByNo.has(no)));
+    }
+    setBatchUnsure(shipmentsIncomplete);
+    // 只看列表那几样变了没有；batchMissing 变了（上面刚改的）再进来一次，找不到新的就停
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.lmShipments, props.shipmentsStale, props.shipmentsError, props.shipmentsLoading, batchMissing, batchPending]);
 
   useEffect(() => {
     if (batchPending && !props.shipmentsLoading) matchBatchInput();
@@ -658,7 +684,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 <div className="lastmile-alert lastmile-alert--error">
                   <strong>{batchMissing.length} 个运单号{batchUnsure ? "没能确认" : "没找到"}，未加入：</strong>
                   <span>{batchMissing.join("、")}</span>
-                  {batchUnsure === "cut" ? <span>可派送运单这次没拿全（原因写在列表下面），这几个号不一定不能派送，拿全以后再点「匹配并勾选」。</span> : null}
+                  {batchUnsure === "cut" ? <span>可派送运单这次可能不全或不是最新的（原因写在列表下面），这几个号不一定不能派送，好了以后再点「匹配并勾选」。</span> : null}
                   {batchUnsure === "stale" ? <span>可派送运单刚才没刷新成功，可能不是最新的，这几个号不一定不能派送，点右上角「刷新数据」以后再点「匹配并勾选」。</span> : null}
                 </div>
               )}
@@ -704,7 +730,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                   <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}</div>
                 ) : filteredShipments.length === 0 ? (
                   // 手上这份不全：只能说「手上这份里没有」，不能说没有（原因写在列表下面）
-                  <div className="lastmile-picker-state">{shipmentsIncomplete === "cut" ? "已拿到的可派送运单里没有匹配的；这份没拿全（原因见下面），不一定是没有" : shipmentsIncomplete === "stale" ? "已拿到的可派送运单里没有匹配的；这份刚才没刷新成功，可能不是最新的（点右上角「刷新数据」再搜），不一定是没有" : "没有匹配的可派送运单"}</div>
+                  <div className="lastmile-picker-state">{shipmentsIncomplete === "cut" ? "已拿到的可派送运单里没有匹配的；这份可能不全或不是最新的（原因见下面），不一定是没有" : shipmentsIncomplete === "stale" ? "已拿到的可派送运单里没有匹配的；这份刚才没刷新成功，可能不是最新的（点右上角「刷新数据」再搜），不一定是没有" : "没有匹配的可派送运单"}</div>
                 ) : filteredShipments.map((shipment) => (
                   <label key={shipment.id} className={`lastmile-shipment-option ${selected.has(shipment.id) ? "is-selected" : ""}`}>
                     <input

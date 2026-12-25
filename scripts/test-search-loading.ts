@@ -32,6 +32,13 @@
  *   Q13b 在途按门闩号记：新的一趟先用上了，比它早发、还在路上的不再撑着「在拉」；悄悄重拉失败只记「可能是旧的」，用上了一份就清
  *   Q14 apiRequest 真跑（假计时器 + 假请求）：429 等 2 秒、4 秒再试；一直 429 最后报错；挂住 30 秒超时报「请求超时」
  *   到货通知：切走再切回 / 最后一页删空往前退 —— 真跑在 test-arrival-notice-warehouse 的 W19 / W20
+ *
+ * Codex 审查第 4 轮（2026-12-25）补的：在途记账收到 modules/shared/load-tracker.ts（六个拉取函数共用）
+ *   Q4d / Q5d 手上是空的、又「可能是旧的」：照样不说没有
+ *   Q5e 粘贴以后列表变了：变旧了升级成「没能确认」；新拉回来一份就再核先前没找到的号（新冒出来的勾上，员工取消勾的不勾回去）
+ *   Q13c 推送来的悄悄重拉也记在途：员工点的先失败、悄悄的还在路上不报不弹，悄悄的也失败了再说；
+ *        新的悄悄重拉失败了、更早的员工请求后成功：不清「可能是旧的」
+ *   Q15 load-tracker 本身的规矩
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -323,6 +330,11 @@ async function main(): Promise<void> {
     ui.setProps({ shipmentsStale: false });
     pick = ui.textOf(ui.picker());
     assert.ok(pick.includes("没有匹配的可派送运单"), `刷新成功了就照常说：${pick}`);
+    // Q4d 手上是空的、又可能是旧的：也不说没有（原来空列表就当真）
+    ui.setProps({ lmShipments: [], shipmentsStale: true });
+    pick = ui.textOf(ui.picker());
+    assert.ok(pick.includes("可能不是最新的") && !pick.includes("没有匹配的可派送运单"), `空的旧列表还说没有：${pick}`);
+    ui.setProps({ shipmentsStale: false, lmShipments: [ship("S1")] });
 
     // 派送任务那一栏
     const tasks = mountWorkspace({ ordersLoading: true });
@@ -365,6 +377,26 @@ async function main(): Promise<void> {
     stale.paste("S1 S9");
     assert.equal(stale.checked(), 1);
     assert.ok(stale.text().includes("1 个运单号没能确认") && stale.text().includes("刚才没刷新成功，可能不是最新的") && !stale.text().includes("没找到"), stale.text());
+
+    // Q5d 手上是空的、又可能是旧的：粘贴照样说「没能确认」
+    const emptyStale = mountWorkspace({ lmShipments: [], shipmentsStale: true });
+    emptyStale.openCreate();
+    emptyStale.paste("S9");
+    assert.ok(emptyStale.text().includes("1 个运单号没能确认") && !emptyStale.text().includes("没找到"), emptyStale.text());
+
+    // Q5e 先粘贴（列表是全的，S9 真没有）→ 后来列表变成可能是旧的：升级成「没能确认」→ 新拉回来一份带着 S9：补勾上；员工取消勾的不勾回去
+    const later = mountWorkspace({ lmShipments: [ship("S1"), ship("S2")] });
+    later.openCreate();
+    later.paste("S1 S2 S9");
+    assert.equal(later.checked(), 2);
+    assert.ok(later.text().includes("1 个运单号没找到"), later.text());
+    later.find((n) => n.type === "input" && n.props.type === "checkbox" && n.props.checked).props.onChange(); later.flush(); // 员工取消勾第一个
+    assert.equal(later.checked(), 1);
+    later.setProps({ shipmentsStale: true });
+    assert.ok(later.text().includes("1 个运单号没能确认") && later.text().includes("可能不是最新的") && !later.text().includes("没找到"), `列表变旧了还说没找到：${later.text()}`);
+    later.setProps({ shipmentsStale: false, lmShipments: [ship("S1"), ship("S2"), ship("S9")] });
+    assert.ok(!later.text().includes("没能确认") && !later.text().includes("没找到"), `新列表里有 S9 了，提示还挂着：${later.text()}`);
+    assert.equal(later.checked(), 2, "新冒出来的 S9 要补勾上，员工取消勾的那个不能勾回去");
 
     // 没在拉：跟原来一样当场比
     const done = mountWorkspace({ lmShipments: [ship("S1")] });
@@ -564,19 +596,19 @@ async function main(): Promise<void> {
     for (const [who, file, fn, setLoading] of files) {
       const src = read(file);
       const body = slice(src, `const ${fn} = `, "\n  };").length > 200 ? slice(src, `const ${fn} = `, who === "整柜" ? "}, [lmShipmentsGate]);" : "\n  };") : "";
-      assert.match(body, /if \(!silent\) \{\s*lmShipmentsInflight\.current\.add\(ticket\.seq\);/, `${who}：非静默的拉取没记在途`);
-      assert.match(body, /if \(!lmShipmentsGate\.accept\(ticket, null\)\) return;\s*setLmShipments\(list\);[^\n]*\n(\s*\/\/[^\n]*\n)?\s*setLmShipmentsError\(""\);\s*applied\(\);/, `${who}：用上了完整的一份没清报错`);
-      assert.match(body, new RegExp(`finally \\{\\s*if \\(!silent\\) \\{\\s*lmShipmentsInflight\\.current\\.delete\\(ticket\\.seq\\);\\s*if \\(lmShipmentsInflight\\.current\\.size === 0\\) ${setLoading}\\(false\\);`), `${who}：不是都回来了才关「在拉」`);
-      assert.match(body, /if \(\[\.\.\.lmShipmentsInflight\.current\]\.some\(\(s\) => s !== ticket\.seq\)\) return;/, `${who}：先回来的失败了、还有别的在路上照样报错`);
-      assert.match(body, /if \(silent\) \{ setLmShipmentsStale\(true\); return; \}/, `${who}：悄悄重拉失败没记「手上可能是旧的」`);
+      assert.match(body, /lmShipmentsTrack\.start\(ticket\.seq, !silent\);/, `${who}：拉取没记在途（悄悄的也要记）`);
+      assert.match(body, /if \(!lmShipmentsGate\.accept\(ticket, null\)\) return;\s*setLmShipments\(list\);[^\n]*\n(\s*\/\/[^\n]*\n)?\s*setLmShipmentsError\(""\);\s*used\(\);/, `${who}：用上了完整的一份没清报错`);
+      assert.match(body, new RegExp(`const r = lmShipmentsTrack\\.applied\\(ticket\\.seq\\);\\s*if \\(r\\.fresh\\) setLmShipmentsStale\\(false\\);\\s*if \\(r\\.idle\\) ${setLoading}\\(false\\);`), `${who}：用上了没按记账清「可能是旧的」/ 收「在拉」`);
+      assert.match(body, /const r = lmShipmentsTrack\.failed\(ticket\.seq, !silent, [^\n]+\);\s*if \(r\.stale\) setLmShipmentsStale\(true\);/, `${who}：失败没交给记账定（压着 / 记旧）`);
+      assert.match(body, new RegExp(`finally \\{\\s*const r = lmShipmentsTrack\\.end\\(ticket\\.seq\\);\\s*if \\(r\\.idle\\) ${setLoading}\\(false\\);`), `${who}：回来了没按记账收「在拉」`);
       assert.ok(!/if \(!silent\) set\w*Loading\(false\);/.test(body), `${who}：还有谁先回来谁关「在拉」的老写法`);
     }
     for (const [who, file, fn] of [["员工", "apps/web/src/app/staff/page.tsx", "loadLmOrders"], ["管理员", "apps/web/src/app/admin/page.tsx", "loadLastmileOrders"], ["整柜", "apps/web/src/components/fcl/FclContainerWorkbench.tsx", "loadLmOrders"]] as const) {
       const src = read(file);
       const body = slice(src, `const ${fn} = `, who === "整柜" ? "}, [lmOrdersGate]);" : "\n  };");
-      assert.match(body, /lmOrdersInflight\.current\.add\(ticket\.seq\);/, `${who}：派送单没记在途`);
-      assert.match(body, /lmOrdersInflight\.current\.delete\(ticket\.seq\);\s*if \(lmOrdersInflight\.current\.size === 0\) setLmOrdersLoading\(false\);/, `${who}：派送单不是都回来了才关「在拉」`);
-      assert.match(body, /\[\.\.\.lmOrdersInflight\.current\]\.some\(\(s\) => s !== ticket\.seq\)/, `${who}：派送单先回来的失败了照样报错`);
+      assert.match(body, /lmOrdersTrack\.start\(ticket\.seq, !silent\);/, `${who}：派送单没记在途`);
+      assert.match(body, /const r = lmOrdersTrack\.end\(ticket\.seq\);\s*if \(r\.idle\) setLmOrdersLoading\(false\);/, `${who}：派送单不是都回来了才关「在拉」`);
+      assert.match(body, /lmOrdersTrack\.failed\(ticket\.seq, (!silent|true), /, `${who}：派送单失败没交给记账定`);
       assert.match(body, /if \(!lmOrdersGate\.accept\(ticket, null\)\) return;[^\n]*\n\s*setLmOrder\w*\([^\n]+\);\s*setLmOrdersError\(""\);/, `${who}：派送单用上了没清报错`);
     }
     const fcl = read("apps/web/src/components/fcl/FclContainerWorkbench.tsx");
@@ -610,6 +642,7 @@ async function main(): Promise<void> {
   // ---------- Q13 拉取函数原文真跑 ----------
   await check("Q13 三处拉取函数 + 装柜「可选运单」原文截出来真跑：先回来的失败、后一个成功 / 也失败；悄悄的成功清报错；没拿全；整柜推送重拉失败照样报", async () => {
     const { createQueryGate } = await import("../apps/web/src/modules/shared/request-gate");
+    const { createLoadTracker } = await import("../apps/web/src/modules/shared/load-tracker");
     class ListTruncatedError extends Error { items: unknown[]; constructor(message: string, items: unknown[]) { super(message); this.items = items; } }
     type Deferred = { resolve: (v: any) => void; reject: (e: any) => void };
     /** 页面里一个拉取函数的原文（页面几千行装不起来，函数本身原样跑），env 给它用到的东西 */
@@ -642,7 +675,7 @@ async function main(): Promise<void> {
       const r = recorder(); const calls: Deferred[] = [];
       const fetcher = () => new Promise((resolve, reject) => calls.push({ resolve, reject }));
       const load = snippet(file, start, end, {
-        ListTruncatedError, lmShipmentsGate: createQueryGate<null>(), lmShipmentsInflight: { current: new Set<number>() },
+        ListTruncatedError, lmShipmentsGate: createQueryGate<null>(), lmShipmentsTrack: createLoadTracker(),
         fetchLastmileShipments: fetcher, fetchFclLastmileShipments: fetcher,
         setLmShipments: r.setter("list"), setLmShipmentsError: r.setter("error"), [loadingSetter]: r.setter("loading"), setToast: r.setter("toast"),
         setLmShipmentsStale: r.setter("stale"),
@@ -687,6 +720,30 @@ async function main(): Promise<void> {
       void load({ silent: true });
       calls[9].resolve([{ id: "S5" }]); await settle();
       assert.equal(r.now.stale, false, `${who}：用上了一份，「可能是旧的」没清`);
+      // Q13c 员工点的先失败、推送来的悄悄重拉还在路上：不报、不弹，等它；它成功了就算了
+      const toasts = r.count.toast ?? 0;
+      void load(); void load({ silent: true });
+      calls[10].reject(new Error("员工那趟坏了")); await settle();
+      assert.equal(r.now.error, "", `${who}：悄悄那趟还在路上就报错了`);
+      assert.equal(r.count.toast ?? 0, toasts, `${who}：悄悄那趟还在路上就弹了提示`);
+      assert.equal(r.now.loading, false, `${who}：员工点的都回来了，「在拉」该收（悄悄那趟不开在拉）`);
+      calls[11].resolve([{ id: "S6" }]); await settle();
+      assert.equal(r.now.error, ""); assert.deepEqual(r.now.list, [{ id: "S6" }]);
+      // 悄悄那趟也失败了：把员工那趟的报错说出来（一次）
+      void load(); void load({ silent: true });
+      calls[12].reject(new Error("员工那趟又坏了")); await settle();
+      assert.equal(r.now.error, "");
+      calls[13].reject(new Error("推送那趟也坏了")); await settle();
+      assert.match(String(r.now.error), /员工那趟又坏了/, `${who}：两趟都没成，员工那趟的报错没说`);
+      if (who !== "整柜") assert.equal((r.count.toast ?? 0) - toasts, 1, `${who}：提示弹了不止一次`);
+      // 新的悄悄重拉失败了、更早的员工请求后成功：它不一定带着推送以后的变化，不清「可能是旧的」
+      void load(); void load({ silent: true });
+      calls[15].reject(new Error("推送坏了")); await settle();
+      assert.equal(r.now.stale, true);
+      calls[14].resolve([{ id: "S7" }]); await settle();
+      assert.equal(r.now.stale, true, `${who}：更早发的成功把「可能是旧的」清了`);
+      void load(); calls[16].resolve([{ id: "S8" }]); await settle();
+      assert.equal(r.now.stale, false, `${who}：更晚发的成功了还没清`);
     }
 
     const orderLoaders: Array<[string, string, string, string, string]> = [
@@ -698,7 +755,7 @@ async function main(): Promise<void> {
       const r = recorder(); const calls: Deferred[] = [];
       const fetcher = () => new Promise((resolve, reject) => calls.push({ resolve, reject }));
       const load = snippet(file, start, end, {
-        lmOrdersGate: createQueryGate<null>(), lmOrdersInflight: { current: new Set<number>() },
+        lmOrdersGate: createQueryGate<null>(), lmOrdersTrack: createLoadTracker(),
         apiBaseUrl: () => "", apiRequest: () => fetcher().then((items) => ({ items })), fetchFclLastmileOrders: fetcher,
         [listSetter]: r.setter("list"), setLmOrdersError: r.setter("error"), setLmOrdersLoading: r.setter("loading"),
       });
@@ -723,6 +780,17 @@ async function main(): Promise<void> {
       assert.equal(r.now.loading, false, `${who}：派送单新的一趟已经用上了，还在等早发的那趟`);
       calls[5].resolve([{ id: "OLD" }]); await settle();
       assert.deepEqual(r.now.list, [{ id: "L3" }]);
+      // 员工点的先失败、推送那趟还在路上：不报；推送那趟成功了就算了
+      void load(); void load({ silent: true });
+      calls[7].reject(new Error("员工那趟坏了")); await settle();
+      assert.equal(r.now.error, "", `${who}：派送单推送那趟还在路上就报错了`);
+      calls[8].resolve([{ id: "L4" }]); await settle();
+      assert.equal(r.now.error, ""); assert.deepEqual(r.now.list, [{ id: "L4" }]);
+      // 两趟都没成：说
+      void load(); void load({ silent: true });
+      calls[9].reject(new Error("员工那趟又坏了")); await settle();
+      calls[10].reject(new Error("推送那趟也坏了")); await settle();
+      assert.match(String(r.now.error), /坏了/, `${who}：派送单两趟都没成没说`);
     }
 
     // 装柜「可选运单」
@@ -763,6 +831,37 @@ async function main(): Promise<void> {
       assert.equal(r2.now.ready, true, "先发的成功被扔掉了（只认最新一次的老毛病）");
       assert.deepEqual(r2.now.list, [{ id: "s9", trackingNo: "Z9" }]);
     }
+  });
+
+  // ---------- Q15 load-tracker 本身 ----------
+  await check("Q15 load-tracker 本身的规矩：员工点的才开在拉；用上了就划掉早发的、作废压着的报错；员工点的失败有别的在路上就压着；悄悄失败只记旧、按号清", async () => {
+    const { createLoadTracker } = await import("../apps/web/src/modules/shared/load-tracker");
+    let t = createLoadTracker();
+    t.start(1, true); t.start(2, false);
+    assert.deepEqual(t.failed(1, true, "坏了"), { report: null, stale: false }, "悄悄那趟还在路上：员工点的失败要压着");
+    assert.deepEqual(t.end(1), { idle: true, report: null }, "员工点的回来了：收在拉，但还不说");
+    assert.deepEqual(t.applied(2), { fresh: true, idle: true }, "悄悄那趟用上了");
+    assert.deepEqual(t.end(2), { idle: true, report: null }, "用上了一份，压着的那句作废");
+    t = createLoadTracker();
+    t.start(1, true); t.start(2, false);
+    t.failed(1, true, "坏了"); t.end(1);
+    assert.deepEqual(t.failed(2, false, "推送坏了"), { report: null, stale: true });
+    assert.deepEqual(t.end(2), { idle: true, report: "坏了" }, "最后一个也没成：说压着的那句");
+    t = createLoadTracker();
+    t.start(1, true); t.start(2, true);
+    assert.equal(t.applied(2).idle, false, "自己还没回来，不收在拉");
+    assert.deepEqual(t.end(2), { idle: true, report: null }, "早发的那趟被划掉了：不用等它");
+    t = createLoadTracker();
+    t.start(1, true); t.start(2, false);
+    t.failed(2, false, "推送坏了"); t.end(2);
+    assert.equal(t.applied(1).fresh, false, "比悄悄失败那趟早发的成功：不算最新");
+    t.end(1);
+    t.start(3, false);
+    assert.equal(t.applied(3).fresh, true, "比它晚发的成功：算最新");
+    t = createLoadTracker();
+    t.start(1, true);
+    assert.deepEqual(t.failed(1, true, "坏了"), { report: "坏了", stale: false }, "只有自己：当场说");
+    assert.deepEqual(t.end(1), { idle: true, report: null }, "不说第二遍");
   });
 
   // ---------- Q14 apiRequest 真跑 ----------

@@ -51,6 +51,7 @@ import { normalizeWarehouseId, strictPackageUnit, strictTransport, WAREHOUSE_NAM
 import { SHIPMENT_STATUS_FILTER_OPTIONS } from "../../modules/shipment/shipment-status";
 import ShippingConfig from "../../components/admin/ShippingConfig";
 import { createQueryGate, createRequestGate } from "../../modules/shared/request-gate";
+import { createLoadTracker } from "../../modules/shared/load-tracker";
 import { createOrderListLoader } from "../../modules/orders/order-list-loader";
 import { CLIENT_AGENT_FILTER_ALL, clientAgentFilterLabel, clientAgentFilterOptions, clientAgentFilterValue, filterAdminClients, parseClientAgentFilter, type ClientAgentFilter } from "../../modules/admin-clients/agent-filter";
 import { useLiveRefresh } from "../../modules/realtime/useRealtime";
@@ -438,33 +439,36 @@ export default function AdminHomePage() {
   /* 晚到的旧列表不盖新的（2026-10-18 全系统审查 B-P2-4）：实时推送的重拉、操作后的刷新、页面初次加载同时在路上，
      先发的后回来会把刚派出去的车 / 刚签收的单又变回原样。成功回来的只要不比已显示的旧就用，失败的谁也不作废（用法三） */
   const lmShipmentsGate = useRef(createQueryGate<null>()).current;
-  /* 员工点出来的（非静默）拉取还在路上的（门闩号）（2026-12-25 Codex 审查第 1～3 轮）：都回来了才算拉完 ——
-     进这一栏拉一次、点搜索框又拉一次，先回来的那次（尤其是失败的）原来就把「在拉」关了，工作台拿着空的 / 旧的列表说「没找到」、
-     粘贴的单号也提前比了。先回来的失败了、还有别的在路上就先不报（等它回来定）；用上了一份新的（不管哪一次、悄悄的也算），
-     之前的报错都清掉，比它早发、还在路上的回来门闩也不认了，不再撑着「在拉」 */
-  const lmShipmentsInflight = useRef(new Set<number>());
+  /* 在途记账（modules/shared/load-tracker.ts，2026-12-25 Codex 审查第 1～4 轮）：员工点出来的都回来了才收「在拉」；
+     员工点的失败了、还有别的在路上（推送来的悄悄重拉也算）就先压着、都没成再说；用上了一份就划掉比它早发的、清报错；
+     悄悄重拉失败照 10-05 的规矩不报，只记「手上可能是旧的」（比那次早发的成功不清它），工作台据此不说「没找到」 */
+  const lmShipmentsTrack = useRef(createLoadTracker()).current;
   const loadLmShipments = async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmShipmentsGate.begin(null);
     // 2026-08-06：和员工端犯的是同一个错 —— 只拿第 1 页 500 条再在前端筛状态，
     // 能派送的 571 张里只到 126 张。改为统一走 fetchLastmileShipments()（后端按状态筛 + 翻页拿完）。
+    lmShipmentsTrack.start(ticket.seq, !silent);
     if (!silent) {
-      lmShipmentsInflight.current.add(ticket.seq);
       setLmShipmentsLoading(true);
       setLmShipmentsError("");
     }
-    /** 用上了这一份：比它早发的回来也用不上了，划掉；员工点的都没了就收掉「在拉」；手上的不再是旧的 */
-    const applied = () => {
-      for (const s of [...lmShipmentsInflight.current]) if (s < ticket.seq) lmShipmentsInflight.current.delete(s);
-      if (lmShipmentsInflight.current.size === 0) setLmShipmentsLoading(false);
-      setLmShipmentsStale(false);
+    /** 用上了这一份：清「可能是旧的」（它比最近那次悄悄失败晚发才算）；员工点的都没了就收「在拉」 */
+    const used = () => {
+      const r = lmShipmentsTrack.applied(ticket.seq);
+      if (r.fresh) setLmShipmentsStale(false);
+      if (r.idle) setLmShipmentsLoading(false);
+    };
+    const say = (reason: string) => {
+      setLmShipmentsError(reason);
+      setToast(`可派送运单加载失败：${reason}`);
     };
     try {
       const list = await fetchLastmileShipments();
       if (!lmShipmentsGate.accept(ticket, null)) return;
       setLmShipments(list);
       setLmShipmentsError("");
-      applied();
+      used();
     }
     catch (e) {
       // 超过一次能拿的上限（2026-12-01 全系统审查 F2）：拿到的那部分照样能选，同时在列表下面明说后面的选不到（同员工页）
@@ -472,35 +476,31 @@ export default function AdminHomePage() {
         if (!lmShipmentsGate.accept(ticket, null)) return;
         setLmShipments(e.items as LastmileShipmentOption[]);
         setLmShipmentsError(e.message);
-        applied();
+        used();
         return;
       }
       console.error(e);
       if (lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
-      // 悄悄重拉失败：照 10-05 的规矩不报、不换掉手上的列表；只记下「手上的可能是旧的」，工作台据此不说「没找到」（Codex 第 3 轮）
-      if (silent) { setLmShipmentsStale(true); return; }
-      if ([...lmShipmentsInflight.current].some((s) => s !== ticket.seq)) return; // 还有别的在路上：等它回来再定
-      const reason = e instanceof Error ? e.message : "未知错误";
-      setLmShipmentsError(reason);
-      setToast(`可派送运单加载失败：${reason}`);
+      const r = lmShipmentsTrack.failed(ticket.seq, !silent, e instanceof Error ? e.message : "未知错误");
+      if (r.stale) setLmShipmentsStale(true);
+      if (r.report) say(r.report);
     } finally {
-      if (!silent) {
-        lmShipmentsInflight.current.delete(ticket.seq);
-        if (lmShipmentsInflight.current.size === 0) setLmShipmentsLoading(false);
-      }
+      const r = lmShipmentsTrack.end(ticket.seq);
+      if (r.idle) setLmShipmentsLoading(false);
+      if (r.report) say(r.report);
     }
   };
   const [lmOrders, setLmOrders] = useState<LastmileOrderItem[]>([]);
   const [lmOrdersLoading, setLmOrdersLoading] = useState(false);
   const [lmOrdersError, setLmOrdersError] = useState("");
   const lmOrdersGate = useRef(createQueryGate<null>()).current;
-  /** 同上：派送单也按在途算「在拉」（2026-12-25） */
-  const lmOrdersInflight = useRef(new Set<number>());
+  /** 同上：派送单也记在途（2026-12-25） */
+  const lmOrdersTrack = useRef(createLoadTracker()).current;
   const loadLastmileOrders = async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmOrdersGate.begin(null);
+    lmOrdersTrack.start(ticket.seq, !silent);
     if (!silent) {
-      lmOrdersInflight.current.add(ticket.seq);
       setLmOrdersLoading(true);
       setLmOrdersError("");
     }
@@ -511,17 +511,17 @@ export default function AdminHomePage() {
       if (!lmOrdersGate.accept(ticket, null)) return; // 比已经显示的旧（2026-10-18 全系统审查 B-P2-4）
       setLmOrders(data.items ?? []);
       setLmOrdersError("");
-      // 比它早发的回来也用不上了：不再撑着「在拉」（同可派送运单）
-      for (const s of [...lmOrdersInflight.current]) if (s < ticket.seq) lmOrdersInflight.current.delete(s);
-      if (lmOrdersInflight.current.size === 0) setLmOrdersLoading(false);
+      if (lmOrdersTrack.applied(ticket.seq).idle) setLmOrdersLoading(false);
     } catch (e) {
       console.error(e);
-      if (!silent && !lmOrdersGate.superseded(ticket) && ![...lmOrdersInflight.current].some((s) => s !== ticket.seq)) setLmOrdersError(e instanceof Error ? e.message : "未知错误");
+      if (lmOrdersGate.superseded(ticket)) return;
+      // 悄悄重拉失败照旧不报（10-05 定的）；员工点的失败了、还有别的在路上先压着
+      const r = lmOrdersTrack.failed(ticket.seq, !silent, e instanceof Error ? e.message : "未知错误");
+      if (r.report) setLmOrdersError(r.report);
     } finally {
-      if (!silent) {
-        lmOrdersInflight.current.delete(ticket.seq);
-        if (lmOrdersInflight.current.size === 0) setLmOrdersLoading(false);
-      }
+      const r = lmOrdersTrack.end(ticket.seq);
+      if (r.idle) setLmOrdersLoading(false);
+      if (r.report) setLmOrdersError(r.report);
     }
   };
   // 充值审核
