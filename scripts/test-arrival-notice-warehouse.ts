@@ -23,6 +23,8 @@
  *       不再挂着「没有搜到「上一个词」」；停手查回来恢复
  *   W17 上一个条件没取到、又打了新字（2026-12-25 Codex 审查第 2 轮）：那句报错先收起来、显示「查询中」；新的还在路上也不挂；回来了照新的说
  *   W18 同一个条件员工点的和推送来的同时在路上：先回来的失败了不闪报错、不收「加载中…」，等后一个回来定；后一个也失败了才说
+ *   W19 切走再切回同一个条件（Codex 第 3 轮）：上一轮那趟（回来门闩也不认）不算「还能算数」，这一轮失败了照样报
+ *   W20 最后一页删空往前退：作废前发出去的那趟回来是空的，不许动页码；同一页两趟都回来空的只退一页
  *   W13 这页只在浏览器里画（外壳挂上之前是骨架），所以开页时读本机存储不会跟服务端那份对不上
  *   W10 门闩接线：列表的条件（listKey / 显示的是哪份 / 取数）都带仓库；弹窗真跑时新登记的仓库框先填正看的仓、修改时用原来的
  *   W9 后端：仓库参数只认四个仓 + other，「其他」把 NULL 单独 OR 进来；两种数字各数各的那一维
@@ -638,6 +640,79 @@ async function main(): Promise<void> {
       }
       hold = false;
     }
+    store = new Map();
+  });
+
+  await check("W19 切走再切回同一个条件：上一轮那趟（回来门闩也不认）不算「还能算数」，这一轮失败了照样报", async () => {
+    const tick = async () => { for (let i = 0; i < 4; i++) { await new Promise<void>((r) => setImmediate(r)); render(); } };
+    store = new Map();
+    reply = { items: [{ id: "g1", images: [], products: [], prealertMatches: [] }], counts: COUNTS, warehouseCounts: WH };
+    held = [];
+    await mount();
+    hold = true;
+    void liveRefresh!(() => true); await tick();   // 上一轮：推送来的悄悄重拉，挂着
+    await clickWh("广州仓");                        // 切走
+    await clickWh("全部仓库");                      // 切回来：新的一轮，大声取一次，挂着
+    assert.equal(held.length, 3, `应该挂着三趟：${held.length}`);
+    const [old, , now] = held;
+    now.reject(new Error("网络断了")); await tick();
+    assert.match(alertText(), /列表没取到：网络断了/, "这一轮失败了被上一轮那趟压着不报（它回来门闩也不认，永远救不了）");
+    held.forEach((h) => (h === now ? null : h.resolve())); held = [];
+    void old;
+    await tick();
+    assert.match(alertText(), /列表没取到/, "上一轮那趟回来不许把这一轮的报错清掉");
+    hold = false;
+    nodes((n) => n.type === "button" && text(n) === "重试", viewTree)[0].props.onClick(); await settle();
+    assert.equal(alertText(), "", "重试成功：恢复");
+    store = new Map();
+  });
+
+  await check("W20 最后一页删空往前退：作废前发出去的那趟回来是空的，不许动页码；同一页两趟都回来空的只退一页", async () => {
+    const tick = async () => { for (let i = 0; i < 4; i++) { await new Promise<void>((r) => setImmediate(r)); render(); } };
+    const card = (i: number) => ({ id: `p${i}`, warehouseId: "wh_guangzhou_01", clientId: "ZZA01", trackingNo: `GZ${i}`, images: [], products: [], prealertMatches: [], convertedTo: null, notifiedAt: null });
+    const pagerText = () => text(nodes((n) => n.type === "span" && /^第 \d+ \/ \d+ 页/.test(text(n)), viewTree)[0]);
+    const next = async () => { nodes((n) => n.type === "button" && text(n) === "下一页", viewTree)[0].props.onClick(); await settle(); };
+    const cards = () => nodes((n) => typeof n.type === "function" && n.type.name === "NoticeCard", viewTree);
+    // 一、作废前发出去的那趟回来是空的：不许动页码
+    store = new Map([["xt_arrival_list_warehouse", "wh_guangzhou_01"]]);
+    reply = { items: Array.from({ length: 31 }, (_, i) => card(i)), counts: COUNTS, warehouseCounts: WH };
+    held = [];
+    await mount();
+    await next();
+    assert.match(pagerText(), /^第 2 \/ 2 页/);
+    hold = true;
+    void liveRefresh!(() => true); await tick();                   // A：作废之前就在路上
+    cards()[0].props.onEdit(); render();
+    editorEl().props.onSaved("已保存", "wh_yiwu_01"); await tick(); // 挪到别的仓：作废 + B 大声刷新
+    assert.equal(held.length, 2, `应该挂着 A、B 两趟：${held.length}`);
+    const [a, b] = held; held = [];
+    reply = { items: [], counts: COUNTS, warehouseCounts: WH };
+    const page1Before = calls.filter((c) => c.page === 1).length;
+    a.resolve(); await tick();
+    assert.equal(calls.filter((c) => c.page === 1).length, page1Before, "作废前发出去的那趟回来是空的，就把页码退了（它不算数）");
+    b.resolve(); await tick();
+    assert.ok(calls.filter((c) => c.page === 1).length > page1Before, "作废后那趟回来是空的：照常退回上一页");
+    held.forEach((h) => h.resolve()); held = [];
+    hold = false;
+    await settle();
+    // 二、同一页两趟都回来空的：只退一页（原来按「现在第几页」再减，会从第 3 页一下退到第 1 页）
+    store = new Map([["xt_arrival_list_warehouse", "wh_guangzhou_01"]]);
+    reply = { items: Array.from({ length: 61 }, (_, i) => card(i)), counts: COUNTS, warehouseCounts: WH };
+    held = [];
+    await mount();
+    await next(); await next();
+    assert.match(pagerText(), /^第 3 \/ 3 页/);
+    hold = true;
+    void liveRefresh!(() => true); await tick();
+    void liveRefresh!(() => true); await tick();
+    assert.equal(held.length, 2, `应该挂着两趟：${held.length}`);
+    const two = held; held = [];
+    reply = { items: [], counts: COUNTS, warehouseCounts: WH };
+    two.forEach((h) => h.resolve()); await tick();
+    assert.match(pagerText(), /^第 2 \//, `两趟都回来空的，退过头了：${pagerText()}`);
+    held.forEach((h) => h.resolve()); held = [];
+    hold = false;
+    await settle();
     store = new Map();
   });
 

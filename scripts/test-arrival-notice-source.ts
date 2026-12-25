@@ -362,7 +362,7 @@ async function main(): Promise<void> {
     // 2026-10-18（全系统审查 D-P2-4）改成「成功才作废」的门闩：现在这个条件的请求回来了（悄悄的也算）就收掉加载态；
     // 成功的只要不比已经显示的旧就用，失败的谁也不作废
     // 2026-12-25（Codex 审查第 2 轮）：同一个条件员工点的和推送来的同时在路上，先回来的不许提前收掉 —— 这个条件的请求都回来了才收
-    assert.match(v, /if \(Object\.is\(ticket\.key, listKeyRef\.current\) && flight\.seqs\.size === 0\) setLoading\(false\);/, "现在这个条件的请求都回来了（悄悄的也算）要收掉加载态");
+    assert.match(v, /const current = flights\.get\(listKey\);\s*if \(Object\.is\(ticket\.key, listKeyRef\.current\) && \(!current \|\| current\.seqs\.size === 0\)\) setLoading\(false\);/, "现在这一轮的请求都回来了（悄悄的也算）要收掉加载态");
     assert.match(v, /if \(!gate\.accept\(ticket, listKeyRef\.current\)\) return;/, "成功回来的要过「还是现在的条件、不比已显示的旧」");
     assert.match(v, /if \(gate\.superseded\(ticket\) \|\| !Object\.is\(ticket\.key, listKeyRef\.current\)\) return;/, "失败的：条件换了或更新的已显示，报错不用说");
     // 2026-12-25 写法换了（先记「要不要说」，同一个条件还有能算数的在路上就先记下、等它回来定），规矩没变

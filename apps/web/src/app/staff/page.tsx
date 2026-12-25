@@ -414,14 +414,17 @@ export default function StaffHomePage() {
   const [lmShipments, setLmShipments] = useState<LastmileShipmentOption[]>([]);
   const [lmShipmentsLoading, setLmShipmentsLoading] = useState(false);
   const [lmShipmentsError, setLmShipmentsError] = useState("");
+  /** 悄悄重拉没成功、手上的可能是旧的（不显示，只让工作台别说「没找到」，2026-12-25 Codex 审查第 3 轮） */
+  const [lmShipmentsStale, setLmShipmentsStale] = useState(false);
   /** silent：有变化时悄悄重拉（2026-10-05 实时推送）——失败不弹提示、不把已有的列表换成报错 */
   /* 晚到的旧列表不盖新的（2026-10-18 全系统审查 B-P2-4）：实时推送的重拉、操作后的刷新、页面初次加载同时在路上，
      先发的后回来会把刚派出去的车 / 刚签收的单又变回原样。成功回来的只要不比已显示的旧就用，失败的谁也不作废（用法三） */
   const lmShipmentsGate = useRef(createQueryGate<null>()).current;
-  /* 员工点出来的（非静默）拉取还有几个在路上（2026-12-25 Codex 审查第 1 轮）：都回来了才算拉完 ——
+  /* 员工点出来的（非静默）拉取还在路上的（门闩号）（2026-12-25 Codex 审查第 1～3 轮）：都回来了才算拉完 ——
      进这一栏拉一次、点搜索框又拉一次，先回来的那次（尤其是失败的）原来就把「在拉」关了，工作台拿着空的 / 旧的列表说「没找到」、
-     粘贴的单号也提前比了。先回来的失败了、还有别的在路上就先不报（等它回来定）；用上了一份新的，不管是哪一次，之前的报错都清掉 */
-  const lmShipmentsInflight = useRef(0);
+     粘贴的单号也提前比了。先回来的失败了、还有别的在路上就先不报（等它回来定）；用上了一份新的（不管哪一次、悄悄的也算），
+     之前的报错都清掉，比它早发、还在路上的回来门闩也不认了，不再撑着「在拉」 */
+  const lmShipmentsInflight = useRef(new Set<number>());
   const loadLmShipments = async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmShipmentsGate.begin(null);
@@ -429,15 +432,22 @@ export default function StaffHomePage() {
     // 只拿到第 1 页 500 条（所有状态混着排），571 张能派送的里只到 126 张，漏了 445 张。
     // 改为统一走 fetchLastmileShipments()：后端按状态筛 + 翻页拿完。
     if (!silent) {
-      lmShipmentsInflight.current += 1;
+      lmShipmentsInflight.current.add(ticket.seq);
       setLmShipmentsLoading(true);
       setLmShipmentsError("");
     }
+    /** 用上了这一份：比它早发的回来也用不上了，划掉；员工点的都没了就收掉「在拉」；手上的不再是旧的 */
+    const applied = () => {
+      for (const s of [...lmShipmentsInflight.current]) if (s < ticket.seq) lmShipmentsInflight.current.delete(s);
+      if (lmShipmentsInflight.current.size === 0) setLmShipmentsLoading(false);
+      setLmShipmentsStale(false);
+    };
     try {
       const list = await fetchLastmileShipments();
       if (!lmShipmentsGate.accept(ticket, null)) return;
       setLmShipments(list);
       setLmShipmentsError("");
+      applied();
     }
     catch (e) {
       // 超过一次能拿的上限（2026-12-01 全系统审查 F2）：拿到的那部分照样能选，同时在列表下面明说后面的选不到（静默刷新也要说，这不是一时的网络问题）
@@ -445,18 +455,21 @@ export default function StaffHomePage() {
         if (!lmShipmentsGate.accept(ticket, null)) return;
         setLmShipments(e.items as LastmileShipmentOption[]);
         setLmShipmentsError(e.message);
+        applied();
         return;
       }
       console.error(e);
-      if (silent || lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
-      if (lmShipmentsInflight.current > 1) return; // 还有别的在路上：等它回来再定
+      if (lmShipmentsGate.superseded(ticket)) return; // 更新的已经显示了：这次的报错不用说
+      // 悄悄重拉失败：照 10-05 的规矩不报、不换掉手上的列表；只记下「手上的可能是旧的」，工作台据此不说「没找到」（Codex 第 3 轮）
+      if (silent) { setLmShipmentsStale(true); return; }
+      if ([...lmShipmentsInflight.current].some((s) => s !== ticket.seq)) return; // 还有别的在路上：等它回来再定
       const reason = e instanceof Error ? e.message : "未知错误";
       setLmShipmentsError(reason);
       setToast(`可派送运单加载失败：${reason}`);
     } finally {
       if (!silent) {
-        lmShipmentsInflight.current -= 1;
-        if (lmShipmentsInflight.current === 0) setLmShipmentsLoading(false);
+        lmShipmentsInflight.current.delete(ticket.seq);
+        if (lmShipmentsInflight.current.size === 0) setLmShipmentsLoading(false);
       }
     }
   };
@@ -465,30 +478,33 @@ export default function StaffHomePage() {
   const [lmOrdersError, setLmOrdersError] = useState("");
   // 【审查问题 3】走 parseApiResponse：401 会自动跳登录页
   const lmOrdersGate = useRef(createQueryGate<null>()).current;
-  /** 同上：派送单也按在途个数算「在拉」（2026-12-25） */
-  const lmOrdersInflight = useRef(0);
+  /** 同上：派送单也按在途算「在拉」（2026-12-25） */
+  const lmOrdersInflight = useRef(new Set<number>());
   const loadLmOrders = async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmOrdersGate.begin(null);
     if (!silent) {
-      lmOrdersInflight.current += 1;
+      lmOrdersInflight.current.add(ticket.seq);
       setLmOrdersLoading(true);
       setLmOrdersError("");
     }
     try {
-      /* 走 apiRequest（2026-12-25 Codex 审查第 2 轮）：单次 30 秒超时 —— 「在拉」按在途个数算，原来的裸 fetch 没超时，
+      /* 走 apiRequest（2026-12-25 Codex 审查第 2 轮）：单次 30 秒超时 —— 「在拉」按在途算，原来的裸 fetch 没超时，
          一次请求挂住不回就永远进不了 finally、「正在加载」一直关不掉。401 照旧自动跳登录页（apiRequest 里也走 parseApiResponse） */
       const data = await apiRequest<{ items: LastmileOrderItem[] }>(`${apiBaseUrl()}/admin/lastmile/orders`, { method: "GET" });
       if (!lmOrdersGate.accept(ticket, null)) return; // 比已经显示的旧（2026-10-18 全系统审查 B-P2-4）
       setLmOrderList(data.items ?? []);
       setLmOrdersError("");
+      // 比它早发的回来也用不上了：不再撑着「在拉」（同可派送运单）
+      for (const s of [...lmOrdersInflight.current]) if (s < ticket.seq) lmOrdersInflight.current.delete(s);
+      if (lmOrdersInflight.current.size === 0) setLmOrdersLoading(false);
     } catch (e) {
       console.error(e);
-      if (!silent && !lmOrdersGate.superseded(ticket) && lmOrdersInflight.current === 1) setLmOrdersError(e instanceof Error ? e.message : "未知错误");
+      if (!silent && !lmOrdersGate.superseded(ticket) && ![...lmOrdersInflight.current].some((s) => s !== ticket.seq)) setLmOrdersError(e instanceof Error ? e.message : "未知错误");
     } finally {
       if (!silent) {
-        lmOrdersInflight.current -= 1;
-        if (lmOrdersInflight.current === 0) setLmOrdersLoading(false);
+        lmOrdersInflight.current.delete(ticket.seq);
+        if (lmOrdersInflight.current.size === 0) setLmOrdersLoading(false);
       }
     }
   };
@@ -2739,6 +2755,7 @@ export default function StaffHomePage() {
         ordersError={lmOrdersError}
         shipmentsLoading={lmShipmentsLoading}
         shipmentsError={lmShipmentsError}
+        shipmentsStale={lmShipmentsStale}
         onToast={setToast}
         onReloadOrders={loadLmOrders}
         onLoadShipments={loadLmShipments}

@@ -133,6 +133,8 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
      候选的错还会显示到派送单那块去 */
   const [lmOrdersError, setLmOrdersError] = useState("");
   const [lmShipmentsError, setLmShipmentsError] = useState("");
+  /** 悄悄重拉没成功、手上的可能是旧的（不显示，只让工作台别说「没找到」，2026-12-25 Codex 审查第 3 轮） */
+  const [lmShipmentsStale, setLmShipmentsStale] = useState(false);
   const [rows, setRows] = useState<FclContainerRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState("");
@@ -251,15 +253,15 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
      先发的后回来会把刚派的车 / 刚签收的柜又变回原样。成功回来的只要不比已显示的旧就用，失败的谁也不作废（用法三） */
   const lmOrdersGate = useRef(createQueryGate<null>()).current;
   const lmShipmentsGate = useRef(createQueryGate<null>()).current;
-  /* 员工点出来的（非静默）拉取还有几个在路上（2026-12-25 Codex 审查第 1 轮，同员工 / 超管页）：都回来了才算拉完；
-     先回来的失败了、还有别的在路上就先不报；有变化时的悄悄重拉（silent）不开「在拉」、失败不报 */
-  const lmOrdersInflight = useRef(0);
-  const lmShipmentsInflight = useRef(0);
+  /* 员工点出来的（非静默）拉取还在路上的（门闩号）（2026-12-25 Codex 审查第 1～3 轮，同员工 / 超管页）：都回来了才算拉完；
+     先回来的失败了、还有别的在路上就先不报；用上了一份，比它早发、还在路上的回来门闩也不认了，不再撑着「在拉」 */
+  const lmOrdersInflight = useRef(new Set<number>());
+  const lmShipmentsInflight = useRef(new Set<number>());
   const loadLmOrders = useCallback(async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     const ticket = lmOrdersGate.begin(null);
     if (!silent) {
-      lmOrdersInflight.current += 1;
+      lmOrdersInflight.current.add(ticket.seq);
       setLmOrdersLoading(true);
       setLmOrdersError("");
     }
@@ -268,18 +270,20 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       if (!lmOrdersGate.accept(ticket, null)) return;
       setLmOrders(list);
       setLmOrdersError("");
+      for (const s of [...lmOrdersInflight.current]) if (s < ticket.seq) lmOrdersInflight.current.delete(s);
+      if (lmOrdersInflight.current.size === 0) setLmOrdersLoading(false);
     }
     catch (e) {
       if (lmOrdersGate.superseded(ticket)) return;
-      if (lmOrdersInflight.current > (silent ? 0 : 1)) return; // 还有员工点出来的在路上：等它回来再定
+      if ([...lmOrdersInflight.current].some((s) => s !== ticket.seq)) return; // 还有员工点出来的在路上：等它回来再定
       /* 推送来的悄悄重拉没成功也照样说（2026-12-25 Codex 审查第 2 轮）：整柜这里原来推送重拉失败是报错的（「派送单加载失败」+「重新加载」），
          改成悄悄（不闪「正在加载」）以后不能连报错也吞掉，不然屏上一直是旧的、员工不知道该点刷新 */
       setLmOrdersError(e instanceof Error ? e.message : "加载派送单失败");
     }
     finally {
       if (!silent) {
-        lmOrdersInflight.current -= 1;
-        if (lmOrdersInflight.current === 0) setLmOrdersLoading(false);
+        lmOrdersInflight.current.delete(ticket.seq);
+        if (lmOrdersInflight.current.size === 0) setLmOrdersLoading(false);
       }
     }
   }, [lmOrdersGate]);
@@ -287,16 +291,23 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
     const silent = opts?.silent === true;
     const ticket = lmShipmentsGate.begin(null);
     if (!silent) {
-      lmShipmentsInflight.current += 1;
+      lmShipmentsInflight.current.add(ticket.seq);
       setLmLoading(true);
       setLmShipmentsError("");
     }
+    /** 用上了这一份：比它早发的回来也用不上了，划掉；员工点的都没了就收掉「在拉」；手上的不再是旧的 */
+    const applied = () => {
+      for (const s of [...lmShipmentsInflight.current]) if (s < ticket.seq) lmShipmentsInflight.current.delete(s);
+      if (lmShipmentsInflight.current.size === 0) setLmLoading(false);
+      setLmShipmentsStale(false);
+    };
     try {
       const list = (await fetchFclLastmileShipments()) as unknown as LastmileShipmentOption[];
       if (!lmShipmentsGate.accept(ticket, null)) return;
       setLmShipments(list);
       // 完整拿全了：上一次「没拿全」/ 拉失败的话清掉（静默刷新也清，同员工 / 超管页）
       setLmShipmentsError("");
+      applied();
     }
     catch (e) {
       // 超过一次能拿的上限（2026-12-01 全系统审查 F2，同普通尾端）：拿到的那部分照样能选，同时明说后面的选不到
@@ -304,14 +315,19 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
         if (!lmShipmentsGate.accept(ticket, null)) return;
         setLmShipments(e.items as LastmileShipmentOption[]);
         setLmShipmentsError(e.message);
+        applied();
         return;
       }
-      if (!silent && !lmShipmentsGate.superseded(ticket) && lmShipmentsInflight.current === 1) setLmShipmentsError(e instanceof Error ? e.message : "加载可派送整柜失败");
+      if (lmShipmentsGate.superseded(ticket)) return;
+      // 悄悄重拉失败：不报（原来就这样）；记下「手上的可能是旧的」，工作台据此不说「没找到」（Codex 第 3 轮）
+      if (silent) { setLmShipmentsStale(true); return; }
+      if ([...lmShipmentsInflight.current].some((s) => s !== ticket.seq)) return; // 还有别的在路上：等它回来再定
+      setLmShipmentsError(e instanceof Error ? e.message : "加载可派送整柜失败");
     }
     finally {
       if (!silent) {
-        lmShipmentsInflight.current -= 1;
-        if (lmShipmentsInflight.current === 0) setLmLoading(false);
+        lmShipmentsInflight.current.delete(ticket.seq);
+        if (lmShipmentsInflight.current.size === 0) setLmLoading(false);
       }
     }
   }, [lmShipmentsGate]);
@@ -930,6 +946,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
             shipmentsError={lmShipmentsError}
             ordersError={lmOrdersError}
             ordersLoading={lmOrdersLoading}
+            shipmentsStale={lmShipmentsStale}
             onToast={setToast}
             onReloadOrders={loadLmOrders}
             onLoadShipments={loadLmShipments}

@@ -11,6 +11,8 @@ export type StaffLastmileProps = {
   ordersError?: string;
   shipmentsLoading?: boolean;
   shipmentsError?: string;
+  /** 悄悄重拉没成功、手上的可能是旧的（2026-12-25） */
+  shipmentsStale?: boolean;
   onToast: (message: string) => void;
   onReloadOrders: () => void | Promise<void>;
   onLoadShipments: () => void | Promise<void>;
