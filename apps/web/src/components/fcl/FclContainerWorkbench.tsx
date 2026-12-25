@@ -138,7 +138,8 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
   /** 悄悄重拉没成功、手上的可能是旧的（不显示，只让工作台别说「没找到」，2026-12-25 Codex 审查第 3 轮） */
   const [lmShipmentsStale, setLmShipmentsStale] = useState(false);
   const [rows, setRows] = useState<FclContainerRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  /** 柜子列表在查：一打开就是 true（第一次在 useEffect 里才发，原来第一帧先写「还没有整柜」，dsh 第 2 轮） */
+  const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState("");
   const [listNote, setListNote] = useState("");
   const [search, setSearch] = useState({ clientId: "", containerNo: "", trackingNo: "" });
@@ -241,7 +242,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       // 失败只在「还是现在的条件」、而且没有更新的结果已经显示出来时提示；不动列表、不作废别的请求
       if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setToast(`${LIST_LOAD_FAILED}：${e instanceof Error ? e.message : "请稍后重试"}`);
       // 列表那块也写原因，不再写「还没有整柜」（dsh 第 1 轮）；同一个条件判断
-      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setListError(e instanceof Error ? e.message : "请稍后重试");
+      if (!silent && Object.is(ticket.key, searchRef.current) && !listGate.superseded(ticket)) setListError((e instanceof Error && e.message) || "请稍后重试");
     } finally {
       if (!silent) { pendingListRef.current -= 1; if (pendingListRef.current === 0) setLoading(false); }
     }
@@ -975,7 +976,7 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       {rows.length === 0 && loading ? (
         <SearchingState description="正在查整柜，马上就好。" />
       ) : rows.length === 0 && listError ? (
-        <EmptyStateCard title="整柜列表没加载出来" description={`${listError}。点「查询」再试一次。`} />
+        <EmptyStateCard title="整柜列表没加载出来" description={`${listError.replace(/[。.]\s*$/, "")}。点「查询」再试一次。`} />
       ) : rows.length === 0 && (search.clientId.trim() || search.containerNo.trim() || search.trackingNo.trim()) ? (
         <EmptyStateCard title="没有匹配的整柜" description="换个条件试试，或者点「清空条件」看全部。" />
       ) : rows.length === 0 ? (
@@ -985,6 +986,8 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
           <div style={{ fontSize: 13, color: "var(--t-muted)", marginBottom: 8 }}>
             {/* 手上有上一组条件的结果、新的还在查：照旧列着，后面跟「查询中」 */}
             共 {rows.length} 个整柜{loading ? <SearchingState variant="inline" as="span" className="fcl-count-searching" /> : null}
+            {/* 手上是上一组条件的、这次没查成（dsh 第 2 轮）：说清楚，别当成这组条件查出来的；原来只在页面最底下弹一句 */}
+            {listError && !loading ? <span className="shipment-query-stale" role="alert" style={{ marginLeft: 8 }}>这次查询没成功（{listError}），下面还是上一次的结果<button type="button" className="workbench-button" style={{ marginLeft: 8 }} onClick={() => void loadList()}>重新查询</button></span> : null}
             {listNote && <span style={{ color: "var(--c-amber-deep)", marginLeft: 8 }}>· {listNote}</span>}
           </div>
           <div style={{ overflowX: "auto" }}>

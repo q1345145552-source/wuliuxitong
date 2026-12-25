@@ -167,6 +167,15 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setBatchNote("");
   };
 
+  /** 重拉可派送运单的按钮（2026-12-25 dsh 审查第 1、2 轮）：列表报错 / 可能是旧的时一直在 —— 管理员端没有右上角「刷新数据」，
+      原来点了「重新加载」又失败，状态从「可能是旧的」变成「报错」，按钮就没了、没地方再试。拉的时候灰着、写「加载中…」 */
+  const reloadShipmentsButton = (label: string) => (
+    <button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)", marginLeft: 8 }}
+      disabled={props.shipmentsLoading} onClick={() => void props.onLoadShipments()}>
+      {props.shipmentsLoading ? "加载中…" : label}
+    </button>
+  );
+
   const matchBatchInput = () => {
     const numbers = batchInput.split(/[,\s\n]+/).map((value) => value.trim()).filter(Boolean);
     if (numbers.length === 0) {
@@ -187,7 +196,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setBatchPending(false);
     if (props.lmShipments.length === 0 && props.shipmentsError) {
       setBatchMissing([]);
-      setBatchNote("可派送运单没加载出来，加载好了再点「匹配并勾选」。");
+      setBatchNote("可派送运单没加载出来，加载好了会自动再匹配。");
       return;
     }
     setBatchNote("");
@@ -215,7 +224,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     if (props.lmShipments.length === 0 && props.shipmentsError) {
       setBatchMissing([]);
       setBatchUnsure(false);
-      setBatchNote("可派送运单没加载出来，加载好了再点「匹配并勾选」。");
+      setBatchNote("可派送运单没加载出来，加载好了会自动再匹配。");
       return;
     }
     const idByNo = new Map(props.lmShipments.map((shipment) => [shipment.trackingNo, shipment.id]));
@@ -682,7 +691,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                   <textarea
                     rows={2}
                     value={batchInput}
-                    onChange={(event) => { setBatchInput(event.target.value); dropBatchResult(); }}
+                    onChange={(event) => { setBatchInput(event.target.value); dropBatchResult(); if (!event.target.value.trim()) setBatchPending(false); /* 框清空了：不用再等着自动匹配（dsh 第 2 轮） */ }}
                     onBlur={matchBatchInput}
                     placeholder="用逗号、空格或换行分隔"
                     style={inputStyle}
@@ -696,15 +705,15 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 <SearchingState variant="inline" description="可派送运单还在加载，加载完自动匹配并勾选" className="lastmile-batch-searching" />
               )}
               {batchNote && (
-                <div className="lastmile-alert lastmile-alert--error"><strong>{batchNote}</strong></div>
+                <div className="lastmile-alert lastmile-alert--error"><strong>{batchNote}</strong>{reloadShipmentsButton("重新加载可派送运单")}</div>
               )}
               {batchMissing.length > 0 && (
                 <div className="lastmile-alert lastmile-alert--error">
                   <strong>{batchMissing.length} 个运单号{batchUnsure ? "没能确认" : "没找到"}，未加入：</strong>
                   <span>{batchMissing.join("、")}</span>
-                  {batchUnsure === "cut" ? <span>可派送运单这次可能不全或不是最新的（原因写在列表下面），这几个号不一定不能派送，好了以后再点「匹配并勾选」。</span> : null}
+                  {batchUnsure === "cut" ? <span>可派送运单这次可能不全或不是最新的（原因写在列表下面），这几个号不一定不能派送；拉回来以后会自动再核。{reloadShipmentsButton("重新加载可派送运单")}</span> : null}
                   {/* 「重新加载」就在这里（2026-12-25 dsh 审查第 1 轮）：原来叫人点右上角「刷新数据」，管理员端没有那个标题栏；拉回来以后上面会自动再核这几个号 */}
-                  {batchUnsure === "stale" ? <span>可派送运单刚才没刷新成功，可能不是最新的，这几个号不一定不能派送。<button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)", marginLeft: 8 }} onClick={() => void props.onLoadShipments()}>重新加载可派送运单</button></span> : null}
+                  {batchUnsure === "stale" ? <span>可派送运单刚才没刷新成功，可能不是最新的，这几个号不一定不能派送；拉回来以后会自动再核。{reloadShipmentsButton("重新加载可派送运单")}</span> : null}
                 </div>
               )}
 
@@ -746,10 +755,10 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 {props.shipmentsLoading && filteredShipments.length === 0 ? (
                   <SearchingState variant="inline" center title={props.lmShipments.length === 0 ? "正在加载可派送运单" : "查询中"} className="lastmile-picker-state" />
                 ) : props.shipmentsError && props.lmShipments.length === 0 ? (
-                  <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}</div>
+                  <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}{reloadShipmentsButton("重新加载")}</div>
                 ) : filteredShipments.length === 0 ? (
                   // 手上这份不全：只能说「手上这份里没有」，不能说没有（原因写在列表下面）
-                  <div className="lastmile-picker-state">{shipmentsIncomplete === "cut" ? "已拿到的可派送运单里没有匹配的；这份可能不全或不是最新的（原因见下面），不一定是没有" : shipmentsIncomplete === "stale" ? <>已拿到的可派送运单里没有匹配的；这份刚才没刷新成功，可能不是最新的，不一定是没有。<button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)", marginLeft: 8 }} onClick={() => void props.onLoadShipments()}>重新加载</button></> : "没有匹配的可派送运单"}</div>
+                  <div className="lastmile-picker-state">{shipmentsIncomplete === "cut" ? <>已拿到的可派送运单里没有匹配的；这份可能不全或不是最新的（原因见下面），不一定是没有。{reloadShipmentsButton("重新加载")}</> : shipmentsIncomplete === "stale" ? <>已拿到的可派送运单里没有匹配的；这份刚才没刷新成功，可能不是最新的，不一定是没有。{reloadShipmentsButton("重新加载")}</> : "没有匹配的可派送运单"}</div>
                 ) : filteredShipments.map((shipment) => (
                   <label key={shipment.id} className={`lastmile-shipment-option ${selected.has(shipment.id) ? "is-selected" : ""}`}>
                     <input
@@ -777,10 +786,13 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               {props.shipmentsError && props.lmShipments.length > 0 ? (
                 <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}</div>
               ) : null}
+              {/* 列表有东西、又报了错（没拿全 / 刷新没成功）：底下也给个重拉（dsh 第 2 轮：管理员端没有别的地方能重拉）。
+                  这会儿搜不到的话上面那句已经带着一个了，不重复出 */}
+              {props.shipmentsError && props.lmShipments.length > 0 && filteredShipments.length > 0 ? reloadShipmentsButton("重新加载可派送运单") : null}
               <div className="lastmile-picker-footer">
                 {/* 一张都还没拉到：不写「0 / 0 票」（上面正写着正在加载，2026-12-25） */}
                 <span>{props.shipmentsLoading && props.lmShipments.length === 0 ? "当前列出 — 票" : `当前列出 ${filteredShipments.length} / ${props.lmShipments.length} 票`}</span>
-                <button type="button" style={{ background: "transparent" }} onClick={() => { setSelected(new Set()); setBatchPending(false); dropBatchResult(); /* 等着拉完自动匹配的也取消：不然拉完又把刚清掉的勾回来（dsh 第 1 轮） */ }} disabled={selected.size === 0}>清空已选</button>
+                <button type="button" style={{ background: "transparent" }} onClick={() => { setSelected(new Set()); setBatchPending(false); dropBatchResult(); /* 等着拉完自动匹配的也取消：不然拉完又把刚清掉的勾回来（dsh 第 1 轮） */ }} disabled={selected.size === 0 && !batchPending /* 一票没勾、在等着自动匹配时也能点，用来取消（dsh 第 2 轮） */}>清空已选</button>
               </div>
             </div>
 

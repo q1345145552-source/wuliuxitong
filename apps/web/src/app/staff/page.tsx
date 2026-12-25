@@ -856,7 +856,7 @@ export default function StaffHomePage() {
         if (cancelled) return;
         const text = error instanceof Error ? error.message : "加载失败";
         setMessage(`加载失败：${text}`);
-        setShipmentsLoadFailed(text); // 列表那块不再一直写「查询中」，写清楚原因（还没拉到过才看这个，见 shipmentsReady）
+        setShipmentsLoadFailed(text || "加载失败"); // 列表那块不再一直写「查询中」，写清楚原因（还没拉到过才看这个；原因是空的也得有一句，不然一直「查询中」，dsh 第 2 轮）
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -2121,7 +2121,7 @@ export default function StaffHomePage() {
           <>
             {!shipmentsReady ? (
               shipmentsLoadFailed
-                ? <EmptyStateCard title="运单列表没加载出来" description={`${shipmentsLoadFailed}。刷新一下页面再试。`} />
+                ? <EmptyStateCard title="运单列表没加载出来" description={`${shipmentsLoadFailed.replace(/[。.]\s*$/, "")}。刷新一下页面再试。`} />
                 : <SearchingState description="运单还在加载，加载完马上显示结果。" />
             ) : shipments.length === 0 ? (
               <EmptyStateCard title="暂无运单数据" description="先创建订单或等待系统分配运单后，这里会展示可操作记录。" />

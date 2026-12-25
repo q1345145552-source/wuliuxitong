@@ -167,7 +167,8 @@ const CLIENT_FLEX_COL_INDEX = 10;
 
 /** 运单查询没成功的原因：断网 / 连不上时浏览器给的是英文「Failed to fetch」（运单列表走 fetchAllPages，不走 apiRequest 的中文兜底），换成中文（2026-12-25） */
 function orderQueryFailReason(error: unknown): string {
-  return error instanceof TypeError ? "网络连接异常，请检查网络后重试" : error instanceof Error ? error.message : "查询失败";
+  // 报错原因是空的也得有一句（不然 orderQueryError 是空串，列表那块一直「查询中」，dsh 第 2 轮）
+  return error instanceof TypeError ? "网络连接异常，请检查网络后重试" : (error instanceof Error && error.message) || "查询失败";
 }
 
 export default function ClientHomePage() {
@@ -1271,7 +1272,7 @@ export default function ClientHomePage() {
                 也是查询中 —— 原来这时候上一次的「无匹配订单」一直挂着，等新结果回来才突然变成有。 */}
             {/* 这次没查成、手上又没有能摆的（一次都没查到过 / 上一次就是空的）：写清楚没查成，不写「查询中」也不写「无匹配订单」 */}
             {orderQueryError && !loading && (!hasQueried || queriedOrders.length === 0) ? (
-              <EmptyStateCard title="查询没成功" description={`${orderQueryError}。可以再点“执行查询”试一次。`} />
+              <EmptyStateCard title="查询没成功" description={`${orderQueryError.replace(/[。.]\s*$/, "")}。可以再点“执行查询”试一次。`} />
             ) : !hasQueried ? (
               <SearchingState description={queryMode === "all" ? "正在为你加载“全部订单”，你也可调整条件后点击“执行查询”。" : "正在加载这一组运单，马上就好。"} />
             ) : queriedOrders.length === 0 && loading ? (
