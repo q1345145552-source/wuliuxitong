@@ -306,13 +306,27 @@ export default function StaffContainerLoadingPage() {
      前一次成功回来却因为不是最新被扔掉 —— 下面「选运单」那块就一直「查询中」。改成「成功才作废」（request-gate 用法三）：
      成功回来的只要不比已经显示的旧就用，失败的谁也不作废 */
   const shipmentListGate = useRef(createQueryGate<null>()).current;
+  /** 拉「可选运单」的还有几个在路上（2026-12-25 Codex 审查第 2 轮）：一打开那次先失败、推送那次还在路上，原来立刻写「运单没加载出来」，
+      后一次回来列表又突然冒出来。现在都回来了、一次也没成功，才写没加载出来 */
+  const shipmentListInflight = useRef(0);
   /* 下面「选运单」那块拉到过没有（2026-12-25 老板：搜运单时先显示「查询中」，别先冒「没有」再突然查到）：
      运单要翻好几页才拉完，原来没拉完就写「暂无匹配运单」，员工这时候搜单号像是搜不到。第一次就没拉下来写清楚、给个重试 */
   const [shipmentsReady, setShipmentsReady] = useState(false);
   const [shipmentsLoadFailed, setShipmentsLoadFailed] = useState(false);
   const loadShipmentList = async () => {
     const ticket = shipmentListGate.begin(null);
-    const [shipments, map] = await Promise.all([fetchStaffShipments(), fetchLoadingShipmentMap()]);
+    shipmentListInflight.current += 1;
+    let shipments: Awaited<ReturnType<typeof fetchStaffShipments>>;
+    let map: Awaited<ReturnType<typeof fetchLoadingShipmentMap>>;
+    try {
+      [shipments, map] = await Promise.all([fetchStaffShipments(), fetchLoadingShipmentMap()]);
+    } catch (e) {
+      // 没拉到过的时候才有用（拉到过就照旧显示手上的）；还有别的在路上就等它回来再定。调用方照旧拿到报错（操作后的刷新要说「刷新失败」）
+      if (shipmentListInflight.current === 1) setShipmentsLoadFailed(true);
+      throw e;
+    } finally {
+      shipmentListInflight.current -= 1;
+    }
     if (!shipmentListGate.accept(ticket, null)) return;
     setAllShipments(shipments.map(s => s.loadingTransportMode == null ? s : { ...s, transportMode: s.loadingTransportMode }));
     setShipmentsReady(true);
@@ -332,11 +346,11 @@ export default function StaffContainerLoadingPage() {
 
   // 加载运单列表 + 已装柜信息
   useEffect(() => {
-    loadShipmentList().catch(() => setShipmentsLoadFailed(true));
+    loadShipmentList().catch(() => {}); // 没拉下来写不写「没加载出来」由 loadShipmentList 自己定（看还有没有别的在路上）
   }, []);
   const retryShipmentList = () => {
     setShipmentsLoadFailed(false);
-    loadShipmentList().catch(() => setShipmentsLoadFailed(true));
+    loadShipmentList().catch(() => {});
   };
 
   // 筛选运单

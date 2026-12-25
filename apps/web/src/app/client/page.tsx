@@ -671,9 +671,9 @@ export default function ClientHomePage() {
     } catch (error) {
       // 2026-09-01 竞态全扫（缺口①）：旧请求的失败不许把「查询失败」红字安到新请求头上
       if (!orderListGate.isCurrent(ticket)) return;
-      const text = orderQueryFailReason(error);
-      setMessage(`查询失败：${text}`);
-      setOrderQueryError(text);
+      /* 只写列表那块自己的「查询没成功」（2026-12-25 Codex 审查第 2 轮）：原来还往页面底下共用的提示里写「查询失败」，
+         10 秒轮询后来查到了、列表恢复了，那句红字没人清，还在分区外面跟着别的栏一起显示 */
+      setOrderQueryError(orderQueryFailReason(error));
     } finally {
       // 2026-09-01 竞态全扫（缺口①）：旧请求不许提前掐掉新请求的 loading
       if (orderListGate.isCurrent(ticket)) setLoading(false);
@@ -737,9 +737,7 @@ export default function ClientHomePage() {
       .catch((error) => {
         if (!orderListGate.isCurrent(ticket)) return; // 旧请求的失败不许安到新请求头上
         if (queryModeRef.current !== mode) return;
-        const text = orderQueryFailReason(error);
-        setMessage(`查询失败：${text}`);
-        setOrderQueryError(text);
+        setOrderQueryError(orderQueryFailReason(error)); // 同上：不再往共用提示里写
       })
       // 2026-09-01 竞态全扫：旧请求不许提前掐掉新请求的 loading
       .finally(() => { if (orderListGate.isCurrent(ticket)) setLoading(false); endUser(); });

@@ -21,6 +21,8 @@
  *       列表灰着（没报错）时再点同一个仓也会重拉
  *   W16 搜索框打了新字、还没停手 0.3 秒（2026-12-25 Codex 审查第 1 轮）：旧卡片马上变灰锁住；旧的是空的说「查询中」（带动画），
  *       不再挂着「没有搜到「上一个词」」；停手查回来恢复
+ *   W17 上一个条件没取到、又打了新字（2026-12-25 Codex 审查第 2 轮）：那句报错先收起来、显示「查询中」；新的还在路上也不挂；回来了照新的说
+ *   W18 同一个条件员工点的和推送来的同时在路上：先回来的失败了不闪报错、不收「加载中…」，等后一个回来定；后一个也失败了才说
  *   W13 这页只在浏览器里画（外壳挂上之前是骨架），所以开页时读本机存储不会跟服务端那份对不上
  *   W10 门闩接线：列表的条件（listKey / 显示的是哪份 / 取数）都带仓库；弹窗真跑时新登记的仓库框先填正看的仓、修改时用原来的
  *   W9 后端：仓库参数只认四个仓 + other，「其他」把 NULL 单独 OR 进来；两种数字各数各的那一维
@@ -580,6 +582,63 @@ async function main(): Promise<void> {
     await settle();
     assert.equal(listEl().props.className, "an-list", "停手查回来恢复");
     assert.equal(listEl().props.inert, undefined);
+  });
+
+  await check("W17 上一个条件没取到、又打了新字：那句报错先收起来、显示「查询中」；新的还在路上也不挂；回来了照新的说", async () => {
+    store = new Map();
+    reply = { items: [], counts: COUNTS, warehouseCounts: WH };
+    await mount();
+    const search = () => nodes((n) => n.type === "input" && n.props?.className === "an-search", viewTree)[0];
+    const searching = () => nodes((n) => typeof n.type === "function" && n.type.name === "SearchingState", viewTree);
+    failAll = true;
+    search().props.onChange({ target: { value: "YYY" } });
+    await settle();
+    assert.match(alertText(), /列表没取到：网络断了/, "YYY 没取到要报");
+    failAll = false;
+    search().props.onChange({ target: { value: "ZZZ" } });
+    render();
+    assert.equal(alertText(), "", "打着新字还挂着上一个词的报错");
+    assert.equal(searching().length, 1, "打着新字、旧的是空的：要显示查询中（原来被 YYY 的报错压着不显示）");
+    hold = true;
+    await settle(); // 停手了，ZZZ 发出去、挂着
+    assert.equal(alertText(), "", "ZZZ 还在路上，不该挂着 YYY 的报错");
+    assert.equal(searching().length, 1, "ZZZ 还在路上：查询中");
+    await flushHeld();
+    hold = false;
+    await settle();
+    assert.equal(alertText(), "");
+    assert.match(text(nodes((n) => n.props?.className === "an-empty", viewTree)[0]), /没有搜到「ZZZ」/);
+  });
+
+  await check("W18 同一个条件员工点的和推送来的同时在路上：先回来的失败了不闪报错、不收「加载中…」，等后一个回来定；后一个也失败了才说", async () => {
+    const tick = async () => { for (let i = 0; i < 4; i++) { await new Promise<void>((r) => setImmediate(r)); render(); } };
+    const loadingText = () => nodes((n) => n.type === "p" && text(n) === "加载中…", viewTree).length;
+    for (const secondFails of [false, true]) {
+      store = new Map();
+      reply = { items: [{ id: "g1", images: [], products: [], prealertMatches: [] }], counts: COUNTS, warehouseCounts: WH };
+      held = [];
+      hold = true;
+      await mount();                                  // 一打开那次（大声的）挂着
+      assert.ok(liveRefresh, "页面没接实时推送");
+      void liveRefresh!(() => true); await tick();    // 推送来的悄悄重拉，同一个条件，也挂着
+      assert.equal(held.length, 2, `应该挂着两趟：${held.length}`);
+      const [a, b] = held; held = [];
+      a.reject(new Error("网络断了")); await tick();
+      assert.equal(alertText(), "", "推送那趟还在路上：先回来的失败不该闪报错");
+      assert.equal(loadingText(), 1, "推送那趟还在路上：「加载中…」不该收");
+      if (secondFails) {
+        b.reject(new Error("网络断了")); await tick();
+        assert.match(alertText(), /列表没取到：网络断了/, "两趟都没取到：要说");
+        assert.equal(loadingText(), 0);
+      } else {
+        b.resolve(); await tick();
+        assert.equal(alertText(), "", "后一趟取到了：不该说没取到");
+        assert.equal(listEl().props.className, "an-list");
+        assert.equal(loadingText(), 0);
+      }
+      hold = false;
+    }
+    store = new Map();
   });
 
   await check("W10 门闩接线：列表条件、显示的是哪份、取数、load 的依赖都带仓库（依赖数组写漏了假 React 照不出来，看源码钉住）", () => {

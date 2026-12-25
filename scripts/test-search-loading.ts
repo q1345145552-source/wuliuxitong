@@ -20,6 +20,12 @@
  *   Q10 预装清单真跑：放完 / 移出后的悄悄重查不抢员工自己点的查询（等它回来再照它的条件查）；员工点的查询失败了不拿上一次的结果冒充
  *   Q11 尾端派送三处拉取（员工 / 管理员 / 整柜）：按在途个数算「在拉」、先回来的失败了还有别的在路上就不报、用上了就清报错；整柜派送单也传「在拉」、推送重拉是悄悄的
  *   Q12 到货通知：搜索框里的字一变就算「新的还没回来」（停手 0.3 秒那一会儿也是），真跑在 test-arrival-notice-warehouse 的 W16
+ *
+ * Codex 审查第 2 轮（2026-12-25）补的：
+ *   Q8c 客户端查询失败只写列表那块的「查询没成功」，不再往页面底下共用的提示里写（轮询恢复以后那句红字没人清）
+ *   Q11b 员工 / 管理员派送单走 apiRequest（30 秒超时，不会一次挂住就永远「在拉」）；整柜推送来的悄悄重拉失败照样报错
+ *   Q13 三处拉取函数 + 装柜「可选运单」原文截出来真跑（能控制先后的假请求）：先回来的失败、后一个成功 / 也失败；悄悄的成功清报错；没拿全
+ *   到货通知：报错只在它那个条件下显示、同一个条件同时两趟先回来的失败不闪 —— 真跑在 test-arrival-notice-warehouse 的 W17 / W18
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -406,18 +412,20 @@ async function main(): Promise<void> {
     // 客户点的查询 / 切分组：一开始清掉，失败了记下（只认还是这一号的）
     const run = slice(client, "const runOrderQuery = async () => {", "const handleOrderSearchKeyDown");
     before(run, 'setOrderQueryError("");', "const ticket = orderListGate.begin();", "执行查询出发前要先清掉上一次的「没查成」");
-    assert.match(run, /if \(!orderListGate\.isCurrent\(ticket\)\) return;\s*const text = orderQueryFailReason\(error\);\s*setMessage\(`查询失败：\$\{text\}`\);\s*setOrderQueryError\(text\);/, "执行查询没成功没记下");
+    assert.match(run, /if \(!orderListGate\.isCurrent\(ticket\)\) return;[\s\S]{0,300}?setOrderQueryError\(orderQueryFailReason\(error\)\);/, "执行查询没成功没记下");
     // 断网时浏览器给的英文「Failed to fetch」换成中文
     assert.match(client, /function orderQueryFailReason\(error: unknown\): string \{\s*return error instanceof TypeError \? "网络连接异常，请检查网络后重试" : error instanceof Error \? error\.message : "查询失败";\s*\}/);
     const mode = slice(client, "const changeQueryMode = (mode: ShipmentGroupFilter) => {", "const runAiSearch");
     before(mode, 'setOrderQueryError("");', "const ticket = orderListGate.begin();", "切分组出发前要先清掉");
-    assert.match(mode, /setMessage\(`查询失败：\$\{text\}`\);\s*setOrderQueryError\(text\);/);
+    assert.match(mode, /if \(queryModeRef\.current !== mode\) return;\s*setOrderQueryError\(orderQueryFailReason\(error\)\);/, "切分组没成功没记下");
     // 一打开就没查到、也没缓存：记下（原来吞掉，一直「查询中」）；有缓存摆着不说
     const mount = slice(client, "const cached = loadOrdersFromCache();", "}, []);");
     assert.match(mount, /\.catch\(\(error\) => \{[\s\S]*if \(!orderListGate\.isCurrent\(ticket\) \|\| hasQueriedRef\.current \|\| queryModeRef\.current !== "all"\) return;\s*if \(cached && cached\.length > 0\) return;\s*setOrderQueryError\(orderQueryFailReason\(error\)\);/);
     assert.ok(!/\.catch\(\(\) => \{\}\)/.test(mount), "一打开没查到还在吞");
     // 轮询按现在的条件查到了：收起来
     assert.match(slice(client, "silentOrderRefreshRef.current = async (isStillWanted) => {", "/* 主页、预报单这两栏"), /setHasQueried\(true\);\s*setOrderQueryError\(""\);/);
+    // Q8c 查询失败只写列表那块自己的（Codex 第 2 轮）：不再往页面底下共用的提示里写「查询失败」（轮询恢复以后没人清）
+    assert.ok(!client.includes("setMessage(`查询失败："), "还在往共用提示里写「查询失败」");
   });
 
   // ---------- Q9 ----------
@@ -428,11 +436,13 @@ async function main(): Promise<void> {
     assert.match(pickBlock, /<SearchingState variant="inline" center title=\{t\("clSearching"\)\} className="cl-ship-searching" \/>/);
     assert.match(pickBlock, /onClick=\{retryShipmentList\}[\s\S]*\{t\("clRetry"\)\}/, "没拉下来要能重试");
     assert.match(cl, /setAllShipments\([^\n]+\);\s*setShipmentsReady\(true\);\s*setShipmentsLoadFailed\(false\);/);
-    assert.match(cl, /useEffect\(\(\) => \{\s*loadShipmentList\(\)\.catch\(\(\) => setShipmentsLoadFailed\(true\)\);\s*\}, \[\]\);/);
+    assert.match(cl, /useEffect\(\(\) => \{\s*loadShipmentList\(\)\.catch\(\(\) => \{\}\);[^\n]*\n\s*\}, \[\]\);/);
     // Q9b「成功才作废」（Codex 审查第 1 轮）：原来「只认最新一次」的序号 —— 一打开那次还没回来、推送又拉一次失败了被吞，前一次成功回来却被扔掉，一直「查询中」
     assert.ok(!cl.includes("shipmentListSeqRef"), "还留着只认最新一次的序号");
     assert.match(cl, /const shipmentListGate = useRef\(createQueryGate<null>\(\)\)\.current;/);
-    assert.match(slice(cl, "const loadShipmentList = async () => {", "setLoadedShipments(mapping);"), /const ticket = shipmentListGate\.begin\(null\);\s*const \[shipments, map\] = await Promise\.all\(\[fetchStaffShipments\(\), fetchLoadingShipmentMap\(\)\]\);\s*if \(!shipmentListGate\.accept\(ticket, null\)\) return;/);
+    assert.match(slice(cl, "const loadShipmentList = async () => {", "setLoadedShipments(mapping);"), /const ticket = shipmentListGate\.begin\(null\);[\s\S]*\[shipments, map\] = await Promise\.all\(\[fetchStaffShipments\(\), fetchLoadingShipmentMap\(\)\]\);[\s\S]*if \(!shipmentListGate\.accept\(ticket, null\)\) return;/);
+    // 没拉下来写不写「没加载出来」由 loadShipmentList 自己看还有没有别的在路上（Codex 第 2 轮；真跑在 Q13）；挂载 / 重试不再各自 catch 了就写
+    assert.ok(!cl.includes(".catch(() => setShipmentsLoadFailed(true))"), "挂载 / 重试还在各自写「没加载出来」");
 
     const pl = read("apps/web/src/components/staff/ContainerPreloads.tsx");
     assert.match(pl, /\{shownFilter !== filter \? \(\s*listError \? null : <SearchingState variant="inline" center title=\{t\("plSearching"\)\} className=\{s\.empty\} \/>\s*\) : list\.length === 0 \? \(/);
@@ -543,20 +553,166 @@ async function main(): Promise<void> {
       const body = slice(src, `const ${fn} = `, who === "整柜" ? "}, [lmOrdersGate]);" : "\n  };");
       assert.match(body, /lmOrdersInflight\.current \+= 1;/, `${who}：派送单没记在途`);
       assert.match(body, /lmOrdersInflight\.current -= 1;\s*if \(lmOrdersInflight\.current === 0\) setLmOrdersLoading\(false\);/, `${who}：派送单不是都回来了才关「在拉」`);
-      assert.match(body, /&& lmOrdersInflight\.current === 1\) setLmOrdersError\(/, `${who}：派送单先回来的失败了照样报错`);
+      assert.ok(/&& lmOrdersInflight\.current === 1\) setLmOrdersError\(/.test(body) || /if \(lmOrdersInflight\.current > \(silent \? 0 : 1\)\) return;/.test(body), `${who}：派送单先回来的失败了照样报错`);
       assert.match(body, /if \(!lmOrdersGate\.accept\(ticket, null\)\) return;[^\n]*\n\s*setLmOrder\w*\([^\n]+\);\s*setLmOrdersError\(""\);/, `${who}：派送单用上了没清报错`);
     }
     const fcl = read("apps/web/src/components/fcl/FclContainerWorkbench.tsx");
     assert.match(fcl, /ordersError=\{lmOrdersError\}\s*ordersLoading=\{lmOrdersLoading\}/, "整柜没把派送单「在拉」传给工作台（原来先写「还没有 WD 派送任务」）");
+    // Q11b 员工 / 管理员派送单走 apiRequest（单次 30 秒超时）：原来的裸 fetch 没超时，挂住一次「在拉」就永远关不掉（Codex 第 2 轮）
+    for (const [who, file, fn] of [["员工", "apps/web/src/app/staff/page.tsx", "loadLmOrders"], ["管理员", "apps/web/src/app/admin/page.tsx", "loadLastmileOrders"]] as const) {
+      const body = slice(read(file), `const ${fn} = `, "\n  };");
+      assert.match(body, /const data = await apiRequest<\{ items: LastmileOrderItem\[\] \}>\(`\$\{apiBaseUrl\(\)\}\/admin\/lastmile\/orders`, \{ method: "GET" \}\);/, `${who}：派送单没走 apiRequest`);
+      assert.ok(!/await fetch\(/.test(body), `${who}：派送单还是裸 fetch`);
+    }
+    assert.match(read("apps/web/src/services/core-api.ts"), /const timeout = setTimeout\(\(\) => controller\.abort\(\), 30_000\);/, "apiRequest 的超时没了");
     assert.match(fcl, /tab === "lastmile" \? loadLmOrders\(\{ silent: true \}\) : null,/, "推送来的重拉要悄悄的，不然每次推送都闪查询中");
   });
 
   // ---------- Q12 到货通知 ----------
   await check("Q12 到货通知：搜索框里的字一变就算「新的还没回来」（停手 0.3 秒那一会儿也是）；在搜时空列表放带动画的「查询中」（真跑在 test-arrival-notice-warehouse W16）", () => {
     const an = read("apps/web/src/modules/arrival-notice/ArrivalNoticesView.tsx");
-    assert.match(an, /const typingPending = keywordInput\.trim\(\) !== keyword;\s*const showingOther = data !== null && \(typingPending \|\| shownKeyRef\.current !== JSON\.stringify\(\[tab, keyword, page, warehouse\]\)\);/);
+    assert.match(an, /const typingPending = keywordInput\.trim\(\) !== keyword;\s*const currentListKey = JSON\.stringify\(\[tab, keyword, page, warehouse\]\);\s*const showingOther = data !== null && \(typingPending \|\| shownKeyRef\.current !== currentListKey\);/);
+    // 报错只在它那个条件下、没在打字时显示（Codex 第 2 轮；真跑在 W17）
+    assert.match(an, /const shownLoadError = loadError && loadErrorKey === currentListKey && !typingPending \? loadError : "";/);
     assert.match(an, /typingPending \|\| keyword \? <SearchingState variant="inline" className="an-muted an-pad" \/> : <p className="an-muted an-pad an-late">正在加载…<\/p>/);
-    assert.ok(read("scripts/test-arrival-notice-warehouse.ts").includes('await check("W16 搜索框打了新字'), "真跑那项不在了");
+    const wt = read("scripts/test-arrival-notice-warehouse.ts");
+    for (const w of ['await check("W16 搜索框打了新字', 'await check("W17 上一个条件没取到', 'await check("W18 同一个条件员工点的和推送来的']) assert.ok(wt.includes(w), `真跑那项不在了：${w}`);
+  });
+
+  // ---------- Q13 拉取函数原文真跑 ----------
+  await check("Q13 三处拉取函数 + 装柜「可选运单」原文截出来真跑：先回来的失败、后一个成功 / 也失败；悄悄的成功清报错；没拿全；整柜推送重拉失败照样报", async () => {
+    const { createQueryGate } = await import("../apps/web/src/modules/shared/request-gate");
+    class ListTruncatedError extends Error { items: unknown[]; constructor(message: string, items: unknown[]) { super(message); this.items = items; } }
+    type Deferred = { resolve: (v: any) => void; reject: (e: any) => void };
+    /** 页面里一个拉取函数的原文（页面几千行装不起来，函数本身原样跑），env 给它用到的东西 */
+    const snippet = (file: string, start: string, end: string, env: Record<string, unknown>) => {
+      const src = read(file);
+      const at = src.indexOf(start);
+      assert.ok(at >= 0, `${file} 里找不到 ${start}`);
+      const code = src.slice(at, src.indexOf(end, at) + end.length);
+      const name = /const (\w+) = /.exec(code)![1];
+      const js = ts.transpileModule(`${code}\nmodule.exports = ${name};`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+      const mod = { exports: null as any };
+      vm.runInContext(js, vm.createContext({ ...env, module: mod, Promise, Error, TypeError, console: { error() {}, log() {} }, useCallback: (fn: unknown) => fn }));
+      return mod.exports as (opts?: { silent?: boolean }) => Promise<void>;
+    };
+    /** 记下每个 setter 最后的值和调了几次 */
+    const recorder = () => {
+      const now: Record<string, any> = {}; const count: Record<string, number> = {};
+      const setter = (k: string) => (v: any) => { now[k] = v; count[k] = (count[k] ?? 0) + 1; };
+      return { now, count, setter };
+    };
+    const settle = async () => { for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r)); };
+    const ok = (p: Promise<unknown>) => p.catch(() => {});
+
+    const shipmentLoaders: Array<[string, string, string, string, string]> = [
+      ["员工", "apps/web/src/app/staff/page.tsx", "const loadLmShipments = async (opts?: { silent?: boolean }) => {", "\n  };", "setLmShipmentsLoading"],
+      ["管理员", "apps/web/src/app/admin/page.tsx", "const loadLmShipments = async (opts?: { silent?: boolean }) => {", "\n  };", "setLmShipmentsLoading"],
+      ["整柜", "apps/web/src/components/fcl/FclContainerWorkbench.tsx", "const loadLmShipments = useCallback(async (opts?: { silent?: boolean }) => {", "}, [lmShipmentsGate]);", "setLmLoading"],
+    ];
+    for (const [who, file, start, end, loadingSetter] of shipmentLoaders) {
+      const r = recorder(); const calls: Deferred[] = [];
+      const fetcher = () => new Promise((resolve, reject) => calls.push({ resolve, reject }));
+      const load = snippet(file, start, end, {
+        ListTruncatedError, lmShipmentsGate: createQueryGate<null>(), lmShipmentsInflight: { current: 0 },
+        fetchLastmileShipments: fetcher, fetchFclLastmileShipments: fetcher,
+        setLmShipments: r.setter("list"), setLmShipmentsError: r.setter("error"), [loadingSetter]: r.setter("loading"), setToast: r.setter("toast"),
+      });
+      // 进这一栏一趟、点搜索框又一趟；先回来的失败了：还在拉、不报
+      void load(); void load();
+      calls[0].reject(new TypeError("Failed to fetch")); await settle();
+      assert.equal(r.now.loading, true, `${who}：先回来的失败了就把「在拉」关了（粘贴单号会提前比）`);
+      assert.equal(r.now.error, "", `${who}：还有一趟在路上就报错了`);
+      assert.equal(r.count.toast ?? 0, 0, `${who}：还有一趟在路上就弹了提示`);
+      calls[1].resolve([{ id: "S1" }]); await settle();
+      assert.equal(r.now.loading, false, `${who}：都回来了「在拉」要关`);
+      assert.deepEqual(r.now.list, [{ id: "S1" }]); assert.equal(r.now.error, "");
+      // 两趟都失败：后一趟回来时报一次
+      void load(); void load();
+      calls[2].reject(new Error("第一趟坏了")); await settle();
+      calls[3].reject(new Error("第二趟也坏了")); await settle();
+      assert.equal(r.now.loading, false);
+      assert.match(String(r.now.error), /第二趟也坏了/, `${who}：两趟都失败没报`);
+      // 悄悄重拉成功：之前的报错清掉
+      void load({ silent: true });
+      calls[4].resolve([{ id: "S2" }]); await settle();
+      assert.equal(r.now.error, "", `${who}：悄悄重拉成功没清掉之前的报错`);
+      assert.equal(r.now.loading, false, `${who}：悄悄重拉不该动「在拉」`);
+      // 超过上限没拿全：拿到的照样用、话写出来
+      void load();
+      calls[5].reject(new ListTruncatedError("超过上限，只拿到前 1 票", [{ id: "S3" }])); await settle();
+      assert.deepEqual(r.now.list, [{ id: "S3" }]); assert.equal(r.now.error, "超过上限，只拿到前 1 票");
+      assert.equal(r.now.loading, false);
+    }
+
+    const orderLoaders: Array<[string, string, string, string, string]> = [
+      ["员工", "apps/web/src/app/staff/page.tsx", "const loadLmOrders = async (opts?: { silent?: boolean }) => {", "\n  };", "setLmOrderList"],
+      ["管理员", "apps/web/src/app/admin/page.tsx", "const loadLastmileOrders = async (opts?: { silent?: boolean }) => {", "\n  };", "setLmOrders"],
+      ["整柜", "apps/web/src/components/fcl/FclContainerWorkbench.tsx", "const loadLmOrders = useCallback(async (opts?: { silent?: boolean }) => {", "}, [lmOrdersGate]);", "setLmOrders"],
+    ];
+    for (const [who, file, start, end, listSetter] of orderLoaders) {
+      const r = recorder(); const calls: Deferred[] = [];
+      const fetcher = () => new Promise((resolve, reject) => calls.push({ resolve, reject }));
+      const load = snippet(file, start, end, {
+        lmOrdersGate: createQueryGate<null>(), lmOrdersInflight: { current: 0 },
+        apiBaseUrl: () => "", apiRequest: () => fetcher().then((items) => ({ items })), fetchFclLastmileOrders: fetcher,
+        [listSetter]: r.setter("list"), setLmOrdersError: r.setter("error"), setLmOrdersLoading: r.setter("loading"),
+      });
+      void load(); void load();
+      calls[0].reject(new Error("第一趟坏了")); await settle();
+      assert.equal(r.now.loading, true, `${who}：派送单先回来的失败了就关「在拉」`);
+      assert.equal(r.now.error, "", `${who}：派送单还有一趟在路上就报错`);
+      calls[1].resolve([{ id: "L1" }]); await settle();
+      assert.equal(r.now.loading, false); assert.equal(r.now.error, ""); assert.deepEqual(r.now.list, [{ id: "L1" }]);
+      void load(); calls[2].reject(new Error("坏了")); await settle();
+      assert.match(String(r.now.error), /坏了/, `${who}：派送单只有一趟、失败了没报`);
+      // 推送来的悄悄重拉
+      void load({ silent: true }); calls[3].reject(new Error("推送重拉也坏了")); await settle();
+      if (who === "整柜") assert.match(String(r.now.error), /推送重拉也坏了/, "整柜：推送重拉失败要照样报（原来就报，改成悄悄以后不能吞掉）");
+      else assert.match(String(r.now.error), /^坏了$/, `${who}：悄悄重拉失败照旧不报（10-05 定的），手上那句不动`);
+      void load({ silent: true }); calls[4].resolve([{ id: "L2" }]); await settle();
+      assert.equal(r.now.error, "", `${who}：悄悄重拉成功要清掉报错`);
+      assert.equal(r.now.loading, false);
+    }
+
+    // 装柜「可选运单」
+    {
+      const r = recorder(); const ships: Deferred[] = []; const maps: Deferred[] = [];
+      const gate = createQueryGate<null>();
+      const load = snippet("apps/web/src/app/staff/container-loading/page.tsx", "const loadShipmentList = async () => {", "\n  };", {
+        shipmentListGate: gate, shipmentListInflight: { current: 0 },
+        fetchStaffShipments: () => new Promise((resolve, reject) => ships.push({ resolve, reject })),
+        fetchLoadingShipmentMap: () => new Promise((resolve, reject) => maps.push({ resolve, reject })),
+        setAllShipments: r.setter("list"), setShipmentsReady: r.setter("ready"), setShipmentsLoadFailed: r.setter("failed"),
+        setLoadedShipments: r.setter("map"), setLoadedChildrenByParent: r.setter("children"),
+      }) as unknown as () => Promise<void>;
+      // 一打开那趟先失败、推送那趟还在路上：不写「没加载出来」；后一趟成功了就出来
+      const a = load(); const b = load();
+      ships[0].reject(new Error("网断了")); maps[0].resolve([]);
+      await assert.rejects(a, /网断了/, "调用方照旧要拿到报错（操作后的刷新要说刷新失败）");
+      await settle();
+      assert.notEqual(r.now.failed, true, "推送那趟还在路上就写了「运单没加载出来」");
+      ships[1].resolve([{ id: "s1", trackingNo: "A1" }]); maps[1].resolve([]); await b; await settle();
+      assert.equal(r.now.ready, true); assert.equal(r.now.failed, false);
+      // 只有一趟、失败了：写
+      const c = load(); ships[2].reject(new Error("又断了")); maps[2].resolve([]);
+      await ok(c); await settle();
+      assert.equal(r.now.failed, true, "只有一趟、失败了要写「运单没加载出来」");
+      // 成功才作废：先发的成功、后发的失败 —— 先发的照样用上（原来只认最新一次，一直「查询中」）
+      const r2 = recorder(); const s2: Deferred[] = []; const m2: Deferred[] = [];
+      const load2 = snippet("apps/web/src/app/staff/container-loading/page.tsx", "const loadShipmentList = async () => {", "\n  };", {
+        shipmentListGate: createQueryGate<null>(), shipmentListInflight: { current: 0 },
+        fetchStaffShipments: () => new Promise((resolve, reject) => s2.push({ resolve, reject })),
+        fetchLoadingShipmentMap: () => new Promise((resolve, reject) => m2.push({ resolve, reject })),
+        setAllShipments: r2.setter("list"), setShipmentsReady: r2.setter("ready"), setShipmentsLoadFailed: r2.setter("failed"),
+        setLoadedShipments: r2.setter("map"), setLoadedChildrenByParent: r2.setter("children"),
+      }) as unknown as () => Promise<void>;
+      const first = load2(); const second = load2();
+      s2[1].reject(new Error("后一趟坏了")); m2[1].resolve([]); await ok(second); await settle();
+      s2[0].resolve([{ id: "s9", trackingNo: "Z9" }]); m2[0].resolve([]); await first; await settle();
+      assert.equal(r2.now.ready, true, "先发的成功被扔掉了（只认最新一次的老毛病）");
+      assert.deepEqual(r2.now.list, [{ id: "s9", trackingNo: "Z9" }]);
+    }
   });
 
   console.log(`\n${passed} 项通过，${failed} 项失败`);

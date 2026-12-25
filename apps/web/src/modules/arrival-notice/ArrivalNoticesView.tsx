@@ -177,6 +177,8 @@ export default function ArrivalNoticesView() {
   const [data, setData] = useState<ArrivalNoticePage | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  /** 这句报错是哪个条件（页签 / 搜索词 / 页码 / 仓库）的（2026-12-25 Codex 审查第 2 轮）：换了条件、打了新字就先不显示，别压住新条件的「查询中」 */
+  const [loadErrorKey, setLoadErrorKey] = useState<string | null>(null);
   /** 正在处理的卡片 / 照片 id。一个 id 一份（修复第 1 轮）：原来全页一个 busyId，A 还在转单时点 B 的「保存」，A 的按钮就提前亮了，
       B 一结束又清成 null —— A 的请求没回来就能再点一次「转正式运单」/「删除」 */
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -207,6 +209,10 @@ export default function ArrivalNoticesView() {
   const markOutdated = useCallback(() => { outdatedAfterRef.current = loadSeqRef.current; setOutdatedAfter(loadSeqRef.current); }, []);
   /** 屏幕上这份列表是哪个页签 / 搜索词 / 页码的（F12：悄悄重拉失败时判断要不要报错） */
   const shownKeyRef = useRef<string | null>(null);
+  /* 每个条件还在路上的请求号，和等的时候先没说的报错（2026-12-25 Codex 审查第 2 轮）：员工点的那次和推送来的那次同一个条件同时在路上，
+     先回来的失败了原来就报错、关「加载中」，后一次回来又成功了 —— 闪一下错。现在同一个条件还有能算数的在路上（标作废以后才发的）就先不说，
+     等最后一个回来：成功了就不提，也失败了再说（悄悄那次失败、本来不用说的，也把先前记下的那句说出来） */
+  const flightRef = useRef(new Map<string, { seqs: Set<number>; failure: string | null }>());
   const editorSeq = useRef(0);
 
   const say = useCallback((message: string, tone: "success" | "error" = "success") => {
@@ -223,6 +229,11 @@ export default function ArrivalNoticesView() {
     const key = JSON.stringify([tab, keyword, page, warehouse]);
     const seq = ++loadSeqRef.current;
     const ticket = gate.begin(listKey);
+    const flights = flightRef.current;
+    const flight = flights.get(key) ?? { seqs: new Set<number>(), failure: null };
+    flight.seqs.add(seq);
+    flights.set(key, flight);
+    const sayError = (message: string) => { setLoadError(message); setLoadErrorKey(key); };
     if (!silent) setLoading(true);
     try {
       const res = await fetchArrivalNotices({ tab, keyword, page, pageSize: PAGE_SIZE, warehouse });
@@ -233,19 +244,36 @@ export default function ArrivalNoticesView() {
       shownKeyRef.current = key;
       /* 标作废之前就发出去、晚回来的这次（审查第 4 轮 Codex）：它可能还带着挪走的那张卡，不算刷新过 —— 列表接着锁，
          也不许把作废之后那次的报错（带「重试」）清掉，不然锁着又没地方点重试 */
-      if (outdatedAfterRef.current !== null && seq <= outdatedAfterRef.current) return;
+      if (outdatedAfterRef.current !== null && seq <= outdatedAfterRef.current) {
+        // 等它的时候先没说的报错：它是最后一个、又不算数，现在说出来（不然锁着没报错、没地方点重试）
+        if (flight.seqs.size === 1 && flight.failure) { sayError(flight.failure); flight.failure = null; }
+        return;
+      }
       outdatedAfterRef.current = null;
       setOutdatedAfter(null);
+      flight.failure = null;
       setLoadError("");
     } catch (e) {
       // 条件已经换了，或者比它新的已经显示了：这次的报错不用说
       if (gate.superseded(ticket) || !Object.is(ticket.key, listKeyRef.current)) return;
+      const message = e instanceof Error ? e.message : "加载失败";
       // 悄悄重拉失败：手上显示的就是这个页签的，接着显示、不弹错；
       // 手上的还是别的页签的（切页签那次请求被这次顶掉了），不说的话就是「亮着 A、列着 B」（F12）
-      if (!silent || shownKeyRef.current !== key) setLoadError(e instanceof Error ? e.message : "加载失败");
+      const mustSay = !silent || shownKeyRef.current !== key;
+      // 同一个条件还有回来能算数的在路上：先不说，记下，等它回来定
+      const after = outdatedAfterRef.current;
+      if ([...flight.seqs].some((x) => x !== seq && (after === null || x > after))) {
+        if (mustSay) flight.failure = message;
+        return;
+      }
+      if (mustSay) sayError(message);
+      else if (flight.failure) sayError(flight.failure);
+      flight.failure = null;
     } finally {
-      // 还是现在这个条件的请求回来了（不论成败、悄悄与否），加载就算结束了；条件已经换了的不碰（新条件那次自己会关）
-      if (Object.is(ticket.key, listKeyRef.current)) setLoading(false);
+      flight.seqs.delete(seq);
+      if (flight.seqs.size === 0 && flights.get(key) === flight) flights.delete(key);
+      // 这个条件的请求都回来了（不论成败、悄悄与否），加载才算结束；条件已经换了的不碰（新条件那次自己会关）
+      if (Object.is(ticket.key, listKeyRef.current) && flight.seqs.size === 0) setLoading(false);
     }
   }, [tab, keyword, page, warehouse, listKey, gate]);
 
@@ -387,7 +415,10 @@ export default function ArrivalNoticesView() {
   /* 搜索框里打了新的字、还没停手 0.3 秒（2026-12-25 Codex 审查第 1 轮）：原来这一会儿 keyword 还是上一个词，正文照旧摆着上一个词的卡片
      （能点）或「没有搜到「上一个词」」，连着打字能挂好几秒。现在框里的字一变就算「新的还没回来」：旧卡片变灰锁住，空的说「查询中」 */
   const typingPending = keywordInput.trim() !== keyword;
-  const showingOther = data !== null && (typingPending || shownKeyRef.current !== JSON.stringify([tab, keyword, page, warehouse]));
+  const currentListKey = JSON.stringify([tab, keyword, page, warehouse]);
+  const showingOther = data !== null && (typingPending || shownKeyRef.current !== currentListKey);
+  /** 报错只在它那个条件下、没在打字时显示（换了条件 / 打了新字：新的在查，显示「查询中」，不拿上一个条件的报错压着） */
+  const shownLoadError = loadError && loadErrorKey === currentListKey && !typingPending ? loadError : "";
   /** 屏上这份不能当真：条件换了没取到，或者存完挪走了一张卡还没刷新成（审查第 3 轮） */
   const stale = showingOther || (data !== null && outdatedAfter !== null);
   const whCounts = data?.warehouseCounts;
@@ -463,16 +494,16 @@ export default function ArrivalNoticesView() {
         </div>
       </div>
 
-      {loadError ? (
+      {shownLoadError ? (
         <p role="alert" className="an-error">
-          列表没取到：{loadError}{" "}
+          列表没取到：{shownLoadError}{" "}
           <button type="button" className="an-link" onClick={() => void load(false)}>重试</button>
         </p>
       ) : null}
 
       {loading && !data ? <p className="an-muted an-pad">加载中…</p> : null}
       {/* 上一个条件本来就是空的：等新的那会儿正文什么都没有，说一句（晚 0.25 秒才出来，回得快就看不到）；没取到时上面有报错，不说 */}
-      {data && data.items.length === 0 && stale && !loadError ? (
+      {data && data.items.length === 0 && stale && !shownLoadError ? (
         // 在搜（框里有字 / 刚打了字）：带动画的「查询中」（2026-12-25 老板）；换仓 / 换页签照旧「正在加载…」
         typingPending || keyword ? <SearchingState variant="inline" className="an-muted an-pad" /> : <p className="an-muted an-pad an-late">正在加载…</p>
       ) : null}

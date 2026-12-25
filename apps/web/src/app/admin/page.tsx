@@ -45,7 +45,7 @@ import {
   gridThStyle,
   gridTdStyle,
 } from "../../modules/shipment/ShipmentTableGrid";
-import { apiBaseUrl, authHeaders, parseApiResponse, fetchWithSession as fetch } from "../../services/core-api";
+import { apiBaseUrl, apiRequest } from "../../services/core-api";
 import { formatBeijingTime, formatBeijingTimeShort, formatMetric, shipmentStatusWithPartialZh, shipmentStatusZh, transportModeLabel, warehouseLabelFromId } from "../../modules/staff/utils";
 import { normalizeWarehouseId, strictPackageUnit, strictTransport, WAREHOUSE_NAME_HINT } from "../../modules/staff/batchOrderImport";
 import { SHIPMENT_STATUS_FILTER_OPTIONS } from "../../modules/shipment/shipment-status";
@@ -492,8 +492,9 @@ export default function AdminHomePage() {
       setLmOrdersError("");
     }
     try {
-      const response = await fetch(`${apiBaseUrl()}/admin/lastmile/orders`, { headers: authHeaders() });
-      const data = await parseApiResponse<{ items: LastmileOrderItem[] }>(response);
+      /* 走 apiRequest（2026-12-25 Codex 审查第 2 轮）：单次 30 秒超时 —— 「在拉」按在途个数算，原来的裸 fetch 没超时，
+         一次请求挂住不回就永远进不了 finally、「正在加载」一直关不掉。401 照旧自动跳登录页（apiRequest 里也走 parseApiResponse） */
+      const data = await apiRequest<{ items: LastmileOrderItem[] }>(`${apiBaseUrl()}/admin/lastmile/orders`, { method: "GET" });
       if (!lmOrdersGate.accept(ticket, null)) return; // 比已经显示的旧（2026-10-18 全系统审查 B-P2-4）
       setLmOrders(data.items ?? []);
       setLmOrdersError("");

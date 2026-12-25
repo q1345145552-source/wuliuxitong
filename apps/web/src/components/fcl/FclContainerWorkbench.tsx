@@ -269,7 +269,13 @@ export default function FclContainerWorkbench({ canUnsign = false, canDelete = f
       setLmOrders(list);
       setLmOrdersError("");
     }
-    catch (e) { if (!silent && !lmOrdersGate.superseded(ticket) && lmOrdersInflight.current === 1) setLmOrdersError(e instanceof Error ? e.message : "加载派送单失败"); }
+    catch (e) {
+      if (lmOrdersGate.superseded(ticket)) return;
+      if (lmOrdersInflight.current > (silent ? 0 : 1)) return; // 还有员工点出来的在路上：等它回来再定
+      /* 推送来的悄悄重拉没成功也照样说（2026-12-25 Codex 审查第 2 轮）：整柜这里原来推送重拉失败是报错的（「派送单加载失败」+「重新加载」），
+         改成悄悄（不闪「正在加载」）以后不能连报错也吞掉，不然屏上一直是旧的、员工不知道该点刷新 */
+      setLmOrdersError(e instanceof Error ? e.message : "加载派送单失败");
+    }
     finally {
       if (!silent) {
         lmOrdersInflight.current -= 1;
