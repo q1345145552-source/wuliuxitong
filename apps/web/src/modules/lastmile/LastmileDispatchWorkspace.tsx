@@ -159,6 +159,14 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       一张都没拉到又报了错的，走「没加载出来」那条，不在这里 */
   const shipmentsIncomplete: false | "cut" | "stale" = props.shipmentsError ? (props.lmShipments.length > 0 ? "cut" : false) : props.shipmentsStale ? "stale" : false;
 
+  /** 上一轮粘贴比出来的结果作废（2026-12-25 Codex 审查第 5 轮）：员工改了框里的号、或者点了「清空已选」，
+      原来还按上一轮「没找到」的号等着列表一变就自动勾上 —— 员工删掉的号会被后台刷新勾回来、带进 WD。在等着的（batchPending）照旧，按框里最新的比 */
+  const dropBatchResult = () => {
+    setBatchMissing([]);
+    setBatchUnsure(false);
+    setBatchNote("");
+  };
+
   const matchBatchInput = () => {
     const numbers = batchInput.split(/[,\s\n]+/).map((value) => value.trim()).filter(Boolean);
     if (numbers.length === 0) {
@@ -220,6 +228,16 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     // 只看列表那几样变了没有；batchMissing 变了（上面刚改的）再进来一次，找不到新的就停
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.lmShipments, props.shipmentsStale, props.shipmentsError, props.shipmentsLoading, batchMissing, batchPending]);
+
+  /* 说了「没加载出来」以后列表好了（拉回来了、报错清了）：按框里现在的号再比一次（Codex 第 5 轮）——
+     原来那句红字一直挂着，跟正常的列表一起显示 */
+  useEffect(() => {
+    if (!batchNote || batchPending || props.shipmentsLoading) return;
+    if (props.lmShipments.length === 0 && props.shipmentsError) return;
+    matchBatchInput();
+    // 只看列表好没好；matchBatchInput 每次渲染都是新的
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batchNote, batchPending, props.lmShipments, props.shipmentsError, props.shipmentsLoading]);
 
   useEffect(() => {
     if (batchPending && !props.shipmentsLoading) matchBatchInput();
@@ -664,7 +682,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                   <textarea
                     rows={2}
                     value={batchInput}
-                    onChange={(event) => setBatchInput(event.target.value)}
+                    onChange={(event) => { setBatchInput(event.target.value); dropBatchResult(); }}
                     onBlur={matchBatchInput}
                     placeholder="用逗号、空格或换行分隔"
                     style={inputStyle}
@@ -761,7 +779,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               <div className="lastmile-picker-footer">
                 {/* 一张都还没拉到：不写「0 / 0 票」（上面正写着正在加载，2026-12-25） */}
                 <span>{props.shipmentsLoading && props.lmShipments.length === 0 ? "当前列出 — 票" : `当前列出 ${filteredShipments.length} / ${props.lmShipments.length} 票`}</span>
-                <button type="button" style={{ background: "transparent" }} onClick={() => setSelected(new Set())} disabled={selected.size === 0}>清空已选</button>
+                <button type="button" style={{ background: "transparent" }} onClick={() => { setSelected(new Set()); dropBatchResult(); }} disabled={selected.size === 0}>清空已选</button>
               </div>
             </div>
 
