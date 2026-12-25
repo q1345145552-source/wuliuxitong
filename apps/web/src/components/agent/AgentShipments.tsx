@@ -293,7 +293,7 @@ export default function AgentShipments() {
         {selected.size > 0 ? <span style={{ fontSize: 13, color: "var(--t-muted)" }}>已勾选 {selected.size} 条 <button type="button" style={{ ...btn, padding: "2px 8px" }} onClick={() => setSelected(new Set())}>清除勾选</button></span> : null}
       </div>
 
-      <LoadState loading={loading} error={error} onRetry={reload} />
+      <LoadState loading={loading} error={error} onRetry={reload} searchingLabel="查询中" />
       {staleBackend && !loading ? (
         <EmptyStateCard title="请刷新页面" description="系统刚更新过，按仓库查要先刷新一下页面。刷新后还这样，先把仓库选回「全部仓库」。" />
       ) : null}

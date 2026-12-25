@@ -1385,6 +1385,115 @@ table tbody tr:hover {
   font-size: 13px;
 }
 
+/* 「查询中」（modules/layout/SearchingState.tsx，2026-12-25 老板：搜运单时先显示查询中，别先冒「没搜到」再突然查到；最好加个动画）。
+   晚 0.2 秒才显出来：回得快的看不到、不闪；放大镜绕小圈像在找，后面三个点跟着跳 */
+.searching-state {
+  animation: searching-in 0.18s ease 0.2s both;
+}
+.searching-state--card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.searching-state--inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.searching-state--center {
+  justify-content: center;
+}
+.searching-icon {
+  display: inline-block;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  color: var(--brand);
+  animation: searching-orbit 1.4s linear infinite;
+}
+.searching-state--inline .searching-icon {
+  width: 15px;
+  height: 15px;
+}
+.searching-title {
+  display: inline-flex;
+  align-items: baseline;
+}
+.searching-desc {
+  color: var(--text-sub);
+}
+.searching-dots {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: 3px;
+}
+.searching-dots > span {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.35;
+  animation: typingDot 1s infinite;
+}
+.searching-dots > span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.searching-dots > span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+/* 尾端派送（LastmileDispatchWorkspace）：派送任务那块沿用虚线框，字照原来 <strong> 的样子（那块的 span 规则是 11 号小字） */
+.a3-shell .lastmile-load-state.searching-state {
+  gap: 8px;
+}
+.a3-shell .lastmile-load-state .searching-title {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+.lastmile-batch-searching {
+  margin-top: 6px;
+  font-size: 12px;
+}
+/* 客服对话「选运单」框（cs-chat/ChatRefPicker.tsx），跟原来那行「加载中…」一样大小 */
+.cs-ref-picker-searching {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--t-faint);
+}
+/* 装柜管理「选运单」那块（staff/container-loading/page.tsx），跟原来那行「暂无匹配运单」一样的位置 */
+.cl-ship-searching {
+  padding: 16px;
+  font-size: 13px;
+  color: var(--t-strong);
+}
+/* 代理端运单页（agent-ui.tsx LoadState），跟原来那行「加载中…」一样的位置和字号 */
+.agent-load-searching {
+  padding: 12px 0;
+  font-size: 13px;
+  color: var(--t-muted);
+}
+@keyframes searching-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes searching-orbit {
+  from { transform: rotate(0deg) translateX(3px) rotate(0deg); }
+  to { transform: rotate(360deg) translateX(3px) rotate(-360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .searching-state,
+  .searching-icon,
+  .searching-dots > span {
+    animation: none;
+  }
+  .searching-dots > span {
+    opacity: 0.6;
+  }
+}
+
 .biz-toast {
   position: fixed;
   top: 18px;

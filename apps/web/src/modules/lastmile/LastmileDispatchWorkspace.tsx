@@ -6,6 +6,7 @@ import { openShipmentTrack } from "../shipment/ShipmentTrackModal";
 import { Finance2HoldPanel } from "../../components/finance2/Finance2HoldPanel";
 import { createRequestGate } from "../shared/request-gate";
 import { compressImageForUpload } from "../shared/image-compress";
+import SearchingState from "../layout/SearchingState";
 import { MAX_SIGN_PHOTOS, signPhotoCountOf, signRoomOf } from "../../../../../packages/shared-types/sign-photos";
 import { downloadLastmileCustomerWorkbook } from "./exportDispatchWorkbooks";
 import type { LastmileOrderItem, LastmileShipmentOption, LastmileWdGroup } from "./types";
@@ -56,6 +57,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   const [shipmentSearch, setShipmentSearch] = useState("");
   const [batchInput, setBatchInput] = useState("");
   const [batchMissing, setBatchMissing] = useState<string[]>([]);
+  /* 粘贴的单号等可派送运单拉完再比（2026-12-25 老板：搜运单时先显示「查询中」，别先说没搜到）：
+     刚进这一栏、点了搜索框（会重拉）时列表还在路上，拿手上这份（空的 / 旧的）比，会把还没拉到的号说成「没找到，未加入」 */
+  const [batchPending, setBatchPending] = useState(false);
+  /** 列表根本没拉下来时不说「没找到」，说这一句 */
+  const [batchNote, setBatchNote] = useState("");
   const [driverName, setDriverName] = useState("");
   const [licensePlate, setLicensePlate] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
@@ -133,6 +139,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setShipmentSearch("");
     setBatchInput("");
     setBatchMissing([]);
+    setBatchPending(false);
+    setBatchNote("");
     setDriverName("");
     setLicensePlate("");
     setPhoneNumber("");
@@ -143,8 +151,25 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     const numbers = batchInput.split(/[,\s\n]+/).map((value) => value.trim()).filter(Boolean);
     if (numbers.length === 0) {
       setBatchMissing([]);
+      setBatchPending(false);
+      setBatchNote("");
       return;
     }
+    if (props.shipmentsLoading) {
+      // 还在拉：先记下，拉完下面那个 useEffect 自动再比一次（用那时候框里的号）
+      setBatchPending(true);
+      setBatchMissing([]);
+      setBatchNote("");
+      setBatchInput(numbers.join(", "));
+      return;
+    }
+    setBatchPending(false);
+    if (props.lmShipments.length === 0 && props.shipmentsError) {
+      setBatchMissing([]);
+      setBatchNote("可派送运单没加载出来，加载好了再点「匹配并勾选」。");
+      return;
+    }
+    setBatchNote("");
     const wanted = new Set(numbers);
     const matchedNumbers = new Set<string>();
     const matchedIds = new Set<string>();
@@ -158,6 +183,12 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setBatchMissing(numbers.filter((number) => !matchedNumbers.has(number)));
     setBatchInput(numbers.join(", "));
   };
+
+  useEffect(() => {
+    if (batchPending && !props.shipmentsLoading) matchBatchInput();
+    // 只看「拉完了」这一下；matchBatchInput 每次渲染都是新的，放进依赖会每次渲染都比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batchPending, props.shipmentsLoading]);
 
   const submitDispatch = async () => {
     if (dispatchPending.current) return;
@@ -606,6 +637,12 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                   </button>
                 </div>
               </label>
+              {batchPending && (
+                <SearchingState variant="inline" description="可派送运单还在加载，加载完自动匹配并勾选" className="lastmile-batch-searching" />
+              )}
+              {batchNote && (
+                <div className="lastmile-alert lastmile-alert--error"><strong>{batchNote}</strong></div>
+              )}
               {batchMissing.length > 0 && (
                 <div className="lastmile-alert lastmile-alert--error">
                   <strong>{batchMissing.length} 个运单号没找到，未加入：</strong>
@@ -647,8 +684,9 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               )}
 
               <div className="lastmile-picker-list">
-                {props.shipmentsLoading && props.lmShipments.length === 0 ? (
-                  <div className="lastmile-picker-state">正在加载可派送运单…</div>
+                {/* 还在拉（刚进来 / 点搜索框重拉）、这会儿又一张都对不上：查询中，不说「没有匹配」—— 拉完多半就有了（2026-12-25） */}
+                {props.shipmentsLoading && filteredShipments.length === 0 ? (
+                  <SearchingState variant="inline" center title={props.lmShipments.length === 0 ? "正在加载可派送运单" : "查询中"} className="lastmile-picker-state" />
                 ) : props.shipmentsError && props.lmShipments.length === 0 ? (
                   <div className="lastmile-picker-state lastmile-picker-state--error">{props.shipmentsError}</div>
                 ) : filteredShipments.length === 0 ? (
@@ -768,13 +806,16 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
           )}
 
           {props.ordersError && allGroups.length === 0 ? null : props.ordersLoading && props.lmOrderList.length === 0 ? (
-            <div className="lastmile-load-state"><strong>正在加载派送任务…</strong></div>
+            <SearchingState variant="inline" title="正在加载派送任务" className="lastmile-load-state" />
           ) : allGroups.length === 0 ? (
             <div className="lastmile-empty-state">
               <strong>还没有 WD 派送任务</strong>
               <span>先选择已进入泰国尾端阶段的运单，再创建第一张 WD。</span>
               <button type="button" className="lastmile-button lastmile-button--primary" style={{ background: "var(--ink)" }} onClick={() => setActiveView("create")}>创建 WD</button>
             </div>
+          ) : filteredGroups.length === 0 && props.ordersLoading ? (
+            // 正在刷新（点了「刷新」/ 刚切进来）、手上那份又搜不到：查询中，刷完再说有没有（2026-12-25）
+            <SearchingState variant="inline" title="查询中" className="lastmile-load-state" />
           ) : filteredGroups.length === 0 ? (
             <div className="lastmile-empty-state">
               <strong>没有匹配的 WD</strong>

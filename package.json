@@ -75,6 +75,7 @@
     "test:remove-customer-prices": "tsx scripts/test-remove-customer-prices.ts",
     "test:arrival-date-labels": "tsx scripts/test-arrival-date-labels.ts",
     "test:sign-photos-multi": "tsx scripts/test-sign-photos-multi.ts",
+    "test:search-loading": "tsx scripts/test-search-loading.ts",
     "test:container-customer-export": "tsx scripts/test-container-customer-export.ts",
     "test:container-customer-export-db": "tsx scripts/test-container-customer-export-db.ts",
     "test:customs-sheet": "tsx scripts/test-customs-sheet.ts",

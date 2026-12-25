@@ -5,6 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } fr
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { validateProductRows, packageCountForPayload, unnamedFilledRowIssue } from "../../modules/orders/productRowGuard";
 import EmptyStateCard from "../../modules/layout/EmptyStateCard";
+import SearchingState from "../../modules/layout/SearchingState";
 import Toast from "../../modules/layout/Toast";
 // 2026-08-31 收尾清理：formatCny 引入了但全文件没用过（历史遗留死 import），删掉
 import { sendAiMessage } from "../../services/ai-client";
@@ -1247,11 +1248,13 @@ export default function ClientHomePage() {
             {/* 手机上这句是底部一闪而过的小条（globals.css 手机那段），换一句就重新挂一次、重新闪；电脑上照旧 */}
             <div key={isPhone ? copyNotice : "notice"} className="shipment-copy-notice" role="status" aria-live="polite" aria-atomic="true">{copyNotice}</div>
 
+            {/* 2026-12-25 老板：搜运单时先显示「查询中」，别先冒「没搜到」再突然查到。
+                还没查到过：查询中（带动画）。点了「执行查询」/ 切了分组、结果还没回来（loading）、手上又是空的：
+                也是查询中 —— 原来这时候上一次的「无匹配订单」一直挂着，等新结果回来才突然变成有。 */}
             {!hasQueried ? (
-              <EmptyStateCard
-                title="正在加载订单"
-                description="已自动为你加载“全部订单”，你也可调整条件后点击“执行查询”。"
-              />
+              <SearchingState description={queryMode === "all" ? "正在为你加载“全部订单”，你也可调整条件后点击“执行查询”。" : "正在加载这一组运单，马上就好。"} />
+            ) : queriedOrders.length === 0 && loading ? (
+              <SearchingState description="正在按你的条件查，马上就好。" />
             ) : queriedOrders.length === 0 ? (
               <>
                 <EmptyStateCard title="无匹配订单" description="可调整查询条件后重新查询。" />
@@ -1267,7 +1270,8 @@ export default function ClientHomePage() {
               const totalPages = Math.max(1, Math.ceil(queriedOrders.length / pageSize));
               return (
                 <div className="shipment-results">
-                  <span className="shipment-results-meta" role="status" aria-live="polite">共 {queriedOrders.length} 条 · 第 {currentPage}/{totalPages} 页</span>
+                  {/* 手上有上一次的结果、新的还在查：照旧列着，后面跟一个「查询中」，别让人以为表里这些就是新结果（2026-12-25） */}
+                  <span className="shipment-results-meta" role="status" aria-live="polite">共 {queriedOrders.length} 条 · 第 {currentPage}/{totalPages} 页{loading ? <SearchingState variant="inline" as="span" live={false} /> : null}</span>
                   {exportPanel}
                   <nav className="shipment-pagination" aria-label="我的运单分页">
                     <button type="button" className="workbench-button" onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} disabled={currentPage <= 1}>上一页</button>
@@ -1400,9 +1404,8 @@ export default function ClientHomePage() {
               </table>
             </div>
             </>
-          ) : (
-            <EmptyStateCard title="无匹配订单" description="可调整查询条件后重新查询。" />
-          )}
+          ) : null /* 没查到过 / 查出来是空的 / 还没选分组：上面那块已经说了（查询中 / 无匹配订单 / 请先选择）。
+                      原来这里再放一张「无匹配订单」，跟上面叠着：刚打开页面「正在加载订单」底下就写着「无匹配订单」（2026-12-25） */}
         </>
 
       </section>

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import { formatBeijingTime } from "../../modules/staff/utils";
 import { useLiveRefresh } from "../../modules/realtime/useRealtime";
 import { createYieldGuard } from "../../modules/realtime/yield-guard";
+import SearchingState from "../../modules/layout/SearchingState";
 
 export const PREALERT_STATUS_ZH: Record<string, string> = {
   pending: "待签收",
@@ -103,7 +104,8 @@ export function Panel({ title, children, extra }: { title?: ReactNode; children:
   );
 }
 
-export function LoadState({ loading, error, onRetry }: { loading: boolean; error: string; onRetry?: () => void }) {
+/** searchingLabel：搜运单那种页面传「查询中」，加载时放带动画的「查询中」（2026-12-25 老板要）；别的页面不传，照旧一行「加载中…」 */
+export function LoadState({ loading, error, onRetry, searchingLabel }: { loading: boolean; error: string; onRetry?: () => void; searchingLabel?: string }) {
   if (error) {
     return (
       <div role="alert" style={{ padding: "12px 14px", borderRadius: 8, background: "var(--c-red-bg)", color: "var(--c-red-dark)", fontSize: 13, marginBottom: 12 }}>
@@ -112,6 +114,7 @@ export function LoadState({ loading, error, onRetry }: { loading: boolean; error
       </div>
     );
   }
+  if (loading && searchingLabel) return <SearchingState variant="inline" title={searchingLabel} className="agent-load-searching" />;
   if (loading) return <div style={{ padding: "12px 0", fontSize: 13, color: "var(--t-muted)" }}>加载中…</div>;
   return null;
 }

@@ -290,6 +290,11 @@ jobs:
       - name: Test multiple sign photos
         run: npm run test:sign-photos-multi
 
+      # 搜运单时先显示「查询中」（2026-12-25 老板：别先冒「没搜到」再突然查到，最好加个动画）：「查询中」组件和样式（晚 0.2 秒、减少动态效果不动）；
+      # 客服对话选运单、尾端派送（搜可派送运单 / 粘贴单号等拉完再比 / 派送任务）、代理端加载真跑；员工 / 管理员 / 客户运单列表、装柜选运单、预装清单的先后顺序。不连库。
+      - name: Test searching state
+        run: npm run test:search-loading
+
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
         run: npm run test:container-customer-export

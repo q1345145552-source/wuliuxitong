@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isOriginTransferStatus, TRANSFER_LOCKED_MESSAGE } from "../../../../../../packages/shared-types/shipment-status";
 import { isLoadingMode, loadingModeName as MODE_ZH, loadingModeProblem, requiresLoadingCheck } from "../../../../../../packages/shared-types/loading-mode";
 import Toast from "../../../modules/layout/Toast";
+import SearchingState from "../../../modules/layout/SearchingState";
 import { getOptionalSession } from "../../../auth/auth-session";
 import { openShipmentTrack } from "../../../modules/shipment/ShipmentTrackModal";
 import { createRequestGate } from "../../../modules/shared/request-gate";
@@ -302,11 +303,17 @@ export default function StaffContainerLoadingPage() {
      （/staff/loading-manifests/shipment-map，结果口径一样：同一票在几个柜里取最早建的那个柜）。
      加了序号：操作完的刷新和有变化时的重拉同时在路上，晚到的旧结果不许盖新的（Codex 复查）。 */
   const shipmentListSeqRef = useRef(0);
+  /* 下面「选运单」那块拉到过没有（2026-12-25 老板：搜运单时先显示「查询中」，别先冒「没有」再突然查到）：
+     运单要翻好几页才拉完，原来没拉完就写「暂无匹配运单」，员工这时候搜单号像是搜不到。第一次就没拉下来写清楚、给个重试 */
+  const [shipmentsReady, setShipmentsReady] = useState(false);
+  const [shipmentsLoadFailed, setShipmentsLoadFailed] = useState(false);
   const loadShipmentList = async () => {
     const seq = ++shipmentListSeqRef.current;
     const [shipments, map] = await Promise.all([fetchStaffShipments(), fetchLoadingShipmentMap()]);
     if (seq !== shipmentListSeqRef.current) return;
     setAllShipments(shipments.map(s => s.loadingTransportMode == null ? s : { ...s, transportMode: s.loadingTransportMode }));
+    setShipmentsReady(true);
+    setShipmentsLoadFailed(false);
     const mapping: Record<string, string> = {};
     const byParent: Record<string, Array<{ shipmentId: string; trackingNo: string; packageCount: number | null; manifestNo: string }>> = {};
     for (const row of map) {
@@ -322,8 +329,12 @@ export default function StaffContainerLoadingPage() {
 
   // 加载运单列表 + 已装柜信息
   useEffect(() => {
-    loadShipmentList().catch(() => {});
+    loadShipmentList().catch(() => setShipmentsLoadFailed(true));
   }, []);
+  const retryShipmentList = () => {
+    setShipmentsLoadFailed(false);
+    loadShipmentList().catch(() => setShipmentsLoadFailed(true));
+  };
 
   // 筛选运单
   const filteredShipments = useMemo(() => {
@@ -1314,7 +1325,17 @@ export default function StaffContainerLoadingPage() {
               )}
 
               <div style={{ maxHeight: 300, overflow: "auto", border: "1px solid var(--s-cool-2)", borderRadius: 6 }}>
-                {filteredShipments.length === 0 ? (
+                {!shipmentsReady ? (
+                  shipmentsLoadFailed ? (
+                    <p role="alert" style={{ padding: 16, color: "var(--c-red-deep)", fontSize: 13, textAlign: "center" }}>
+                      {t("clShipListFailed")}
+                      <button type="button" onClick={retryShipmentList}
+                        style={{ marginLeft: 8, border: "1px solid var(--l-strong)", borderRadius: 4, padding: "2px 10px", fontSize: 12, background: "var(--white)", color: "var(--c-blue)", cursor: "pointer" }}>
+                        {t("clRetry")}
+                      </button>
+                    </p>
+                  ) : <SearchingState variant="inline" center title={t("clSearching")} className="cl-ship-searching" />
+                ) : filteredShipments.length === 0 ? (
                   <p style={{ padding: 16, color: "var(--t-strong)", fontSize: 13, textAlign: "center" }}>{t("clNoMatch")}</p>
                 ) : filteredShipments.map((s) => {
                     const alreadyIn = existingShipmentIds.has(s.id);

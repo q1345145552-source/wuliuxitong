@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { fetchChatRefs, type ChatRefList, type ChatRefOption, type ChatScope } from "../../services/cs-chat-api";
 import { CLIENT_STATUS_ZH_OVERRIDES, shipmentStatusZh } from "../shipment/shipment-status";
 import { createRequestGate } from "../shared/request-gate";
+import SearchingState from "../layout/SearchingState";
 
 export type PickedRef = { type: "shipment" | "fcl"; id: string; no: string; title: string | null };
 
@@ -24,22 +25,23 @@ const SEARCH_DEBOUNCE_MS = 300;
 export default function ChatRefPicker(props: { scope: ChatScope; onPick: (ref: PickedRef) => void; onClose: () => void }) {
   const { scope, onPick, onClose } = props;
   const [q, setQ] = useState("");
-  const [data, setData] = useState<ChatRefList | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  /* 最近一次问回来的（取到了 / 没取到）连同它是按哪个词问的（2026-12-25 老板：搜运单时先显示「查询中」，别先冒「没搜到」再突然查到）。
+     原来打了新词、新结果还没回来时，下面照旧摆着上一个词的结果；上一个词恰好没搜到，就一直写着「没搜到」，等回来才突然冒出单子。
+     现在框里的词跟这份对不上 = 新的还在路上（停手 0.3 秒 + 问后端），只显示「查询中」 */
+  const [result, setResult] = useState<{ q: string; data: ChatRefList | null; error: string } | null>(null);
   const gate = useRef(createRequestGate()).current;
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const forClient = scope.kind === "client";
+  /** 框里这个词的结果回来了（取到或没取到）；没回来就是「查询中」 */
+  const settled = result !== null && result.q === q;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const ticket = gate.begin();
-      setLoading(true);
       fetchChatRefs(scopeRef.current, q)
-        .then((d) => { if (gate.isCurrent(ticket)) { setData(d); setError(""); } })
-        .catch((e: unknown) => { if (gate.isCurrent(ticket)) setError(e instanceof Error ? e.message : "单子没取到"); })
-        .finally(() => { if (gate.isCurrent(ticket)) setLoading(false); });
+        .then((d) => { if (gate.isCurrent(ticket)) setResult({ q, data: d, error: "" }); })
+        .catch((e: unknown) => { if (gate.isCurrent(ticket)) setResult({ q, data: null, error: e instanceof Error ? e.message : "单子没取到" }); });
     }, q ? SEARCH_DEBOUNCE_MS : 0);
     return () => window.clearTimeout(timer);
   }, [q, gate]);
@@ -78,12 +80,12 @@ export default function ChatRefPicker(props: { scope: ChatScope; onPick: (ref: P
         </button>
       </div>
       <div style={{ overflowY: "auto", minHeight: 0 }}>
-        {error ? <div role="alert" style={{ padding: 10, fontSize: 12, color: "var(--c-red-deep)" }}>单子没取到：{error}</div> : null}
-        {!data && loading ? <div style={{ padding: 10, fontSize: 12, color: "var(--t-faint)" }}>加载中…</div> : null}
-        {data ? (
+        {!settled ? <SearchingState variant="inline" title={q.trim() ? "查询中" : "加载中"} className="cs-ref-picker-searching" /> : null}
+        {settled && result.error ? <div role="alert" style={{ padding: 10, fontSize: 12, color: "var(--c-red-deep)" }}>单子没取到：{result.error}</div> : null}
+        {settled && result.data ? (
           <>
-            {section("运单", "shipment", data.shipments, data.shipmentsTruncated)}
-            {section("整柜", "fcl", data.fcl, data.fclTruncated)}
+            {section("运单", "shipment", result.data.shipments, result.data.shipmentsTruncated)}
+            {section("整柜", "fcl", result.data.fcl, result.data.fclTruncated)}
           </>
         ) : null}
       </div>

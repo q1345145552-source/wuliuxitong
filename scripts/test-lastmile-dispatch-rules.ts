@@ -162,6 +162,8 @@ function workspaceFixture(orderRows: Row[], replies: Array<{status:number;data?:
         try{reader.readAsDataURL(file);}catch(e){reject(e);}
       })};
       if(name.endsWith("shared-types/sign-photos"))return load(path.resolve(path.dirname(file),name+".ts"));
+      // 「查询中」（2026-12-25）：用真组件（没有别的依赖）
+      if(name.endsWith("layout/SearchingState"))return load(path.resolve(path.dirname(file),name+".tsx"));
       throw Error(`Unstubbed workspace import ${name}`);
     },mod,mod.exports);return mod.exports;
   }

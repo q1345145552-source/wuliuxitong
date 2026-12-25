@@ -13,6 +13,7 @@ import { getOptionalSession, type AuthSession } from "../../auth/auth-session";
 import AdminOperationsOverview from "../../components/admin/AdminOperationsOverview";
 import { validateProductRows, packageCountForPayload, unnamedFilledRowIssue } from "../../modules/orders/productRowGuard";
 import EmptyStateCard from "../../modules/layout/EmptyStateCard";
+import SearchingState from "../../modules/layout/SearchingState";
 import Toast from "../../modules/layout/Toast";
 import ShipmentSearch from "../../modules/shipment/ShipmentSearch";
 import { openPrintLabel } from "../../modules/shipment/ShipmentPrintLabel";
@@ -2203,7 +2204,13 @@ export default function AdminHomePage() {
           <p className="shipment-scroll-hint" id="admin-order-scroll-hint">宽表可左右滚动查看完整列；产品超过 3 项时，在产品明细区域上下滚动。调整查询条件会清空勾选并回到第 1 页。</p>
           {/* 手机上这句是底部一闪而过的小条（globals.css 手机那段），换一句就重新挂一次、重新闪；电脑上照旧 */}
           <div key={isPhone ? orderCopyNotice : "notice"} className="shipment-copy-notice" role="status" aria-live="polite" aria-atomic="true">{orderCopyNotice}</div>
-        {orderList.length === 0 ? (
+        {/* 列表还没拉到过（2026-12-25 老板：搜运单时先显示「查询中」，别先冒「没有」再突然查到）：原来这时候就写「暂无运单数据」。
+            没拉下来加载器会自己再试（order-list-loader.ts），这里写清楚，不说「暂无」 */}
+        {!ordersLoaded ? (
+          ordersError
+            ? <EmptyStateCard title="运单列表没拉下来" description="稍后会自动重试，也可以刷新一下页面。" />
+            : <SearchingState description="运单还在加载，加载完马上显示结果。" />
+        ) : orderList.length === 0 ? (
           <EmptyStateCard title="暂无运单数据" description="创建订单或刷新后，这里会展示运单记录。" />
         ) : filteredOrderList.length === 0 ? (
           <EmptyStateCard title="没有匹配结果" description="请调整查询条件，或点击「清空条件」重新查看全部运单。" />

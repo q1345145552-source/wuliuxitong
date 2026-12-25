@@ -2,6 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Toast from "../../modules/layout/Toast";
+import SearchingState from "../../modules/layout/SearchingState";
 import { useIsPhone } from "../../modules/layout/useIsPhone";
 import { useLiveRefresh } from "../../modules/realtime/useRealtime";
 import { createQueryGate, createRequestGate } from "../../modules/shared/request-gate";
@@ -69,15 +70,21 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   const [list, setList] = useState<PreloadListItem[]>([]);
   const [total, setTotal] = useState(0);
   const [listError, setListError] = useState("");
+  /* 屏上这份清单是按哪组条件查的（2026-12-25 老板：搜运单时先显示「查询中」，别先冒「没有」再突然查到）：
+     刚打开、点了状态按钮或搜索，新条件的还没回来时，原来照旧摆着上一组的（一开始是空的，就写「还没有预装中的清单」「没有符合条件的清单」）。
+     现在跟现在的条件对不上就只显示「查询中」；没取到时上面有报错，不再一直写查询中 */
+  const [shownFilter, setShownFilter] = useState<Filter | null>(null);
   const listGate = useRef(createQueryGate<Filter>()).current;
   const loadList = useCallback(async (silent = false) => {
     const cond = filterRef.current;
     const ticket = listGate.begin(cond);
+    if (!silent) setListError(""); // 换了条件重查：上一组条件的报错收起来，免得挡住「查询中」
     try {
       const data = await fetchPreloads(cond.status, cond.q);
       if (!listGate.accept(ticket, filterRef.current)) return;
       setList(data.items);
       setTotal(data.total);
+      setShownFilter(cond);
       setListError("");
     } catch (e) {
       if (!silent && filterRef.current === cond) setListError(errNow(e, "plListFailed"));
@@ -125,6 +132,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
   const [candQuery, setCandQuery] = useState("");
   const [cands, setCands] = useState<{ items: PreloadCandidate[]; truncated: boolean; limit: number } | null>(null);
   const [candError, setCandError] = useState("");
+  /** 员工点了「找能放的运单」/ 回车、结果还没回来：只显示「查询中」（2026-12-25）。放完 / 移出后照同样条件悄悄重查不算，不闪 */
+  const [candSearching, setCandSearching] = useState(false);
   const [picked, setPicked] = useState<Record<string, string>>({});
   const candGate = useRef(createRequestGate()).current;
   /** 「能放的运单」现在有没有展开、按什么搜的：放完 / 移出 / 改箱数后照同样的条件重查一次，「这张已放」「最多能放」跟着变 */
@@ -145,7 +154,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     setSelectedId(id);
     setDetail(null);
     setDetailError("");
-    setPaste(""); setResults(null); setCandQuery(""); setCands(null); setCandError(""); setPicked({});
+    setPaste(""); setResults(null); setCandQuery(""); setCands(null); setCandError(""); setCandSearching(false); setPicked({});
     candShownRef.current = null;
     candGate.begin(); // 领一个新号：之前发出去的候选请求晚到也用不上了
     setPieceDrafts({}); setNoteDraft(null); setActionError(""); setConfirmArmed(false); setCancelArmed(false); setConfirmed(null);
@@ -198,7 +207,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
       void loadList(true);
       if (viewRef.current.id === id && viewRef.current.seq === seq) {
         void loadDetail(id, seq);
-        if (candShownRef.current?.id === id) void loadCands(candShownRef.current.q);
+        if (candShownRef.current?.id === id) void loadCands(candShownRef.current.q, true);
       }
     }
   };
@@ -228,11 +237,13 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     setAdding(false);
   };
 
-  const loadCands = async (query = candQuery) => {
+  /** quiet：放完 / 移出 / 改箱数后照同样条件重查，不显示「查询中」（表格原地刷新） */
+  const loadCands = async (query = candQuery, quiet = false) => {
     const { id, seq } = viewRef.current;
     if (!id) return;
     const ticket = candGate.begin();
     setCandError("");
+    setCandSearching(!quiet);
     const mine = () => candGate.isCurrent(ticket) && viewRef.current.id === id && viewRef.current.seq === seq;
     try {
       const data = await fetchPreloadCandidates(id, query);
@@ -242,6 +253,8 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
     } catch (e) {
       if (!mine()) return;
       setCandError(errNow(e, "plCandFailed"));
+    } finally {
+      if (mine()) setCandSearching(false);
     }
   };
 
@@ -298,7 +311,10 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
 
       <div className={s.grid} data-phone-view={isPhone ? (phoneDetail ? "detail" : "list") : undefined}>
         <div className={s.list}>
-          {list.length === 0 ? (
+          {/* 屏上这份不是现在这组条件的：还在查就「查询中」；没取到（上面有报错）就先空着，不拿上一组的冒充、也不说「没有」 */}
+          {shownFilter !== filter ? (
+            listError ? null : <SearchingState variant="inline" center title={t("plSearching")} className={s.empty} />
+          ) : list.length === 0 ? (
             <p className={s.empty}>{filter.q ? t("plNoMatch") : filter.status === "open" ? t("plNoOpen") : t("plNone")}</p>
           ) : list.map((p) => (
             <button key={p.id} type="button" className={p.id === selectedId ? s.rowOn : s.row} style={p.id === selectedId ? PICKED : WHITE} onClick={() => select(p.id)}>
@@ -515,7 +531,7 @@ export default function ContainerPreloads({ isAdmin }: { isAdmin: boolean }) {
                   </div>
                   {pickedBad.length > 0 && <p className={s.error}>{t("plPickedBad", { list: pickedBad.join(t("plListComma")) })}</p>}
                   {candError && <p className={s.error} role="alert">{candError}</p>}
-                  {cands && (
+                  {candSearching ? <SearchingState variant="inline" title={t("plSearching")} className={s.hint} /> : cands && (
                     cands.items.length === 0 ? <p className={s.hint}>{t("plNoCands")}</p> : (
                       <>
                         <p className={s.hint}>
