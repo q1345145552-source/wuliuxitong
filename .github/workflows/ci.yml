@@ -295,8 +295,8 @@ jobs:
       - name: Test searching state
         run: npm run test:search-loading
 
-      # 没分柜的货不显示 -1（2026-12-26 老板「不应该只有分柜的才有-1这种吗」→ 方案一第一批：客户看的）：规矩只写一份（一张子单 + 原单 0 件 + 原单不在柜里）、
-      # 后台一页一起查家底、推送正文（查不出来照发）、轨迹弹窗合成一页（真组件渲染）、手机端详情、签收单中文页、客户网页 / 导出筛选搜 -1。不连库。
+      # 没分柜的货不显示 -1（2026-12-26 老板「不应该只有分柜的才有-1这种吗」→ 方案一第一批：客户看的）：规矩只写一份（packages/shared-types/display-tracking-no.ts 五条）、
+      # 后台一句查完家底、推送正文（查不出来照发）、轨迹弹窗合成一页（真组件渲染）、手机端详情（真组件：退回去还是换页）、签收单中文页、客户网页 / 导出筛选 / 客服对话搜 -1。不连库。
       - name: Test child number display
         run: npm run test:child-no-display
 
@@ -1049,7 +1049,8 @@ jobs:
         run: bash .github/scripts/run-db-test.sh test:syscheck-0929-db
       - name: Test number_sequences migration file (real DB)
         run: bash .github/scripts/run-db-test.sh test:migration-number-seq-db
-      # 同上连库那一半：真库上的家底查询、客户 / 员工轨迹、通知、客户订单子单号、客服对话选运单、两个签收单接口；真装柜真卸柜后显示号跟着变；挂错订单的脏子单带不出别人的单
+      # 同上连库那一半：真库上的家底查询、客户 / 员工 / 代理轨迹、通知、客户订单子单号、客服对话选运单（排序、照字面、截断）、两个签收单接口；
+      # 真装柜真卸柜后显示号跟着变；挂错订单 / 同客户不同订单的脏子单、多级、旧柜号都照旧显示子单号，带不出别人的单
       - name: Test child number display (real DB)
         run: bash .github/scripts/run-db-test.sh test:child-no-display-db
 

@@ -26,13 +26,14 @@ export function ShipmentCard({ shipment, link = true }: { shipment: ChatRef; lin
 export function ShipmentPicker({ close, select }: { close: () => void; select: (shipment: ChatRef) => void }) {
   const { t } = useLanguage();
   const [query, setQuery] = useState("");
-  const [result, setResult] = useState<{ shipments: ChatRef[]; shipmentsTruncated: boolean } | null>(null);
+  // shipmentMatchesTruncated (2026-12-26): too many shipment numbers matched a short search; older backends omit it
+  const [result, setResult] = useState<{ shipments: ChatRef[]; shipmentsTruncated: boolean; shipmentMatchesTruncated?: boolean } | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void requestMobileApi<{ shipments: Omit<ChatRef, "type">[]; shipmentsTruncated: boolean }>(`/client/chat/refs?q=${encodeURIComponent(query.trim())}`, { signal: controller.signal })
+      void requestMobileApi<{ shipments: Omit<ChatRef, "type">[]; shipmentsTruncated: boolean; shipmentMatchesTruncated?: boolean }>(`/client/chat/refs?q=${encodeURIComponent(query.trim())}`, { signal: controller.signal })
         .then(data => { if (!controller.signal.aborted) setResult({ ...data, shipments: data.shipments.map(item => ({ ...item, type: "shipment" })) }); })
         .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     }, 250);
@@ -44,7 +45,7 @@ export function ShipmentPicker({ close, select }: { close: () => void; select: (
     <input id="chat-shipment-search" type="search" maxLength={50} value={query} onChange={event => { setQuery(event.target.value); setResult(null); setFailed(false); }} />
     {failed ? <p role="alert">{t("chatConnection")} <button type="button" onClick={() => { setFailed(false); setResult(null); setAttempt(value => value + 1); }}>{t("retry")}</button></p> : !result ? <p role="status">{t("chatLoading")}</p> : <>
       {!result.shipments.length && <p>{t("chatRefEmpty")}</p>}
-      {result.shipmentsTruncated && <p>{t("chatRefTruncated")}</p>}
+      {result.shipmentMatchesTruncated === true ? <p>{t("chatRefTooMany")}</p> : result.shipmentsTruncated && <p>{t("chatRefTruncated")}</p>}
       {result.shipments.map(item => <button className={s.pickShipment} key={item.id} type="button" onClick={() => select(item)}><ShipmentCard shipment={item} link={false} /></button>)}
     </>}
   </ChatDialog>;

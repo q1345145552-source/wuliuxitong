@@ -5,14 +5,15 @@
  * 第一批只改客户看的：物流轨迹弹窗、手机端运单详情、手机端通知、手机推送、客户签收单中文页、客户网页搜 -1、客服对话选运单搜 -1。
  *
  * 盯住这几件事（每条都是「改回老写法就红」）：
- *  A 规矩只在一个地方：一张子单 + 原单 0 件 + 原单不在柜里 → 显示原单号；别的照旧；认父子只看原单号字段，不按「-数字」猜
- *  B 后台取家底：一页一起查（固定两次）、只取要用的几样、按公司、查不到照旧
+ *  A 规矩只在一个地方（packages/shared-types/display-tracking-no.ts 的五条：一张子单、原单 0 件、原单不在柜里、同一张订单、子单下面没有子单）
+ *    → 显示原单号；别的照旧；认父子只看原单号字段，不按「-数字」猜
+ *  B 后台取家底：一页一句查完（同一个时刻的数据）、只取要用的几样、按公司、查不到照旧
  *  C 推送：正文写显示号、点开地址照旧；查显示号出错照样发
- *  D 轨迹弹窗：没分柜合成一页、派送信息搬过来、不出现 -1；真分柜和老后端照旧分页签
- *  E 手机端详情：没分柜的原单页带上派送信息、不列「子运单」；打开没分柜的子单跳回原单页
+ *  D 轨迹弹窗：没分柜合成一页、派送信息搬过来、不出现 -1、件数还在；真分柜和老后端照旧分页签
+ *  E 手机端详情：没分柜的原单页带上派送信息（状态时间同一张）、不列「子运单」；打开没分柜的子单换到原单页（真组件：从原单点进来的退回去，别的换页）
  *  F 签收单：中文页单号印显示号；柜子派送清单（第二批）照旧印子单号
  *  G 客户网页「运单号」框、导出筛选：输 -1 也能找到原单那一行；员工端（第二批）照旧
- *  H 几个接口确实下发了显示号 / 子单号（连库真跑见 test-child-no-display-db.ts）
+ *  H 几个接口确实下发了显示号 / 子单号；客服对话选运单照字面搜、子单找到的原单排最前（连库真跑见 test-child-no-display-db.ts）
  */
 process.env.DATABASE_URL = "postgresql://blocked:blocked@127.0.0.1:1/never?connect_timeout=1";
 process.env.NODE_ENV = "test";
@@ -27,7 +28,7 @@ import { displayTrackingNoOf, isWholeSingleChildFamily, type DisplayNoFamily } f
 import { displayNoFrom, loadDisplayFamilies, loadDisplayTrackingNos } from "../apps/api/src/modules/shipments/display-tracking-no";
 import { buildShipmentStepPush } from "../apps/api/src/modules/push-devices/shipment-status-push";
 import { buildLastmileTemplateWorkbook, expandTemplateLines, type LastmileExportData } from "../apps/web/src/modules/lastmile/exportDispatchWorkbooks";
-import { fetchMobileTracking } from "../apps/web/src/app/m/tracking-data";
+import { backToParent, fetchMobileTracking, wholeChildRedirect } from "../apps/web/src/app/m/tracking-data";
 import { saveCustomerSession } from "../apps/web/src/app/m/customer-session";
 
 const ROOT = path.resolve(__dirname, "..");
@@ -63,7 +64,7 @@ async function check(name: string, body: () => void | Promise<void>): Promise<vo
 }
 
 /* ─────────── 假数据库：只认家底那一句查询（按那句 SQL 的意思在假数据上算） ─────────── */
-type ShipRow = { trackingNo: string; parentTrackingNo: string | null; packageCount: number | null; companyId?: string; items?: number; orderId?: string };
+type ShipRow = { trackingNo: string; parentTrackingNo: string | null; packageCount: number | null; companyId?: string; items?: number; orderId?: string; containerNo?: string | null };
 function fakeDb(rows: ShipRow[]) {
   const calls: Array<{ sql: string; values: any[] }> = [];
   const co = (r: ShipRow) => r.companyId ?? "co";
@@ -78,7 +79,8 @@ function fakeDb(rows: ShipRow[]) {
       const parents: string[] = values[1]?.values ?? [];
       const out: Array<Record<string, unknown>> = [];
       for (const p of rows.filter((r) => co(r) === companyId && r.parentTrackingNo === null && parents.includes(r.trackingNo))) {
-        const base = { parent_tracking_no: p.trackingNo, parent_package_count: p.packageCount, parent_order_id: orderOf(p), parent_in_container: (p.items ?? 0) > 0 };
+        const base = { parent_tracking_no: p.trackingNo, parent_package_count: p.packageCount, parent_order_id: orderOf(p),
+          parent_in_container: (p.items ?? 0) > 0 || (p.containerNo ?? "").trim() !== "" };
         const kids = rows.filter((c) => co(c) === co(p) && c.parentTrackingNo === p.trackingNo);
         if (kids.length === 0) out.push({ ...base, child_tracking_no: null, child_order_id: null, child_has_children: null });
         for (const c of kids) {
@@ -89,6 +91,55 @@ function fakeDb(rows: ShipRow[]) {
       return out;
     },
   };
+}
+
+/* ─────────── 真跑页面组件：最小 hooks 运行时（照 test-search-loading.ts） ─────────── */
+type Rec = { value?: any; deps?: any[]; cleanup?: any };
+function createRuntime() {
+  let hooks: Rec[] = []; let cursor = 0; let effects: Array<() => void> = []; let dirty = false;
+  const same = (a?: any[], b?: any[]) => !!a && !!b && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+  const react: any = {
+    useState(init: any) {
+      const i = cursor++; if (!(i in hooks)) hooks[i] = { value: typeof init === "function" ? init() : init };
+      const rec = hooks[i];
+      return [rec.value, (v: any) => { const next = typeof v === "function" ? v(rec.value) : v; if (Object.is(next, rec.value)) return; rec.value = next; dirty = true; }];
+    },
+    useRef(v: any) { const i = cursor++; if (!(i in hooks)) hooks[i] = { value: { current: v } }; return hooks[i].value; },
+    useEffect(fn: () => any, deps?: any[]) {
+      const i = cursor++; const rec = hooks[i];
+      if (rec && deps && same(rec.deps, deps)) return;
+      if (!rec) hooks[i] = { deps }; else rec.deps = deps;
+      effects.push(() => { const r = hooks[i]; if (typeof r.cleanup === "function") r.cleanup(); r.cleanup = fn(); });
+    },
+  };
+  function mount(Component: (p: any) => any) {
+    hooks = []; let tree: any = null;
+    const once = () => { cursor = 0; dirty = false; effects = []; tree = Component({}); const run = effects; effects = []; run.forEach((e) => e()); };
+    const flush = () => { let n = 0; do { once(); if (++n > 30) throw new Error("一直在重画，停不下来"); } while (dirty); };
+    flush();
+    const all = (node: any): any[] => (Array.isArray(node) ? node.flatMap(all) : node && typeof node === "object" ? [node, ...all(node.props?.children)] : []);
+    return {
+      flush,
+      nodes: () => all(tree),
+      async settle() { for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r)); flush(); },
+    };
+  }
+  return { react, mount };
+}
+/** 把手机端详情页装进 vm：它 import 的东西全换成桩（stubs 按 import 写的字符串认） */
+function loadPage(react: any, stubs: Record<string, any>) {
+  const file = path.resolve(ROOT, "apps/web/src/app/m/orders/[id]/page.tsx");
+  const code = ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
+  const jsx = (type: any, props: any, key?: any) => ({ type, props: props ?? {}, key });
+  const mod = { exports: {} as any };
+  const ctx = vm.createContext({ console, Error, Promise, Map, Set, JSON, Object, Array, String, Number, Boolean, RegExp, encodeURIComponent, AbortController });
+  vm.runInContext(`(function(require,module,exports){${code}\n})`, ctx, { filename: file })((name: string) => {
+    if (name === "react") return react;
+    if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
+    if (name in stubs) return stubs[name];
+    throw new Error(`没备桩的 import：${name}`);
+  }, mod, mod.exports);
+  return mod.exports.default;
 }
 
 async function main(): Promise<void> {
@@ -135,7 +186,7 @@ async function main(): Promise<void> {
       assert.doesNotMatch(read(rel), guess, `${rel} 里有按「-数字」猜父子的写法`);
     }
   });
-  await check("A6 规矩只写一份：显示原单号的三条只在共享文件里出现，前端只认后端下发的 displayTrackingNo", () => {
+  await check("A6 规矩只写一份：显示原单号的那几条只在共享文件里出现，前端只认后端下发的 displayTrackingNo", () => {
     const rule = /childCount\s*===\s*1/;
     assert.match(read("packages/shared-types/display-tracking-no.ts"), rule);
     for (const rel of ["apps/web/src/modules/shipment/ShipmentTrackModal.tsx", "apps/web/src/app/m/tracking-data.ts", "apps/web/src/modules/lastmile/exportDispatchWorkbooks.ts",
@@ -161,6 +212,8 @@ async function main(): Promise<void> {
     { trackingNo: "M-1-1", parentTrackingNo: "M-1", packageCount: 1 },
     // 历史脏数据（线上 0 张）：D 名下唯一一张子单 D-9 挂在别的订单上
     { trackingNo: "D", parentTrackingNo: null, packageCount: 0 }, { trackingNo: "D-9", parentTrackingNo: "D", packageCount: 1, orderId: "o_somebody_else" },
+    // 原单只填了旧的「柜号」那一格（没有装柜记录）：也算在柜里
+    { trackingNo: "K", parentTrackingNo: null, packageCount: 0, containerNo: "OLD123" }, { trackingNo: "K-1", parentTrackingNo: "K", packageCount: 5 },
     { trackingNo: "P", parentTrackingNo: null, packageCount: 3 },
   ];
   await check("B1 混着原单、没分柜、真分柜、剩货、件数没记、原单在柜、原单号带横杠、多级、挂错订单的脏子单：各显示各的", async () => {
@@ -169,7 +222,7 @@ async function main(): Promise<void> {
     const shown = await loadDisplayTrackingNos(db, "co", all);
     const want: Record<string, string> = {
       W: "W", "W-1": "W", S: "S", "S-1": "S-1", "S-2": "S-2", L: "L", "L-1": "L-1", N: "N", "N-1": "N-1", C: "C", "C-1": "C-1",
-      "JL-3053": "JL-3053", "JL-3053-1": "JL-3053", M: "M", "M-1": "M-1", "M-1-1": "M-1-1", D: "D", "D-9": "D-9", P: "P",
+      "JL-3053": "JL-3053", "JL-3053-1": "JL-3053", M: "M", "M-1": "M-1", "M-1-1": "M-1-1", D: "D", "D-9": "D-9", K: "K", "K-1": "K-1", P: "P",
     };
     assert.deepEqual(Object.fromEntries(shown), want);
   });
@@ -185,7 +238,10 @@ async function main(): Promise<void> {
     assert.match(sql, /p\.order_id AS parent_order_id/);
     assert.match(sql, /c\.order_id AS child_order_id/);
     // 原单号去重：W 出现两次也只问一次
-    assert.deepEqual([...values[1].values].sort(), ["C", "D", "JL-3053", "L", "M", "M-1", "N", "S", "W"]);
+    assert.deepEqual([...values[1].values].sort(), ["C", "D", "JL-3053", "K", "L", "M", "M-1", "N", "S", "W"]);
+    // 原单在柜里：装柜记录，或者旧的「柜号」那一格填了（柜号只拿来判断填没填，不拿回来）
+    assert.match(sql, /\(NULLIF\(btrim\(p\.container_no\), ''\) IS NOT NULL\s+OR EXISTS \(SELECT 1 FROM shipment_container_items AS i WHERE i\.shipment_id = p\.id\)\) AS parent_in_container/);
+    assert.equal((sql.match(/container_no/g) ?? []).length, 1, "柜号只出现在判断里");
     // 源码里只有这一句，不再分两句查
     const src = read("apps/api/src/modules/shipments/display-tracking-no.ts");
     assert.equal((src.match(/\$queryRaw/g) ?? []).length, 1);
@@ -401,7 +457,7 @@ async function main(): Promise<void> {
       assert.equal(got.lastmile, null, "原单自己没有派送单，就不显示派送那块");
     }
   });
-  await check("E4 打开没分柜的子单：显示号是原单号 → 详情页换到原单页（老链接才会到这）", async () => {
+  await check("E4 打开没分柜的子单：取回来的显示号是原单号、原单号也带着", async () => {
     trackBody = {
       "P-1": { ...mobileWhole(), trackingNo: "P-1", displayTrackingNo: "P", children: [], lastmile: { status: "SIGNED" } },
       P: mobileWhole(),
@@ -409,11 +465,106 @@ async function main(): Promise<void> {
     const got = await fetchMobileTracking("P-1", signal);
     assert.equal(got.parentTrackingNo, "P");
     assert.equal(got.displayTrackingNo, "P");
+  });
+  await check("E5 换到原单页的判断（纯函数）：只有这一页是从这张原单「子运单」点进来的才退回去，别的都换页；不是没分柜的子单不换", () => {
+    const whole = { parentTrackingNo: "P", displayTrackingNo: "P" };
+    assert.deepEqual(wholeChildRedirect(whole, "P"), { to: "P", back: true });
+    assert.deepEqual(wholeChildRedirect(whole, null), { to: "P", back: false });
+    assert.deepEqual(wholeChildRedirect(whole, "Q"), { to: "P", back: false });
+    assert.equal(wholeChildRedirect({ parentTrackingNo: "P", displayTrackingNo: "P-1" }, "P"), null, "真分柜的子单不换");
+    assert.equal(wholeChildRedirect({ parentTrackingNo: null, displayTrackingNo: "P" }, "P"), null, "原单自己不换");
+    assert.equal(wholeChildRedirect({ parentTrackingNo: "P" }, "P"), null, "老后台不给显示号不换");
+    assert.equal(backToParent("P", "P"), true);
+    assert.equal(backToParent("P", null), false);
+    assert.equal(backToParent("P", "Q"), false);
+  });
+
+  // 真挂手机端详情页：路由、全局的「从哪张原单点进来」、取数据都换成桩，看它退回去还是换页
+  function pageHarness() {
+    const rt = createRuntime();
+    const demo = { parentEntry: null as string | null };
+    const calls: string[] = [];
+    let current: Record<string, unknown> = {};
+    let refresh: ((signal: AbortSignal, silent: boolean) => Promise<void>) | null = null;
+    const router = { back: () => calls.push("back"), replace: (to: string) => calls.push(`replace ${to}`) };
+    const route = { id: "P-1" };
+    // 跟真的一样是同一个函数（页面拿它当取数据 effect 的依赖，每次换新的就会一直重拉、一直转圈）
+    const setCache = () => {};
+    const Page = loadPage(rt.react, {
+      "next/link": { __esModule: true, default: (props: any) => ({ type: "a", props }) },
+      "next/navigation": { useParams: () => route, useRouter: () => router },
+      "../../demo-state": { useDemoState: () => ({ parentEntry: demo.parentEntry, setParentEntry: (v: string | null) => { demo.parentEntry = v; }, list: { filter: "all" } }) },
+      "../../language-provider": { useLanguage: () => ({ t: (k: string) => k }) },
+      "../../mobile-shell": { navigateWithTransition: (_dir: string, go: () => void) => go() },
+      "../../../../modules/shipment/watch-tracking": { watchTracking: (fn: any) => { refresh = fn; void fn(new AbortController().signal, false); return () => {}; } },
+      "../../chat": { watchChatForeground: () => () => {} },
+      "../../mobile-api": { MobileApiError: class extends Error {} },
+      "../../orders-data": { mobileUnitKey: () => "unitBox" },
+      "../../orders-state": { useOrdersState: () => ({ setCache }), emptyOrdersCache: () => ({}) },
+      "../../../../../../../packages/shared-types/shipment-status": { classifyStatusGroup: () => "transit" },
+      "../../prealert-data": { warehouseKeys: {} },
+      "../../tracking-data": { backToParent, wholeChildRedirect, fetchMobileTracking: async () => current, trackingStatus: (v: string) => v, trackingTime: (v: string) => v },
+      // 样式表：引进来是 default 导出，类名就用键名
+      "../../subpages.module.css": { __esModule: true, default: new Proxy({}, { get: (_t, k) => String(k) }) },
+    });
+    const order = (displayTrackingNo: string) => ({ trackingNo: "P-1", displayTrackingNo, parentTrackingNo: "P", currentStatus: "departed", itemName: "鞋", products: [],
+      packageUnit: "box", receiverNameTh: null, receiverAddressTh: null, timeline: [], children: [], transportMode: "sea", packageCount: 5, warehouseId: null, lastmile: null });
+    return {
+      demo, calls,
+      setData(displayTrackingNo: string) { current = order(displayTrackingNo); },
+      mount() { calls.length = 0; return rt.mount(Page); },
+      async liveRefresh() { await refresh!(new AbortController().signal, true); },
+      parentButton(view: { nodes: () => any[] }) { return view.nodes().find((n) => n.type === "button" && n.props.className === "secondary"); },
+    };
+  }
+  await check("E6 真组件：从原单「子运单」点进来（当时真分柜），看着看着另一个柜卸掉了 → 退回原单页；进页那一下就把全局的来源清掉", async () => {
+    const h = pageHarness();
+    h.demo.parentEntry = "P";
+    h.setData("P-1");
+    const view = h.mount();
+    await view.settle();
+    assert.equal(h.demo.parentEntry, null, "进页就要清掉，不然会一直留着");
+    assert.deepEqual(h.calls, [], "真分柜的时候不换页");
+    h.setData("P");
+    await h.liveRefresh();
+    await view.settle();
+    assert.deepEqual(h.calls, ["back"]);
+  });
+  await check("E7 真组件：以前从原单点进过这张子单，后来从老链接 / 直接输网址又进来 → 换成原单页，不退到不相干的页面（审查第 2 轮）", async () => {
+    const h = pageHarness();
+    h.demo.parentEntry = "P";
+    h.setData("P-1");
+    await h.mount().settle();
+    // 离开了，这回不是从原单点进来的
+    h.setData("P");
+    const again = h.mount();
+    await again.settle();
+    assert.deepEqual(h.calls, ["replace /m/orders/P"]);
+  });
+  await check("E8 真组件：直接打开没分柜的子单 → 换成原单页", async () => {
+    const h = pageHarness();
+    h.setData("P");
+    await h.mount().settle();
+    assert.deepEqual(h.calls, ["replace /m/orders/P"]);
+  });
+  await check("E9 真组件：「父运单」按钮也只认这一页进来时记下的来源 —— 从原单点进来的退回去，别的换页", async () => {
+    const h = pageHarness();
+    h.demo.parentEntry = "P";
+    h.setData("P-1");
+    const fromParent = h.mount();
+    await fromParent.settle();
+    const btn = h.parentButton(fromParent);
+    assert.ok(btn, "页面上要有「父运单」按钮");
+    btn.props.onClick();
+    assert.deepEqual(h.calls, ["back"]);
+    // 再进一次（全局来源已经清了）：按钮换页
+    const direct = h.mount();
+    await direct.settle();
+    const btn2 = h.parentButton(direct);
+    assert.ok(btn2, "页面上要有「父运单」按钮");
+    btn2.props.onClick();
+    assert.deepEqual(h.calls, ["replace /m/orders/P"]);
     const page = read("apps/web/src/app/m/orders/[id]/page.tsx");
-    // 从原单页点进来的退回去（不在返回记录里多压一页原单），别的情况换成原单页；跟「父运单」按钮同一套
-    assert.match(page, /if \(data\.parentTrackingNo && data\.displayTrackingNo === data\.parentTrackingNo\) \{\s*const parentNo = data\.parentTrackingNo;\s*if \(parentEntryRef\.current === parentNo\) navigateWithTransition\("back", \(\) => routerRef\.current\.back\(\)\);\s*else navigateWithTransition\("forward", \(\) => routerRef\.current\.replace\(`\/m\/orders\/\$\{encodeURIComponent\(parentNo\)\}`\)\);\s*return;\s*\}/);
-    // 取数据那个 effect 的依赖原样不动（跳转工具放 ref 里），不会因为它换对象就把整页重拉一遍
-    assert.match(page, /\}, \{ live: true, watchForeground: watchChatForeground \}\);\n  \}, \[id, attempt, setCache, list\.filter\]\);/);
     assert.match(page, /<small>\{order\.displayTrackingNo \|\| order\.trackingNo\}<\/small>/);
   });
 
@@ -504,12 +655,29 @@ async function main(): Promise<void> {
     const orders = read("apps/api/src/modules/orders/routes.ts");
     assert.match(orders, /where: \{ companyId: auth\.companyId, parentTrackingNo: \{ in: pageParentNos \}, order: \{ clientId: auth\.userId \} \}/, "子单号也要按「是自己的单」过滤");
   });
-  await check("H3 客服对话选运单：输子单号先找对得上的子单（同一客户），再把原单号并进条件", () => {
+  await check("H3 客服对话选运单：搜索全部照字面；子单找到的原单（同一客户、同一张订单）单独查、排最前面；对得上的子单太多单独标出来", () => {
     const src = read("apps/api/src/modules/cs-chat/routes.ts");
-    assert.match(src, /where: \{ companyId, parentTrackingNo: \{ not: null \}, order: \{ clientId \}, trackingNo: \{ contains: q\.replace\(\/\[\\\\%_\]\/g, "\\\\\$&"\), mode: "insensitive" \} \}/, "% _ \\ 要照字面搜");
-    assert.match(src, /orderBy: \{ trackingNo: "asc" \},\s*take: REF_CHILD_MATCH_LIMIT \+ 1,/, "按单号排、多取一条看截没截");
-    assert.match(src, /shipmentsTruncated: ships\.length > REF_LIST_LIMIT \|\| childMatchesTruncated,/, "截了要标出来");
-    assert.match(src, /\.\.\.\(childParentNos\.length \? \[\{ trackingNo: \{ in: childParentNos \} \}\] : \[\]\),/);
+    assert.match(src, /const like = \{ contains: q\.replace\(\/\[\\\\%_\]\/g, "\\\\\$&"\), mode: "insensitive" as const \};/, "% _ \\ 一律照字面搜");
+    // 只看选运单这个函数（同文件第 893 行左右按唛头搜客服对话是别的功能）
+    const fnStart = src.indexOf("async function listChatRefs(");
+    const fnBody = src.slice(fnStart, src.indexOf("\n}\n", fnStart));
+    assert.ok(fnStart > 0 && fnBody.length > 100);
+    assert.equal((fnBody.match(/contains: q[,}]/g) ?? []).length, 0, "选运单里不许再有没转义的 contains");
+    assert.match(src, /where: \{ companyId, parentTrackingNo: \{ not: null \}, order: \{ clientId \}, trackingNo: like \},\s*select: \{ parentTrackingNo: true, orderId: true \},\s*orderBy: \{ trackingNo: "asc" \},\s*take: REF_CHILD_MATCH_LIMIT \+ 1,/);
+    assert.match(src, /const viaChild = viaChildRaw\.filter\(\(s\) => sameOrder\.has\(`\$\{s\.trackingNo\}\\u0000\$\{s\.orderId\}`\)\);/, "子单跟原单同一张订单才算");
+    assert.match(src, /const merged = \[\.\.\.viaChild, \.\.\.ships\.filter\(\(s\) => !viaChildIds\.has\(s\.id\)\)\];\s*const shown = merged\.slice\(0, REF_LIST_LIMIT\);/, "子单找到的原单排最前面");
+    assert.match(src, /shipmentsTruncated: ships\.length > REF_LIST_LIMIT \|\| merged\.length > REF_LIST_LIMIT,/);
+    assert.match(src, /shipmentMatchesTruncated: childMatchesTruncated,/);
+  });
+  await check("H4 「对得上的太多」的提示：桌面说「请把单号打全一点」、手机端英泰两种都有；不再说成「只列了最近」", () => {
+    const picker = read("apps/web/src/modules/cs-chat/ChatRefPicker.tsx");
+    assert.match(picker, /matchesTruncated\s*\?\s*<div[^>]*>对得上的单号太多，只列了一部分，请把单号打全一点<\/div>\s*: truncated \?/);
+    assert.match(picker, /section\("运单", "shipment", result\.data\.shipments, result\.data\.shipmentsTruncated, result\.data\.shipmentMatchesTruncated === true\)/);
+    const mobile = read("apps/web/src/app/m/messages/attachments.tsx");
+    assert.match(mobile, /\{result\.shipmentMatchesTruncated === true \? <p>\{t\("chatRefTooMany"\)\}<\/p> : result\.shipmentsTruncated && <p>\{t\("chatRefTruncated"\)\}<\/p>\}/);
+    const messages = JSON.parse(read("apps/web/src/app/m/messages.json"));
+    assert.match(messages.en.chatRefTooMany, /Type more of the shipment number/);
+    assert.match(messages.th.chatRefTooMany, /พิมพ์เลขพัสดุให้ครบขึ้น/);
   });
 
   console.log(`\n共 ${ran} 项，失败 ${failures.length} 项`);

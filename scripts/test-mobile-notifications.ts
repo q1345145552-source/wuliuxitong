@@ -107,13 +107,17 @@ const orderIdOf = (s: Row) => { if (!orderIds.has(s.order)) orderIds.set(s.order
     reads++; displayReads++;
     const sql = strings.join("?").replace(/\s+/g, " ");
     assert.match(sql, /FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no IN \(\?\)/);
-    // 只取单号、件数、订单、装柜记录有没有、子单下面有没有子单 —— 别的（备注、柜号、收件人）一概不取
-    assert.doesNotMatch(sql, /remark|container_no|receiver|item_name|batch_no/);
+    // 只取单号、件数、订单、在不在柜里、子单下面有没有子单 —— 别的（备注、收件人、品名）一概不取；
+    // 柜号只拿来判断「填没填」，不作为结果拿回来（2026-12-26 dsh 审查第 2 轮加的）
+    assert.doesNotMatch(sql, /remark|receiver|item_name|batch_no/);
+    assert.equal((sql.match(/container_no/g) ?? []).length, 1);
+    assert.match(sql, /\(NULLIF\(btrim\(p\.container_no\), ''\) IS NOT NULL OR EXISTS/);
     const [companyId, list] = values;
     const parents: string[] = list.values;
     const out: Row[] = [];
     for (const p of ships.filter((r) => r.companyId === companyId && r.parentTrackingNo === null && parents.includes(r.trackingNo))) {
-      const base = { parent_tracking_no: p.trackingNo, parent_package_count: p.packageCount ?? null, parent_order_id: orderIdOf(p), parent_in_container: (p.containerItems ?? []).length > 0 };
+      const base = { parent_tracking_no: p.trackingNo, parent_package_count: p.packageCount ?? null, parent_order_id: orderIdOf(p),
+        parent_in_container: (p.containerItems ?? []).length > 0 || String(p.containerNo ?? "").trim() !== "" };
       const kids = ships.filter((c) => c.companyId === p.companyId && c.parentTrackingNo === p.trackingNo);
       if (kids.length === 0) out.push({ ...base, child_tracking_no: null, child_order_id: null, child_has_children: null });
       for (const c of kids) out.push({ ...base, child_tracking_no: c.trackingNo, child_order_id: orderIdOf(c), child_has_children: ships.some((g) => g.companyId === c.companyId && g.parentTrackingNo === c.trackingNo) });
@@ -204,7 +208,7 @@ async function main() {
   }
   // 没分柜（2026-12-26）：原单 0 件、只拆出一张子单 → 子单的通知显示原单号；点开的地址照旧按原单号
   const wholeOrder: Row = { ...normal.order, clientId: "three", shipments: [] };
-  const wholeParent = shipment("W", { order: wholeOrder, packageCount: 0 });
+  const wholeParent = shipment("W", { order: wholeOrder, packageCount: 0, containerNo: null });
   const wholeKid = shipment("W-1", { parentTrackingNo: "W", order: wholeOrder, packageCount: 5 });
   wholeOrder.shipments = [wholeParent, wholeKid];
   log("whole-kid", wholeKid, "departed");
@@ -216,8 +220,12 @@ async function main() {
   // 原单件数没记：不当 0，照旧显示子单号
   wholeParent.packageCount = null;
   assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W-1", "W"]]);
-  // 原单自己在柜里（6 月以前的老样子）：照旧显示子单号
+  // 原单只填了旧的「柜号」那一格：也算在柜里，照旧显示子单号
   wholeParent.packageCount = 0;
+  wholeParent.containerNo = "OLD123";
+  assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W-1", "W"]]);
+  wholeParent.containerNo = null;
+  // 原单自己在柜里（6 月以前的老样子）：照旧显示子单号
   wholeParent.containerItems = [{ container: { isFcl: false } }];
   assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W-1", "W"]]);
   wholeParent.containerItems = [];
@@ -228,7 +236,8 @@ async function main() {
   ships.splice(ships.indexOf(grandKid), 1); wholeOrder.shipments.pop();
   assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W", "W"]]);
   // 历史脏数据：客户三的子单 V-9 记着客户一的原单号 V（V 名下只有它这一张）—— 不能把客户一的原单号显示给客户三
-  const victim = shipment("V", { packageCount: 0 });
+  // 原单不带旧柜号（造数据默认塞了一个）：只靠「同一张订单」这一条挡住，才测得出这一条
+  const victim = shipment("V", { packageCount: 0, containerNo: null });
   const dirty = shipment("V-9", { parentTrackingNo: "V", order: wholeOrder, packageCount: 1 });
   wholeOrder.shipments.push(dirty);
   log("dirty-kid", dirty, "departed", 950);

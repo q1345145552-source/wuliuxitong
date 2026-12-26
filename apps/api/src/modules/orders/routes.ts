@@ -1602,15 +1602,17 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
     /* 这一页每票货的子单号（2026-12-26）：只给网页「运单号」框搜 -1 用 —— 客户手上有旧推送、旧签收单里的 -1，
        输进来要能找到原单那一行。一次查完这一页；子单也叠「是自己的单」（同轨迹接口的客户口径），别家订单上的脏子单不带出来 */
     const pageParentNos = filtered.map((o) => o.shipments[0]?.trackingNo).filter((no): no is string => !!no);
+    // 原单所在的订单：子单得跟原单同一张订单才算（跟显示号的规矩④一样，2026-12-26 Codex 审查第 2 轮）
+    const parentOrderIdByNo = new Map(filtered.flatMap((o) => (o.shipments[0]?.trackingNo ? [[o.shipments[0].trackingNo, o.id] as const] : [])));
     const childNosByParent = new Map<string, string[]>();
     if (pageParentNos.length > 0) {
       const childRows = await prisma.shipment.findMany({
         where: { companyId: auth.companyId, parentTrackingNo: { in: pageParentNos }, order: { clientId: auth.userId } },
-        select: { trackingNo: true, parentTrackingNo: true },
+        select: { trackingNo: true, parentTrackingNo: true, orderId: true },
         orderBy: { trackingNo: "asc" },
       });
       for (const row of childRows) {
-        if (!row.parentTrackingNo) continue;
+        if (!row.parentTrackingNo || row.orderId !== parentOrderIdByNo.get(row.parentTrackingNo)) continue;
         const list = childNosByParent.get(row.parentTrackingNo) ?? [];
         list.push(row.trackingNo);
         childNosByParent.set(row.parentTrackingNo, list);

@@ -81,6 +81,8 @@ export type ChatRefList = {
   fcl: ChatRefOption[];
   /** 只列了最近 30 张：页面要写出来，更早的靠搜 */
   shipmentsTruncated: boolean;
+  /** 输的号太短、对得上的子单太多（2026-12-26）：页面提示把号打全。老后台没有这一项 */
+  shipmentMatchesTruncated?: boolean;
   fclTruncated: boolean;
 };
 

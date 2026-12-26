@@ -30,6 +30,25 @@ export function trackingTime(value: string) {
 }
 export function trackingStatus(status: string): MessageKey { return mobileStatusKey(status, "pending"); }
 
+/**
+ * 回原单页：从这张原单的「子运单」点进来的就退回去（不在返回记录里多压一页原单），别的都换成原单页。
+ * cameFromParent = 这一页进来时记下的来源（进页时读一次、马上清掉的那个；Codex 审查第 2 轮：
+ * 全局那份不清会一直留着，下次从老链接、直接输网址进来也被当成「从原单点进来」，一退就退到不相干的页面）。
+ * 「父运单」按钮和下面的自动换页共用这一条。
+ */
+export function backToParent(parentTrackingNo: string, cameFromParent: string | null): boolean {
+  return cameFromParent !== null && cameFromParent === parentTrackingNo;
+}
+
+/** 打开的是没分柜的子单（2026-12-26）：对外就是原单，换到原单页看合在一起的那份。要换就给去哪、退回去还是换页；不用换是 null */
+export function wholeChildRedirect(
+  data: { parentTrackingNo: string | null; displayTrackingNo?: string },
+  cameFromParent: string | null,
+): { to: string; back: boolean } | null {
+  if (!data.parentTrackingNo || data.displayTrackingNo !== data.parentTrackingNo) return null;
+  return { to: data.parentTrackingNo, back: backToParent(data.parentTrackingNo, cameFromParent) };
+}
+
 export async function fetchMobileTracking(trackingNo: string, signal: AbortSignal): Promise<MobileTracking> {
   const track = (number: string) => requestMobileApi<TrackResponse>(`/client/shipments/track?${new URLSearchParams({ trackingNo: number })}`, { signal });
   // Authorize this exact shipment before looking up supplementary order information.

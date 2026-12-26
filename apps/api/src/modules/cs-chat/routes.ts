@@ -621,21 +621,35 @@ async function findChatClient(companyId: string, clientIdRaw: unknown): Promise<
  */
 async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) {
   const q = String(qRaw ?? "").trim().slice(0, 50);
-  const like = { contains: q, mode: "insensitive" as const };
+  /* % _ \ 一律照字面搜（2026-12-26 Codex 审查第 2 轮，跟 /client/orders 一样转义）：原来当通配符，
+     输一个带 _ 的号会对上一大堆不相干的单，把真要找的挤出前 REF_LIST_LIMIT 张 */
+  const like = { contains: q.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const };
   /* 输子单号（-1）也要能找到原单（2026-12-26）：客户手上有旧推送、旧签收单里的 -1。
-     运单表里子单不是一个关系、只是记着原单号，所以先找号码对得上的子单（同一客户），再把它们的原单号并进下面的条件。
-     % _ \ 照字面搜（跟 /client/orders 一样转义）；按单号排、多取一条看截没截 —— 截了就标「到顶了」，不悄悄漏（审查第 1 轮） */
+     运单表里子单不是一个关系、只是记着原单号：先找号码对得上的子单（同一客户），再单独把它们的原单查出来、排在最前面 ——
+     不跟别的模糊结果一起排序截断，免得被挤出去（审查第 2 轮）。
+     子单跟原单得是同一张订单（跟显示号的规矩④一样）：挂在别的订单上的脏子单不把原单带出来。
+     按单号排、多取一条看截没截：输的号太短、对得上的子单太多时，单独标出来让人把号打全 */
   const childHits = q
     ? await prisma.shipment.findMany({
-        where: { companyId, parentTrackingNo: { not: null }, order: { clientId }, trackingNo: { contains: q.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" } },
-        select: { parentTrackingNo: true },
+        where: { companyId, parentTrackingNo: { not: null }, order: { clientId }, trackingNo: like },
+        select: { parentTrackingNo: true, orderId: true },
         orderBy: { trackingNo: "asc" },
         take: REF_CHILD_MATCH_LIMIT + 1,
       })
     : [];
   const childMatchesTruncated = childHits.length > REF_CHILD_MATCH_LIMIT;
-  const childParentNos = [...new Set(childHits.slice(0, REF_CHILD_MATCH_LIMIT).map((c) => c.parentTrackingNo).filter((no): no is string => !!no))];
-  const [ships, conts] = await Promise.all([
+  const childPairs = childHits.slice(0, REF_CHILD_MATCH_LIMIT)
+    .filter((c): c is { parentTrackingNo: string; orderId: string } => !!c.parentTrackingNo);
+  const sameOrder = new Set(childPairs.map((c) => `${c.parentTrackingNo}\u0000${c.orderId}`));
+  const shipSelect = { id: true, trackingNo: true, currentStatus: true, packageCount: true, packageUnit: true, itemName: true, orderId: true, order: { select: ORDER_TITLE_SELECT } } as const;
+  const [viaChildRaw, ships, conts] = await Promise.all([
+    childPairs.length
+      ? prisma.shipment.findMany({
+          where: { ...EXCLUDE_FCL_SHIPMENT, companyId, parentTrackingNo: null, order: { clientId }, trackingNo: { in: [...new Set(childPairs.map((c) => c.parentTrackingNo))] } },
+          orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+          select: shipSelect,
+        })
+      : Promise.resolve([]),
     prisma.shipment.findMany({
       where: {
         ...EXCLUDE_FCL_SHIPMENT,
@@ -645,7 +659,6 @@ async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) 
         ...(q ? {
           OR: [
             { trackingNo: like },
-            ...(childParentNos.length ? [{ trackingNo: { in: childParentNos } }] : []),
             { domesticTrackingNo: like },
             { order: { itemName: like } },
             // 品名按全部产品名搜（订单 itemName 只存了第一个），同运单列表的筛选（export-filter）
@@ -656,7 +669,7 @@ async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) 
       },
       orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
       take: REF_LIST_LIMIT + 1,
-      select: { id: true, trackingNo: true, currentStatus: true, packageCount: true, packageUnit: true, itemName: true, order: { select: ORDER_TITLE_SELECT } },
+      select: shipSelect,
     }),
     prisma.container.findMany({
       where: {
@@ -682,7 +695,11 @@ async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) 
   /* 件数给「整票」：父单的 packageCount 是装柜后剩下的（每装一次柜就减掉，loading-manifests），
      要加回全部子单的件数 —— 跟 /staff/shipments 的 totalPackageCount 同一口径（2026-10-08 修复审查第 2 轮）。
      自己件数是空的、又没分过柜（待入库还没点数）：给 null，页面不显示件数，别变成确定的 0 */
-  const shown = ships.slice(0, REF_LIST_LIMIT);
+  // 子单找到的原单（同一张订单的）排最前面，别的模糊结果去掉重复的补在后面
+  const viaChild = viaChildRaw.filter((s) => sameOrder.has(`${s.trackingNo}\u0000${s.orderId}`));
+  const viaChildIds = new Set(viaChild.map((s) => s.id));
+  const merged = [...viaChild, ...ships.filter((s) => !viaChildIds.has(s.id))];
+  const shown = merged.slice(0, REF_LIST_LIMIT);
   const childSum = new Map<string, number>();
   if (shown.length > 0) {
     const childRows = await prisma.shipment.findMany({
@@ -706,8 +723,10 @@ async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) 
       id: s.id, no: s.trackingNo, title: refTitleOf(s.order, s.itemName), status: s.currentStatus, packageCount: wholePackageCount(s), packageUnit: s.packageUnit,
     })),
     fcl,
-    /** 到顶了（只列了最近 REF_LIST_LIMIT 张；或者输的号太短、对得上的子单超过 REF_CHILD_MATCH_LIMIT 张）：页面要写出来 */
-    shipmentsTruncated: ships.length > REF_LIST_LIMIT || childMatchesTruncated,
+    /** 到顶了（只列了 REF_LIST_LIMIT 张，更早的靠搜）：页面要写出来 */
+    shipmentsTruncated: ships.length > REF_LIST_LIMIT || merged.length > REF_LIST_LIMIT,
+    /** 输的号太短、对得上的子单超过 REF_CHILD_MATCH_LIMIT 张（2026-12-26 审查第 2 轮）：页面提示把号打全，跟上面那句分开说 */
+    shipmentMatchesTruncated: childMatchesTruncated,
     fclTruncated: conts.length > REF_LIST_LIMIT,
   };
 }

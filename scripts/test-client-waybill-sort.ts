@@ -111,11 +111,12 @@ const prisma = {
   // 子单号（2026-12-26，只给网页「运单号」框搜 -1 用）：一页一起查一次，子单也按「是自己的单」过滤
   shipment: {
     async findMany({ where, select, orderBy }: Row) {
-      assert.deepEqual(select, { trackingNo: true, parentTrackingNo: true });
+      // 子单的订单也要（跟原单同一张订单才算，2026-12-26 审查第 2 轮）
+      assert.deepEqual(select, { trackingNo: true, parentTrackingNo: true, orderId: true });
       assert.deepEqual(orderBy, { trackingNo: "asc" });
       assert.equal(typeof where.order?.clientId, "string", "子单也要按客户过滤");
-      return rows.flatMap((r) => r.shipments.map((s: Row) => ({ ...s, order: { clientId: r.clientId } })))
-        .filter((s) => matches(s, where)).map((s) => ({ trackingNo: s.trackingNo, parentTrackingNo: s.parentTrackingNo }));
+      return rows.flatMap((r) => r.shipments.map((s: Row) => ({ ...s, orderId: r.id, order: { clientId: r.clientId } })))
+        .filter((s) => matches(s, where)).map((s) => ({ trackingNo: s.trackingNo, parentTrackingNo: s.parentTrackingNo, orderId: s.orderId }));
     },
   },
 };

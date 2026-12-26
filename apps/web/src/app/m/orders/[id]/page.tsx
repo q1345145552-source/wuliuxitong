@@ -12,7 +12,7 @@ import { mobileUnitKey } from "../../orders-data";
 import { useOrdersState, emptyOrdersCache } from "../../orders-state";
 import { classifyStatusGroup } from "../../../../../../../packages/shared-types/shipment-status";
 import { warehouseKeys } from "../../prealert-data";
-import { fetchMobileTracking, trackingStatus, trackingTime, type MobileTracking } from "../../tracking-data";
+import { backToParent, fetchMobileTracking, trackingStatus, trackingTime, wholeChildRedirect, type MobileTracking } from "../../tracking-data";
 import s from "../../subpages.module.css";
 
 export default function Page() {
@@ -23,11 +23,18 @@ export default function Page() {
   const { setCache } = useOrdersState();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ id: string; data?: MobileTracking; error?: "missing" | "failed" } | null>(null);
+  // 这一页是从哪张原单的「子运单」点进来的（2026-12-26 Codex 审查第 2 轮）：进页时读一次、马上清掉全局那份，之后只认这一页自己记的。
+  // 全局那份不清会一直留着，下次从老链接、直接输网址进来也被当成「从原单点进来」，一退就退到不相干的页面
+  const cameFromParentRef = useRef<string | null>(null);
+  useEffect(() => {
+    cameFromParentRef.current = parentEntry;
+    if (parentEntry !== null) setParentEntry(null);
+    // 只在换了一张单时读一次：刚清掉变成的 null 不能把记下的来源冲掉
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
   // 换到原单页用（2026-12-26）：放进 ref 再用，不进下面那个 effect 的依赖 —— 那个 effect 一重跑就把整页数据重拉一遍
   const routerRef = useRef(router);
   useEffect(() => { routerRef.current = router; }, [router]);
-  const parentEntryRef = useRef(parentEntry);
-  useEffect(() => { parentEntryRef.current = parentEntry; }, [parentEntry]);
   useEffect(() => {
     setResult(null);
     // 移动端沿用移动 API 和原生前后台事件，不依赖网页同源的 /auth/events。
@@ -36,11 +43,11 @@ export default function Page() {
         const data = await fetchMobileTracking(id, signal);
         if (signal.aborted) return;
         // 没分柜的子单（2026-12-26）：对外就是原单，换到原单页看合在一起的那份（老链接、直接输网址，或者看着看着别的柜卸掉了）。
-        // 从原单页点进来的就退回去，别在返回记录里多压一页原单（Codex 审查第 1 轮）；别的情况换成原单页。跟下面「父运单」按钮同一套
-        if (data.parentTrackingNo && data.displayTrackingNo === data.parentTrackingNo) {
-          const parentNo = data.parentTrackingNo;
-          if (parentEntryRef.current === parentNo) navigateWithTransition("back", () => routerRef.current.back());
-          else navigateWithTransition("forward", () => routerRef.current.replace(`/m/orders/${encodeURIComponent(parentNo)}`));
+        // 这一页是从原单「子运单」点进来的就退回去，别的换成原单页（跟下面「父运单」按钮同一条，见 tracking-data.ts）
+        const redirect = wholeChildRedirect(data, cameFromParentRef.current);
+        if (redirect) {
+          if (redirect.back) navigateWithTransition("back", () => routerRef.current.back());
+          else navigateWithTransition("forward", () => routerRef.current.replace(`/m/orders/${encodeURIComponent(redirect.to)}`));
           return;
         }
         setResult({ id, data });
@@ -81,7 +88,8 @@ export default function Page() {
     <div className={s.hero}><small>{order.displayTrackingNo || order.trackingNo}</small><h2>{t(trackingStatus(order.currentStatus))}</h2><p>{t("method")}: {order.transportMode ? t(order.transportMode === "land" ? "road" : "sea") : "—"}</p>{order.partialAhead && <p>{t("trackingPartial")}</p>}</div>
     {order.parentTrackingNo && <button className={s.secondary} onClick={() => {
       // Parent links push a real route: keep the parent/list history and scroll restoration.
-      if (parentEntry === order.parentTrackingNo) navigateWithTransition("back", () => router.back());
+      // 只认这一页进来时记下的来源（全局那份进页就清了，不会残留）
+      if (backToParent(order.parentTrackingNo!, cameFromParentRef.current)) navigateWithTransition("back", () => router.back());
       else navigateWithTransition("forward", () => router.replace(`/m/orders/${encodeURIComponent(order.parentTrackingNo!)}`));
     }}>{t("parentShipment")} · {order.parentTrackingNo}</button>}
     <section className={s.card}><h3>{t("shipmentInfo")}</h3><dl>

@@ -60,11 +60,14 @@ export default function ChatRefPicker(props: { scope: ChatScope; onPick: (ref: P
     </button>
   );
 
-  const section = (label: string, type: "shipment" | "fcl", list: ChatRefOption[], truncated: boolean) => (
+  const section = (label: string, type: "shipment" | "fcl", list: ChatRefOption[], truncated: boolean, matchesTruncated = false) => (
     <div>
       <div style={{ padding: "6px 10px", fontSize: 12, fontWeight: 600, color: "var(--t-strong)", background: "var(--s-sunken)" }}>{label}（{list.length}{truncated ? "+" : ""}）</div>
       {list.length === 0 ? <div style={{ padding: "8px 10px", fontSize: 12, color: "var(--t-faint)" }}>{q.trim() ? "没搜到" : "没有"}</div> : list.map((o) => row(type, o))}
-      {truncated ? <div style={{ padding: "6px 10px", fontSize: 11, color: "var(--c-amber-deep)", background: "var(--c-amber-bg)" }}>只列了最近 {list.length} 张，更早的请在上面搜单号或品名</div> : null}
+      {/* 输的号太短、对得上的子单太多（2026-12-26 审查第 2 轮）：说清楚是「对得上的太多」，不说「只列了最近」 */}
+      {matchesTruncated
+        ? <div style={{ padding: "6px 10px", fontSize: 11, color: "var(--c-amber-deep)", background: "var(--c-amber-bg)" }}>对得上的单号太多，只列了一部分，请把单号打全一点</div>
+        : truncated ? <div style={{ padding: "6px 10px", fontSize: 11, color: "var(--c-amber-deep)", background: "var(--c-amber-bg)" }}>只列了最近 {list.length} 张，更早的请在上面搜单号或品名</div> : null}
     </div>
   );
 
@@ -84,7 +87,7 @@ export default function ChatRefPicker(props: { scope: ChatScope; onPick: (ref: P
         {settled && result.error ? <div role="alert" style={{ padding: 10, fontSize: 12, color: "var(--c-red-deep)" }}>单子没取到：{result.error}</div> : null}
         {settled && result.data ? (
           <>
-            {section("运单", "shipment", result.data.shipments, result.data.shipmentsTruncated)}
+            {section("运单", "shipment", result.data.shipments, result.data.shipmentsTruncated, result.data.shipmentMatchesTruncated === true)}
             {section("整柜", "fcl", result.data.fcl, result.data.fclTruncated)}
           </>
         ) : null}

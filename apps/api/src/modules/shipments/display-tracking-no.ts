@@ -32,6 +32,8 @@ type FamilyRow = {
  *    （原单件数读的是卸柜前的 0 件、子单张数读的是卸柜后的 1 张）→ 把剩下的 -1 显示成原单号；推送正文、导出的签收单印出去就收不回来了。
  *    PostgreSQL 一句话里看到的是同一个时刻的数据。
  * ⚠️ 手写 SQL：表名列名都对过 schema.prisma 的 @map（shipments / shipment_container_items 的列都是下划线的，CLAUDE.md 第 26 条）。
+ * 「原单自己在柜里」：有装柜记录，或者旧的「柜号」那一格（container_no，超管编辑 / 设柜号还写得进去）填了，都算（dsh 审查第 2 轮；
+ *   线上原单这一格 0 张填了）。柜号只拿来判断填没填，不往外传。
  */
 export async function loadDisplayFamilies(
   db: any,
@@ -48,7 +50,8 @@ export async function loadDisplayFamilies(
     SELECT p.tracking_no AS parent_tracking_no,
            p.package_count AS parent_package_count,
            p.order_id AS parent_order_id,
-           EXISTS (SELECT 1 FROM shipment_container_items AS i WHERE i.shipment_id = p.id) AS parent_in_container,
+           (NULLIF(btrim(p.container_no), '') IS NOT NULL
+             OR EXISTS (SELECT 1 FROM shipment_container_items AS i WHERE i.shipment_id = p.id)) AS parent_in_container,
            c.tracking_no AS child_tracking_no,
            c.order_id AS child_order_id,
            CASE WHEN c.id IS NULL THEN NULL
