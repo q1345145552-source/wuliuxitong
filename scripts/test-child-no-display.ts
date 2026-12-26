@@ -493,6 +493,9 @@ async function main(): Promise<void> {
     assert.equal(opensElsewhere({ button: 0, currentTarget: a() }), false);
     assert.equal(opensElsewhere({ button: 0, currentTarget: a({ target: "_self" }) }), false);
     assert.equal(opensElsewhere({ button: 0, currentTarget: a(), defaultPrevented: true } as any), false, "手机外壳拦下的普通点击照样算当前页");
+    // 键盘回车点链接、手指点出来的 click 也是当前页（Codex 审查第 5 轮建议：以后别加 which / detail / pointerType 的判断把它们挡掉）
+    assert.equal(opensElsewhere({ button: 0, nativeEvent: { which: 0 }, detail: 0, currentTarget: a() } as any), false, "键盘回车");
+    assert.equal(opensElsewhere({ button: 0, nativeEvent: { which: 1 }, detail: 1, pointerType: "touch", currentTarget: a() } as any), false, "手指点");
     for (const e of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { button: 2 }, { nativeEvent: { which: 2 } }]) {
       assert.equal(opensElsewhere({ button: 0, currentTarget: a(), ...e }), true, JSON.stringify(e));
     }
@@ -552,13 +555,16 @@ async function main(): Promise<void> {
        *    → React 冒泡到 Link：先跑页面自己的 onClick → Next 看到拦过（defaultPrevented）就不往下走、不调 onNavigate → 外壳跳过去
        *  电脑浏览器、外壳没接手（shell: false）：页面 onClick → Next：在别处打开的交给浏览器；普通点调 onNavigate、自己跳
        * 「在别处打开」这里自己照 mobile-shell.tsx / Next 的 link.js 判断，不用被测的 opensElsewhere。返回当前这一页有没有走
+       * by：鼠标点（默认）/ 键盘回车（which 0、detail 0）/ 手指点（which 1、pointerType touch）—— 浏览器给的 click 长得不一样（Codex 审查第 5 轮建议）
        */
-      clickChild(no: string, how: { shell?: boolean; button?: number; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; target?: string; download?: boolean } = {}): boolean {
+      clickChild(no: string, how: { shell?: boolean; by?: "mouse" | "enter" | "touch"; button?: number; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; target?: string; download?: boolean } = {}): boolean {
         const link = view!.nodes().find((n) => n.type === LinkStub && n.props.href === `/m/orders/${no}`);
         assert.ok(link, `「子运单」里没有 ${no}`);
         const anchor = { getAttribute: (n: string) => (n === "target" ? how.target ?? null : null), hasAttribute: (n: string) => n === "download" && how.download === true };
+        const which = (how.button ?? 0) === 1 ? 2 : how.by === "enter" ? 0 : 1;
         const e: any = { button: how.button ?? 0, metaKey: !!how.metaKey, ctrlKey: !!how.ctrlKey, shiftKey: !!how.shiftKey, altKey: !!how.altKey,
-          nativeEvent: { which: (how.button ?? 0) === 1 ? 2 : 1 }, currentTarget: anchor, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; } };
+          detail: how.by === "enter" ? 0 : 1, ...(how.by === "touch" ? { pointerType: "touch" } : {}),
+          nativeEvent: { which }, currentTarget: anchor, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; } };
         const elsewhere = e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (!!how.target && how.target !== "_self") || how.download === true;
         if (how.shell !== false && !elsewhere) e.preventDefault(); // 手机外壳：捕获阶段先拦下普通点击
         link.props.onClick?.(e);                                    // React 冒泡到 Link：页面自己的 onClick
@@ -623,39 +629,44 @@ async function main(): Promise<void> {
     // 打开子单时标题照旧写它自己的号（dsh 审查第 3 轮：没分柜的会自动换到原单页；换不过去时标题跟内容对得上）
     assert.match(page, /<small>\{order\.trackingNo\}<\/small>/);
   });
-  await check("E10 真组件（手机外壳 + 同一个页面换单号）：在原单页点「子运单」（外壳先拦下、自己跳）→ 照样记下来源 → 「父运单」按钮退回去；子单变成没分柜也退回去（审查第 4 轮）", async () => {
-    const h = pageHarness();
-    h.setParent();
-    h.setChild("P-1");
-    h.open("P");
-    await h.settle();
-    assert.equal(h.clickChild("P-1"), true);
-    assert.equal(h.demo.parentEntry, "P", "当前页要跳了，得记上来源");
-    await h.goTo("P-1");
-    assert.equal(h.demo.parentEntry, null, "进了子单页就清掉");
-    assert.deepEqual(h.calls, []);
-    const btn = h.parentButton();
-    assert.ok(btn, "页面上要有「父运单」按钮");
-    btn.props.onClick();
-    assert.deepEqual(h.calls, ["back"]);
-    h.calls.length = 0;
-    h.setChild("P");
-    await h.liveRefresh();
-    assert.deepEqual(h.calls, ["back"]);
+  await check("E10 真组件（手机外壳 + 同一个页面换单号）：在原单页点「子运单」（外壳先拦下、自己跳；鼠标点、键盘回车、手指点都一样）→ 照样记下来源 → 「父运单」按钮退回去；子单变成没分柜也退回去（审查第 4、5 轮）", async () => {
+    for (const by of ["mouse", "enter", "touch"] as const) {
+      const h = pageHarness();
+      h.setParent();
+      h.setChild("P-1");
+      h.open("P");
+      await h.settle();
+      assert.equal(h.clickChild("P-1", { by }), true, by);
+      assert.equal(h.demo.parentEntry, "P", `当前页要跳了，得记上来源：${by}`);
+      await h.goTo("P-1");
+      assert.equal(h.demo.parentEntry, null, "进了子单页就清掉");
+      assert.deepEqual(h.calls, []);
+      const btn = h.parentButton();
+      assert.ok(btn, "页面上要有「父运单」按钮");
+      btn.props.onClick();
+      assert.deepEqual(h.calls, ["back"], by);
+      h.calls.length = 0;
+      h.setChild("P");
+      await h.liveRefresh();
+      assert.deepEqual(h.calls, ["back"], by);
+    }
   });
-  await check("E10b 真组件（电脑浏览器、外壳没接手）：普通点「子运单」→ 记下来源 → 「父运单」按钮退回去", async () => {
-    const h = pageHarness();
-    h.setParent();
-    h.setChild("P-1");
-    h.open("P");
-    await h.settle();
-    assert.equal(h.clickChild("P-1", { shell: false }), true);
-    assert.equal(h.demo.parentEntry, "P");
-    await h.goTo("P-1");
-    const btn = h.parentButton();
-    assert.ok(btn, "页面上要有「父运单」按钮");
-    btn.props.onClick();
-    assert.deepEqual(h.calls, ["back"]);
+  // 订单详情页只在外壳就绪（shown）时才挂出来，页面看得见时外壳都会拦普通点击；这条是外壳因为别的原因没拦时的兜底（dsh 审查第 5 轮：原标题写成「电脑浏览器」不准）
+  await check("E10b 真组件（兜底：外壳没拦时 Next 自己跳）：普通点「子运单」→ 记下来源 → 「父运单」按钮退回去", async () => {
+    for (const by of ["mouse", "enter"] as const) {
+      const h = pageHarness();
+      h.setParent();
+      h.setChild("P-1");
+      h.open("P");
+      await h.settle();
+      assert.equal(h.clickChild("P-1", { shell: false, by }), true, by);
+      assert.equal(h.demo.parentEntry, "P", by);
+      await h.goTo("P-1");
+      const btn = h.parentButton();
+      assert.ok(btn, "页面上要有「父运单」按钮");
+      btn.props.onClick();
+      assert.deepEqual(h.calls, ["back"], by);
+    }
   });
   await check("E11 真组件：按住 Ctrl / Cmd / Shift / Alt、中键、链接要在新窗口开、下载 —— 在别处打开、当前页没走 → 一律不记来源（手机外壳和电脑浏览器都一样）；当前页以后从老链接进子单 → 换页，不退错页", async () => {
     const ways = [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { target: "_blank" }, { download: true }];
