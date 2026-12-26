@@ -12,7 +12,7 @@ import { mobileUnitKey } from "../../orders-data";
 import { useOrdersState, emptyOrdersCache } from "../../orders-state";
 import { classifyStatusGroup } from "../../../../../../../packages/shared-types/shipment-status";
 import { warehouseKeys } from "../../prealert-data";
-import { backToParent, fetchMobileTracking, trackingStatus, trackingTime, wholeChildRedirect, type MobileTracking } from "../../tracking-data";
+import { backToParent, fetchMobileTracking, opensElsewhere, trackingStatus, trackingTime, wholeChildRedirect, type MobileTracking } from "../../tracking-data";
 import s from "../../subpages.module.css";
 
 export default function Page() {
@@ -100,9 +100,11 @@ export default function Page() {
       <dt>{t("trackingRecipient")}</dt><dd>{order.receiverNameTh || "—"}</dd>
       <dt>{t("receiver")}</dt><dd>{order.receiverAddressTh || "—"}</dd>
     </dl></section>
-    {!!order.children?.length && <section className={s.card}><h3>{t("childShipments")}</h3>{order.children.map(child => <Link className={s.menu} key={child.trackingNo} href={`/m/orders/${encodeURIComponent(child.trackingNo)}`} onNavigate={() => {
-      // 只在当前这一页真的跳过去时记来源（2026-12-26 Codex 审查第 3 轮）：按住 Ctrl / Cmd 点是在新标签页打开、当前页没走，
-      // 记在 onClick 里会留下来，以后从老链接进子单又被当成「从原单点进来」，一退就退错页
+    {!!order.children?.length && <section className={s.card}><h3>{t("childShipments")}</h3>{order.children.map(child => <Link className={s.menu} key={child.trackingNo} href={`/m/orders/${encodeURIComponent(child.trackingNo)}`} onClick={event => {
+      // 只在当前这一页真要跳过去时记来源（2026-12-26 审查第 3、4 轮）：按住改键 / 中键 / 新窗口是在别处打开、当前页不走，
+      // 记了会留下来，以后从老链接进子单又被当成「从原单点进来」，一退就退错页。
+      // 不能放 onNavigate：手机外壳（mobile-shell.tsx）在捕获阶段先拦下普通点击、自己跳，Next 的 Link 看到拦过就不往下走，onNavigate 根本不调
+      if (opensElsewhere(event)) return;
       setParentEntry(order.trackingNo);
     }}>{child.trackingNo}<span>{t(trackingStatus(child.currentStatus))} ›</span></Link>)}</section>}
     <h3>{t("timeline")}</h3>{order.timeline.length ? <ol className={s.timeline}>{order.timeline.map((event, i) => <li key={i}><strong>{t(trackingStatus(event.toStatus))}</strong><time dateTime={event.changedAt}>{trackingTime(event.changedAt)}</time></li>)}</ol> : <p className={s.hint}>{t("trackingEmpty")}</p>}

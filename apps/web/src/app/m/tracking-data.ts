@@ -40,6 +40,23 @@ export function backToParent(parentTrackingNo: string, cameFromParent: string | 
   return cameFromParent !== null && cameFromParent === parentTrackingNo;
 }
 
+/**
+ * 这一下点链接会不会在新标签页 / 新窗口打开（当前这一页不走）：不是左键、按住 Ctrl / Cmd / Shift / Alt、链接写了别的 target、或者是下载。
+ * 跟手机外壳（mobile-shell.tsx）放行点击的条件、Next 的 Link 一样。点「子运单」时用它决定记不记来源（2026-12-26 审查第 3、4 轮）。
+ * ⚠️ 不看 event.defaultPrevented：手机外壳在捕获阶段把普通点击也拦下（preventDefault）、自己跳，那正是要记的情况
+ */
+export function opensElsewhere(event: {
+  button?: number; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean;
+  nativeEvent?: { which?: number } | null;
+  currentTarget?: { getAttribute?: (name: string) => string | null; hasAttribute?: (name: string) => boolean } | null;
+}): boolean {
+  if ((event.button ?? 0) !== 0 || event.nativeEvent?.which === 2) return true;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return true;
+  const target = event.currentTarget?.getAttribute?.("target");
+  if (target && target !== "_self") return true;
+  return event.currentTarget?.hasAttribute?.("download") === true;
+}
+
 /** 打开的是没分柜的子单（2026-12-26）：对外就是原单，换到原单页看合在一起的那份。要换就给去哪、退回去还是换页；不用换是 null */
 export function wholeChildRedirect(
   data: { parentTrackingNo: string | null; displayTrackingNo?: string },

@@ -28,7 +28,7 @@ import { displayTrackingNoOf, isWholeSingleChildFamily, type DisplayNoFamily } f
 import { displayNoFrom, loadDisplayFamilies, loadDisplayTrackingNos } from "../apps/api/src/modules/shipments/display-tracking-no";
 import { buildShipmentStepPush } from "../apps/api/src/modules/push-devices/shipment-status-push";
 import { buildLastmileTemplateWorkbook, expandTemplateLines, type LastmileExportData } from "../apps/web/src/modules/lastmile/exportDispatchWorkbooks";
-import { backToParent, fetchMobileTracking, wholeChildRedirect } from "../apps/web/src/app/m/tracking-data";
+import { backToParent, fetchMobileTracking, opensElsewhere, wholeChildRedirect } from "../apps/web/src/app/m/tracking-data";
 import { saveCustomerSession } from "../apps/web/src/app/m/customer-session";
 
 const ROOT = path.resolve(__dirname, "..");
@@ -488,6 +488,17 @@ async function main(): Promise<void> {
     assert.equal(backToParent("P", null), false);
     assert.equal(backToParent("P", "Q"), false);
   });
+  await check("E5b 点链接会不会在别处打开（纯函数，跟手机外壳、Next 的 Link 同一组条件）：普通左键不会；改键、中键、新窗口、下载都会；拦没拦过（defaultPrevented）不看", () => {
+    const a = (attrs: Record<string, string> = {}) => ({ getAttribute: (n: string) => attrs[n] ?? null, hasAttribute: (n: string) => n in attrs });
+    assert.equal(opensElsewhere({ button: 0, currentTarget: a() }), false);
+    assert.equal(opensElsewhere({ button: 0, currentTarget: a({ target: "_self" }) }), false);
+    assert.equal(opensElsewhere({ button: 0, currentTarget: a(), defaultPrevented: true } as any), false, "手机外壳拦下的普通点击照样算当前页");
+    for (const e of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { button: 2 }, { nativeEvent: { which: 2 } }]) {
+      assert.equal(opensElsewhere({ button: 0, currentTarget: a(), ...e }), true, JSON.stringify(e));
+    }
+    assert.equal(opensElsewhere({ button: 0, currentTarget: a({ target: "_blank" }) }), true);
+    assert.equal(opensElsewhere({ button: 0, currentTarget: a({ download: "" }) }), true);
+  });
 
   // 真挂手机端详情页：路由、全局的「从哪张原单点进来」、取数据都换成桩，看它退回去还是换页
   function pageHarness(opts: { strict?: boolean } = {}) {
@@ -514,7 +525,7 @@ async function main(): Promise<void> {
       "../../orders-state": { useOrdersState: () => ({ setCache }), emptyOrdersCache: () => ({}) },
       "../../../../../../../packages/shared-types/shipment-status": { classifyStatusGroup: () => "transit" },
       "../../prealert-data": { warehouseKeys: {} },
-      "../../tracking-data": { backToParent, wholeChildRedirect, fetchMobileTracking: async (id: string) => data[id], trackingStatus: (v: string) => v, trackingTime: (v: string) => v },
+      "../../tracking-data": { backToParent, opensElsewhere, wholeChildRedirect, fetchMobileTracking: async (id: string) => data[id], trackingStatus: (v: string) => v, trackingTime: (v: string) => v },
       // 样式表：引进来是 default 导出，类名就用键名
       "../../subpages.module.css": { __esModule: true, default: new Proxy({}, { get: (_t, k) => String(k) }) },
     });
@@ -535,14 +546,25 @@ async function main(): Promise<void> {
       /** 同一个页面换单号（Next 动态路由不重新挂载，只换参数） */
       async goTo(id: string) { route.id = id; view!.flush(); await view!.settle(); },
       settle() { return view!.settle(); },
-      /** 照 Next 16 Link 的先后点「子运单」：先 onClick；按住改键点到此为止（浏览器开新标签页、当前页不走）；普通点才 onNavigate，再跳 */
-      clickChild(no: string, modified = false): boolean {
+      /**
+       * 照真实顺序点「子运单」（审查第 4 轮：原来少了手机外壳那一步，测试是假绿）：
+       *  手机外壳（默认）：document 捕获阶段先跑 —— 普通左键它先 preventDefault、自己跳；改键 / 中键 / 新窗口 / 下载它不管
+       *    → React 冒泡到 Link：先跑页面自己的 onClick → Next 看到拦过（defaultPrevented）就不往下走、不调 onNavigate → 外壳跳过去
+       *  电脑浏览器、外壳没接手（shell: false）：页面 onClick → Next：在别处打开的交给浏览器；普通点调 onNavigate、自己跳
+       * 「在别处打开」这里自己照 mobile-shell.tsx / Next 的 link.js 判断，不用被测的 opensElsewhere。返回当前这一页有没有走
+       */
+      clickChild(no: string, how: { shell?: boolean; button?: number; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; target?: string; download?: boolean } = {}): boolean {
         const link = view!.nodes().find((n) => n.type === LinkStub && n.props.href === `/m/orders/${no}`);
         assert.ok(link, `「子运单」里没有 ${no}`);
-        const e = { metaKey: modified, ctrlKey: false, shiftKey: false, altKey: false, preventDefault() {} };
-        link.props.onClick?.(e);
-        if (modified) return false;
-        link.props.onNavigate?.({ preventDefault() {} });
+        const anchor = { getAttribute: (n: string) => (n === "target" ? how.target ?? null : null), hasAttribute: (n: string) => n === "download" && how.download === true };
+        const e: any = { button: how.button ?? 0, metaKey: !!how.metaKey, ctrlKey: !!how.ctrlKey, shiftKey: !!how.shiftKey, altKey: !!how.altKey,
+          nativeEvent: { which: (how.button ?? 0) === 1 ? 2 : 1 }, currentTarget: anchor, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; } };
+        const elsewhere = e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (!!how.target && how.target !== "_self") || how.download === true;
+        if (how.shell !== false && !elsewhere) e.preventDefault(); // 手机外壳：捕获阶段先拦下普通点击
+        link.props.onClick?.(e);                                    // React 冒泡到 Link：页面自己的 onClick
+        if (e.defaultPrevented) return true;                        // Next 看到拦过就不往下走（不调 onNavigate）；外壳自己跳
+        if (elsewhere) return false;                                // 交给浏览器在别处打开，当前页不走
+        link.props.onNavigate?.({ preventDefault() {} });           // Next 自己跳
         return true;
       },
       async liveRefresh() { await refresh!(new AbortController().signal, true); await view!.settle(); },
@@ -601,14 +623,14 @@ async function main(): Promise<void> {
     // 打开子单时标题照旧写它自己的号（dsh 审查第 3 轮：没分柜的会自动换到原单页；换不过去时标题跟内容对得上）
     assert.match(page, /<small>\{order\.trackingNo\}<\/small>/);
   });
-  await check("E10 真组件（同一个页面换单号，Next 动态路由不重新挂载）：在原单页点「子运单」→ 记下来源 → 「父运单」按钮退回去；子单看着看着变成没分柜也退回去", async () => {
+  await check("E10 真组件（手机外壳 + 同一个页面换单号）：在原单页点「子运单」（外壳先拦下、自己跳）→ 照样记下来源 → 「父运单」按钮退回去；子单变成没分柜也退回去（审查第 4 轮）", async () => {
     const h = pageHarness();
     h.setParent();
     h.setChild("P-1");
     h.open("P");
     await h.settle();
     assert.equal(h.clickChild("P-1"), true);
-    assert.equal(h.demo.parentEntry, "P", "真跳过去才记");
+    assert.equal(h.demo.parentEntry, "P", "当前页要跳了，得记上来源");
     await h.goTo("P-1");
     assert.equal(h.demo.parentEntry, null, "进了子单页就清掉");
     assert.deepEqual(h.calls, []);
@@ -621,20 +643,43 @@ async function main(): Promise<void> {
     await h.liveRefresh();
     assert.deepEqual(h.calls, ["back"]);
   });
-  await check("E11 真组件：按住 Ctrl / Cmd 点「子运单」（新标签页打开、当前页没走）→ 不记来源；当前页以后从老链接进子单 → 换页，不退错页（Codex 审查第 3 轮）", async () => {
+  await check("E10b 真组件（电脑浏览器、外壳没接手）：普通点「子运单」→ 记下来源 → 「父运单」按钮退回去", async () => {
     const h = pageHarness();
     h.setParent();
+    h.setChild("P-1");
     h.open("P");
     await h.settle();
-    assert.equal(h.clickChild("P-1", true), false);
-    assert.equal(h.demo.parentEntry, null, "按住改键点不能记来源");
-    h.setChild("P");
+    assert.equal(h.clickChild("P-1", { shell: false }), true);
+    assert.equal(h.demo.parentEntry, "P");
     await h.goTo("P-1");
-    assert.deepEqual(h.calls, ["replace /m/orders/P"]);
-    const page = read("apps/web/src/app/m/orders/[id]/page.tsx");
-    assert.match(page, /href=\{`\/m\/orders\/\$\{encodeURIComponent\(child\.trackingNo\)\}`\} onNavigate=\{\(\) => \{/, "记来源要放在 onNavigate（真跳了才调），不放在 onClick");
+    const btn = h.parentButton();
+    assert.ok(btn, "页面上要有「父运单」按钮");
+    btn.props.onClick();
+    assert.deepEqual(h.calls, ["back"]);
   });
-  await check("E12 真组件（React 严格模式：effect 装、拆、再装一遍）：从原单点进来的来源不会被第二遍冲掉，照样退回去", async () => {
+  await check("E11 真组件：按住 Ctrl / Cmd / Shift / Alt、中键、链接要在新窗口开、下载 —— 在别处打开、当前页没走 → 一律不记来源（手机外壳和电脑浏览器都一样）；当前页以后从老链接进子单 → 换页，不退错页", async () => {
+    const ways = [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { target: "_blank" }, { download: true }];
+    for (const shell of [true, false]) {
+      for (const way of ways) {
+        const h = pageHarness();
+        h.setParent();
+        h.open("P");
+        await h.settle();
+        assert.equal(h.clickChild("P-1", { shell, ...way }), false, JSON.stringify({ shell, way }));
+        assert.equal(h.demo.parentEntry, null, `不能记来源：${JSON.stringify({ shell, way })}`);
+        h.setChild("P");
+        await h.goTo("P-1");
+        assert.deepEqual(h.calls, ["replace /m/orders/P"], JSON.stringify({ shell, way }));
+      }
+    }
+    const page = read("apps/web/src/app/m/orders/[id]/page.tsx");
+    assert.match(page, /href=\{`\/m\/orders\/\$\{encodeURIComponent\(child\.trackingNo\)\}`\} onClick=\{event => \{[\s\S]{0,600}?if \(opensElsewhere\(event\)\) return;\s*setParentEntry\(order\.trackingNo\);/, "点的时候记，先排除在别处打开的");
+    // 只看代码（注释里提到这两个词不算）
+    assert.doesNotMatch(page, /onNavigate=\{/, "不能放 onNavigate：手机外壳拦下普通点击后 Next 不调它");
+    assert.doesNotMatch(page, /event\.defaultPrevented|\.defaultPrevented\)/, "不能看拦没拦过：手机外壳拦普通点击是故意的");
+  });
+  // ⚠️ 只是近似：这里只把第一次挂上去的 effect 装、拆、再装一遍，没有模拟严格模式下组件函数多跑一遍、Context 更新的调度（审查第 4 轮）
+  await check("E12 页面组件（近似 React 严格模式：effect 装、拆、再装一遍）：从原单点进来的来源不会被第二遍冲掉，照样退回去", async () => {
     const h = pageHarness({ strict: true });
     h.demo.parentEntry = "P";
     h.setChild("P-1");

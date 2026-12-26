@@ -48,14 +48,14 @@
 - `/client/orders` 每票多给 `childTrackingNos`（只用来搜；子单按「是自己的单」过滤，而且要跟原单同一张订单）；客户网页「运单号」框和导出筛选（`clientOrderFilterRow` 的 `childTrackingNos`）都认。员工那一行不给，照旧（第二批）。
 - 客服对话选运单 `listChatRefs`：整个函数一律照字面搜（`% _ \` 转义）；先找号码对得上的子单（同一客户、按单号排、最多 200 条），把它们的原单单独查出来（同一客户、同一张订单才算），排在最前面，再接原来的模糊结果（去重），截到 30 张。两个截断标记：`shipmentsTruncated`（只列了 30 张）、`shipmentMatchesTruncated`（对得上的子单超过 200 张，页面提示把号打全）。
 - 轨迹弹窗：`wholeChild` 只认后端显示号（老后端不下发 → 照旧分页签）；合页时派送信息先看子单、没有退回原单那张（9-17 不动的那 10 票）、写「件数：N 件」；拆派仓照片按子单号取；记录旁来源按显示号比。单独打开一张子单（员工从装柜管理 / 尾端派送按子单号打开）弹窗照旧写它自己的号（那份数据只有子单那半截轨迹，第二批再说）。撤销纠错记录、管理员删过的记录照旧写真号。
-- 手机端详情：没分柜的原单页带上子单的派送信息（状态和时间从同一张单取），不列「子运单」；打开没分柜的子单 → 换到原单页：这一页是从原单「子运单」真跳过来的（`onNavigate` 时记、进页读一次就清）就退回去，别的换页（`tracking-data.ts` 的 `wholeChildRedirect` / `backToParent`，「父运单」按钮同一条）。子单页标题照旧写它自己的号。跳转工具放 ref，取数据那个 effect 的依赖原样不动。
+- 手机端详情：没分柜的原单页带上子单的派送信息（状态和时间从同一张单取），不列「子运单」；打开没分柜的子单 → 换到原单页：这一页是从原单「子运单」点过来的（点的时候记——先用 `opensElsewhere` 排除改键 / 中键 / 新窗口 / 下载；进页读一次就清）就退回去，别的换页（`tracking-data.ts` 的 `wholeChildRedirect` / `backToParent`，「父运单」按钮同一条）。子单页标题照旧写它自己的号。跳转工具放 ref，取数据那个 effect 的依赖原样不动。
 - 签收单：只有客户签收单中文页「单号」用显示号；柜子派送清单 B 列、总票数照旧（第二批）。
 
 ## 检查
 - 三个类型检查都过。
 - 相关老测试 42 个：改动后红了 8 个，都是测试把旧写法钉死了、或假数据库不认新加的查询（不是功能错），逐个更新（chaipai-source W3、push-shipment-status T2、mobile-notifications-page、mobile-notifications、client-waybill-sort、mobile-order-search-api 补桩 / 名单；hide-operator-identity、lastmile-product-names 把分组计数改成普通查询后自己就过了）。本机照构建组整套跑出来又漏了一个：shipment-track-actions（跟两个测试写在同一步，挑相关测试时没抓到），假数据库补 `_count`。
-- 新测试 `test:child-no-display` 34 项（规矩、取家底、推送、真渲染弹窗、手机端、签收单真模板、两处搜索、接口源码）、`test:child-no-display-db` 12 项（真库 + 真接口 + 代理 + 真装柜卸柜 + 挂错订单的脏子单）。纯逻辑测试里 export-filter 用运行时加载（它引了带页面的 ShipmentTableGrid.tsx，直接 import 脚本类型检查会报没开 jsx）。
-- 变异验证：纯逻辑 22 处、连库 12 处，改回老写法全红（`主仓库 .audit/2026-12-26/child-no-display/mutation/`）。
+- （第 1 轮时）新测试 `test:child-no-display` 34 项（规矩、取家底、推送、真渲染弹窗、手机端、签收单真模板、两处搜索、接口源码）、`test:child-no-display-db` 12 项（真库 + 真接口 + 代理 + 真装柜卸柜 + 挂错订单的脏子单）。后面每轮的数字见各轮审查那一节。纯逻辑测试里 export-filter 用运行时加载（它引了带页面的 ShipmentTableGrid.tsx，直接 import 脚本类型检查会报没开 jsx）。
+- （第 1 轮时）变异验证：纯逻辑 22 处、连库 12 处，改回老写法全红（`主仓库 .audit/2026-12-26/child-no-display/mutation/`）。
 - 连库组整组（本机临时库，66 项）：64 项一遍过；sourcing-push-db（随机编号带 thb，12-20 GitHub 也红过）、sign-photos-multi-db（D1 第一张换成哪张，整组跑时红一次）单独重跑都过，这两块代码没动。
 - 构建组本机整套第一遍 157 步红 2（测试脚本类型检查、shipment-track-actions），都修了。
 - 线上只读（q8）：没分柜 3802 票里原单 / 子单状态对不上的只有 10 票 = 9-17 不动的那 10 票（原单已签收、子单泰国仓、派送单开在原单上）；两边都有派送单 0 票。合页后这 10 票显示跟原来原单那一页一样。
@@ -86,11 +86,19 @@ dsh 没有必须改的（6 条建议）；Codex 2 条必须改 + 4 条建议。�
 
 ## Codex / dsh 审查第 3 轮（`codex-r3.md`、`dsh-r3.md`）
 dsh 没有必须改的（5 条建议）；Codex 1 条必须改 + 3 条建议。处理：
-1. 按住 Ctrl / Cmd 点「子运单」（Codex 必须改）：Next 16 的 Link 先跑 onClick 再判断改键，新标签页打开、当前页没走，来源却记上了 → 记来源从 onClick 挪到 onNavigate（真在当前页跳了才调）。
+1. 按住 Ctrl / Cmd 点「子运单」（Codex 必须改）：Next 16 的 Link 先跑 onClick 再判断改键，新标签页打开、当前页没走，来源却记上了 → 当时把记来源挪到了 onNavigate（**第 4 轮发现手机外壳里 onNavigate 根本不调，又改回去了，见下**）。
 2. 打开子单时的标题（dsh 建议 4、5）：员工从装柜管理 / 尾端派送按子单号打开弹窗、手机端换不到原单页时，标题写原单号但内容只有子单那半截 → 打开子单时弹窗和手机端标题照旧写它自己的号（客户的入口都是原单号，不受影响）。
 3. 测试（两家建议）：真挂页面组件补「同一个页面换单号」（Next 动态路由不重新挂载）、React 严格模式、照 Next 16 的先后点链接（改键点不调 onNavigate）；连库补客服对话原来几种搜法的正向回归（国内快递单号、产品行国内单号、订单品名、产品品名、号里带 % _ \ 的）、搜原单号原单只出一次、「30 + 1 张子单带出的」也算截断。
 4. 文档（两家建议）：客服对话、客户网页、手机端、轨迹弹窗几行改成现在的做法。
 - 改完：纯逻辑新测试 43 项、连库 18 项。
+
+## Codex / dsh 审查第 4 轮（`codex-r4.md`、`dsh-r4.md`）
+两家都提了同一条必须改（Codex 2 条 = 这一条 + 测试假绿；dsh 1 条）：
+1. 手机外壳（`mobile-shell.tsx`）在 document 捕获阶段先把普通左键点击 `preventDefault`、自己 `router.push`；Next 的 Link 看到拦过（`defaultPrevented`）就不往下走 —— **onNavigate 在手机上根本不调**，上一轮挪过去以后「从原单点进来」从来没记上，「父运单」按钮和自动换页都变成 replace（多压一页返回记录）。
+   → 记来源改回 onClick，先用 `tracking-data.ts` 的 `opensElsewhere` 排除在别处打开的点击（不是左键、Ctrl / Cmd / Shift / Alt、target 不是 _self、下载；跟外壳放行的条件、Next 的 Link 一样）。**不看 `defaultPrevented`**（外壳拦普通点击是故意的）。
+2. 测试假绿：原来的假 Link 直接调 onNavigate，没模拟外壳先拦 → 改成照真实顺序：外壳捕获阶段先拦 → 页面 onClick → Next 看到拦过不往下走 → 外壳跳；电脑浏览器（外壳没接手）走 onNavigate。补外壳 / 电脑两种普通点（都记）、七种在别处打开的点法（都不记）。
+3. 建议：严格模式那项写明是近似；第 14 项三个特殊字符各配一张干扰单号（`_` 对 X、`%` 对 XY、`\1` 对 1）。
+- 改完：纯逻辑新测试 45 项、连库 18 项。
 
 ## 进度
 - 12-26：分支 `child-no-display`（基于 246bce37）。线上只读核对完。代码、测试写完。

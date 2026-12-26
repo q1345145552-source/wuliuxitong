@@ -382,7 +382,16 @@ async function main(): Promise<void> {
       await pm.orderProduct.create({ data: { id: "zz_cnd_p_ZZCNDF", companyId: CO, orderId: "zz_cnd_o_ZZCNDF", itemName: "ZZ产品品名乙", sortOrder: 0, domesticTrackingNo: "ZZPD777" } });
       const refs = async (q: string) => must("GET /client/chat/refs", CLIENT, {}, { q });
       const nosOf = async (q: string) => ((await refs(q)).shipments as Row[]).map((x) => x.no);
+      // 这一句只证明原来几种字段照样搜得到（号里带 % _ \\ 的目标自己总能对上）；真正证明「照字面、不当通配符」的是下面的干扰单号和第 5、11 项
       for (const q of ["ZZSF_9%\\X", "zzsf_9%\\x", "ZZPD777", "ZZ订单品名甲", "ZZ产品品名乙"]) assert.deepEqual(await nosOf(q), ["ZZCNDF"], q);
+      // 三个特殊字符各配一张长得像的干扰单（审查第 4 轮）：没转义的话 _ 会对上 X、% 会对上 XY、\\1 会被当成 1 —— 干扰单就跟着出来了
+      for (const [target, decoy] of [["ZZSPA_1", "ZZSPAX1"], ["ZZSPB%1", "ZZSPBXY1"], ["ZZSPC\\1", "ZZSPC1"]]) {
+        const tNo = `ZZCNDT_${target.slice(4, 5)}`;
+        const dNo = `ZZCNDD_${target.slice(4, 5)}`;
+        await mk(CLIENT, tNo, 1, { domesticTrackingNo: target });
+        await mk(CLIENT, dNo, 1, { domesticTrackingNo: decoy });
+        assert.deepEqual(await nosOf(target), [tNo], `${target} 只该找到目标，不该带出 ${decoy}`);
+      }
       // 搜原单号：原单号本身、它的子单 ZZCNDW-1 都对得上 —— 原单只出现一次（去重）
       assert.deepEqual(await nosOf("ZZCNDW"), ["ZZCNDW"]);
       // 30 张普通结果（原单那句没超 30）+ 1 张只靠子单带出的原单 = 31 张 → 也算截断，子单带出的那张排第一
