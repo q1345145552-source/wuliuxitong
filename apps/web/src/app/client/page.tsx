@@ -79,10 +79,16 @@ const initialSearch = {
   warehouseId: "",
 };
 
+// 「运单号」框：原单号或它的子单号包含输入的就算（2026-12-26：客户手上有旧推送、旧签收单里的 -1，输进来要能找到原单那一行）
+function orderTrackingNoMatches(item: OrderItem, keyword: string) {
+  const kw = keyword.toLowerCase();
+  return [item.trackingNo, ...(item.childTrackingNos ?? [])].some((no) => (no ?? "").toLowerCase().includes(kw));
+}
+
 // 手动查询与实时更新使用同一份筛选，不能拿没提交的输入或整组结果覆盖当前查询。
 function filterQueryOrders(baseOrders: OrderItem[], search: typeof initialSearch) {
   return baseOrders
-    .filter((item) => !search.batchNo || (item.trackingNo ?? "").toLowerCase().includes(search.batchNo.toLowerCase()))
+    .filter((item) => !search.batchNo || orderTrackingNoMatches(item, search.batchNo))
     .filter((item) => {
       const d = beijingDate(item.createdAt); // 按北京时间的日子比（2026-09-29）
       if (search.arrivedDateFrom && d < search.arrivedDateFrom) return false;

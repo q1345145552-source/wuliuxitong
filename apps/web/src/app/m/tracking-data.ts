@@ -4,9 +4,10 @@ import type { MessageKey } from "./i18n";
 
 type Event = { toStatus: string; changedAt: string };
 type ApiEvent = Event & { trackingNo?: string };
-type Child = { trackingNo: string; currentStatus: string; packageCount: number | null };
+// displayTrackingNo (2026-12-26): the number people see. A child that holds the whole shipment (no real split) shows its parent's number.
+type Child = { trackingNo: string; displayTrackingNo?: string; currentStatus: string; packageCount: number | null; lastmile?: { status: string } | null };
 type TrackResponse = {
-  trackingNo: string; currentStatus: string; itemName: string | null;
+  trackingNo: string; displayTrackingNo?: string; currentStatus: string; itemName: string | null;
   products?: { itemName: string; packageCount: number | null }[];
   packageUnit: string | null; receiverNameTh: string | null; receiverAddressTh: string | null;
   partialAhead?: string; timeline: ApiEvent[]; children?: Child[]; lastmile?: { status: string } | null;
@@ -47,18 +48,25 @@ export async function fetchMobileTracking(trackingNo: string, signal: AbortSigna
   // Explicit allowlist: never retain remarks, next stops, containers, operators, photos or contact details.
   const timeline = (raw.timeline ?? []).map(row => ({ toStatus: row.toStatus, changedAt: row.changedAt }))
     .sort((a, b) => Date.parse(a.changedAt) - Date.parse(b.changedAt));
+  // 没分柜（2026-12-26）：一张子单、整票都在里面，后端给它的显示号就是原单号。原单页把它当自己：
+  // 派送信息开在这张子单上，派送状态和时间取它的；不再列「子运单」。判断只认后端下发的 displayTrackingNo。
+  const wholeChild = raw.children?.length === 1 && raw.children[0].displayTrackingNo === raw.trackingNo ? raw.children[0] : null;
+  // 子单没有派送单就退回原单自己那张（8 月底以前有过开在空父单上的老单）
+  const lastmile = wholeChild ? (wholeChild.lastmile ?? raw.lastmile ?? null) : (raw.lastmile ?? null);
+  const ownNumbers = new Set([trackingNo, ...(wholeChild ? [wholeChild.trackingNo] : [])]);
   const deliveryStatus = ({ pending: "deliveryPending", dispatched: "statusOutForDelivery", delivering: "statusOutForDelivery",
-    outfordelivery: "statusOutForDelivery", signed: "delivered", delivered: "delivered", cancelled: "statusCancelled" } as Record<string, MessageKey>)[raw.lastmile?.status.toLowerCase() ?? ""] ?? "deliveryPending";
+    outfordelivery: "statusOutForDelivery", signed: "delivered", delivered: "delivered", cancelled: "statusCancelled" } as Record<string, MessageKey>)[lastmile?.status.toLowerCase() ?? ""] ?? "deliveryPending";
   const deliveryEvent = (raw.timeline ?? [])
-    .filter(row => (!row.trackingNo || row.trackingNo === trackingNo) && trackingStatus(row.toStatus) === deliveryStatus)
+    .filter(row => (!row.trackingNo || ownNumbers.has(row.trackingNo)) && trackingStatus(row.toStatus) === deliveryStatus)
     .sort((a, b) => Date.parse(a.changedAt) - Date.parse(b.changedAt)).at(-1);
   return {
-    trackingNo: raw.trackingNo, currentStatus: raw.currentStatus, itemName: raw.itemName,
+    trackingNo: raw.trackingNo, displayTrackingNo: raw.displayTrackingNo || raw.trackingNo,
+    currentStatus: raw.currentStatus, itemName: raw.itemName,
     products: (raw.products ?? []).map(row => ({ itemName: row.itemName, packageCount: row.packageCount })),
     packageUnit: raw.packageUnit, receiverNameTh: raw.receiverNameTh, receiverAddressTh: raw.receiverAddressTh,
     partialAhead: raw.partialAhead ? "partial" : undefined, timeline,
-    children: (raw.children ?? []).map(row => ({ trackingNo: row.trackingNo, currentStatus: row.currentStatus, packageCount: row.packageCount })),
+    children: wholeChild ? [] : (raw.children ?? []).map(row => ({ trackingNo: row.trackingNo, currentStatus: row.currentStatus, packageCount: row.packageCount })),
     parentTrackingNo, transportMode: order?.transportMode ?? null, packageCount, warehouseId: order?.warehouseId ?? null,
-    lastmile: raw.lastmile ? { status: deliveryStatus, changedAt: deliveryEvent?.changedAt ?? null } : null,
+    lastmile: lastmile ? { status: deliveryStatus, changedAt: deliveryEvent?.changedAt ?? null } : null,
   };
 }

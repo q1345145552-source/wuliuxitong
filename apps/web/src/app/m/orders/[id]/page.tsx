@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDemoState } from "../../demo-state";
 import { useLanguage } from "../../language-provider";
 import { navigateWithTransition } from "../../mobile-shell";
@@ -23,6 +23,9 @@ export default function Page() {
   const { setCache } = useOrdersState();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ id: string; data?: MobileTracking; error?: "missing" | "failed" } | null>(null);
+  // 换到原单页用（2026-12-26）：放进 ref 再用，不进下面那个 effect 的依赖 —— 那个 effect 一重跑就把整页数据重拉一遍
+  const routerRef = useRef(router);
+  useEffect(() => { routerRef.current = router; }, [router]);
   useEffect(() => {
     setResult(null);
     // 移动端沿用移动 API 和原生前后台事件，不依赖网页同源的 /auth/events。
@@ -30,6 +33,11 @@ export default function Page() {
       try {
         const data = await fetchMobileTracking(id, signal);
         if (signal.aborted) return;
+        // 没分柜的子单（2026-12-26）：对外就是原单，换到原单页看合在一起的那份（老链接、直接输网址才会到这）
+        if (data.parentTrackingNo && data.displayTrackingNo === data.parentTrackingNo) {
+          routerRef.current.replace(`/m/orders/${encodeURIComponent(data.parentTrackingNo)}`);
+          return;
+        }
         setResult({ id, data });
         // 返回运单列表时复用的是内存里的卡片，不能把更新前的状态再显示出来。
         setCache(previous => {
@@ -65,7 +73,7 @@ export default function Page() {
   </main>;
   if (!order) return <main className={s.content}><div className={s.empty} role="alert"><p>{t(current.error === "missing" ? "trackingMissing" : "trackingFailed")}</p>{current.error === "failed" && <button onClick={() => setAttempt(value => value + 1)}>{t("sessionRetry")}</button>}</div></main>;
   return <main className={s.content}>
-    <div className={s.hero}><small>{order.trackingNo}</small><h2>{t(trackingStatus(order.currentStatus))}</h2><p>{t("method")}: {order.transportMode ? t(order.transportMode === "land" ? "road" : "sea") : "—"}</p>{order.partialAhead && <p>{t("trackingPartial")}</p>}</div>
+    <div className={s.hero}><small>{order.displayTrackingNo || order.trackingNo}</small><h2>{t(trackingStatus(order.currentStatus))}</h2><p>{t("method")}: {order.transportMode ? t(order.transportMode === "land" ? "road" : "sea") : "—"}</p>{order.partialAhead && <p>{t("trackingPartial")}</p>}</div>
     {order.parentTrackingNo && <button className={s.secondary} onClick={() => {
       // Parent links push a real route: keep the parent/list history and scroll restoration.
       if (parentEntry === order.parentTrackingNo) navigateWithTransition("back", () => router.back());

@@ -37,6 +37,7 @@ import { RELEASE_STATUSES, heldMessage, loadCandidates, logHeldAfterCommit, spli
 import { finance2HoldsConfig } from "../finance2-holds/config";
 import { BusinessError } from "../core/business-error";
 import { parseSignPhotoRef, readSignPhoto, signPhotoRefsFor } from "../admin-ops/sign-photos";
+import { displayNoFrom, loadDisplayFamilies } from "../shipments/display-tracking-no";
 // 柜子状态流程的唯一定义处，别在本文件里再抄一份
 import {
   CONTAINER_STATUS_FLOW,
@@ -1749,11 +1750,15 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
           select: { beforeJson: true, createdAt: true }, orderBy: { createdAt: "desc" },
         })).flatMap(archivedCorrection)
       : [];
+    // 对外显示哪个号（2026-12-26，规矩见 packages/shared-types/display-tracking-no.ts）：
+    // 没分柜的子单显示原单号，弹窗据此把「原单」「-1」两个页签合成一页。只给人看，页签切换、取图照旧认 trackingNo
+    const displayFamilies = await loadDisplayFamilies(prisma, auth.companyId, [shipment.parentTrackingNo ?? shipment.trackingNo]);
     ok(res, {
       ...(corrections.length ? { corrections } : {}),
       /** 前端据此决定要不要显示操作人等内部信息 */
       viewerRole: auth.role,
       trackingNo: shipment.trackingNo,
+      displayTrackingNo: displayNoFrom(displayFamilies, shipment),
       orderId: shipment.order?.id ?? null,
       orderNo: shipment.order?.orderNo ?? null,
       // 品名空串（待入库还没填，订单那一列不许空）当没有：弹窗显示「品名：—」不是空白（F10）
@@ -1811,6 +1816,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       children: childShipments.length > 0
         ? childShipments.map((cs) => ({
             trackingNo: cs.trackingNo,
+            displayTrackingNo: displayNoFrom(displayFamilies, cs),
             batchNo: auth.role === "client" ? null : cs.batchNo,
             // 子单和父单是同一张订单的货，品名把订单全部产品名带上（2026-09-10 Codex 复核 P1：
             // 子单自己的 itemName 要么只有第一个产品名、要么是空的，轨迹弹窗子单页签会显示「鞋」或「—」）

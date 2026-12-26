@@ -6,6 +6,9 @@ import { NOTIFICATION_STATUSES } from "../../../../../packages/shared-types/noti
 export type MobileNotification = {
   id: string;
   trackingNo: string;
+  /** The number shown to people (2026-12-26): a child that holds the whole shipment shows its parent's number. Links still use trackingNo.
+   *  Optional: rows cached before this field existed do not have it; show trackingNo then. */
+  displayTrackingNo?: string;
   parentTrackingNo: string | null;
   status: string;
   changedAt: string;
@@ -16,7 +19,7 @@ export type MobileNotification = {
 const statuses = new Set<string>(NOTIFICATION_STATUSES);
 
 export async function fetchMobileNotifications(signal: AbortSignal): Promise<MobileNotification[]> {
-  const data = await requestMobileApi<{ items: (Omit<MobileNotification, "itemName"> & { itemName?: unknown })[] }>("/client/notifications", { signal });
+  const data = await requestMobileApi<{ items: (Omit<MobileNotification, "itemName" | "displayTrackingNo"> & { itemName?: unknown; displayTrackingNo?: unknown })[] }>("/client/notifications", { signal });
   if (!Array.isArray(data.items)) throw new MobileApiError("response");
   // Keep only the notification contract, even if a future response gains internal fields.
   return data.items.map(row => {
@@ -25,7 +28,9 @@ export async function fetchMobileNotifications(signal: AbortSignal): Promise<Mob
         !statuses.has(row.status) || !Number.isFinite(Date.parse(row.changedAt))) throw new MobileApiError("response");
     // itemName arrived in round 39. A backend that has not been updated yet omits it: show the row without it.
     const itemName = typeof row.itemName === "string" ? row.itemName.trim() : "";
-    return { id: row.id, trackingNo: row.trackingNo, parentTrackingNo: row.parentTrackingNo,
+    // displayTrackingNo arrived on 2026-12-26. A backend that has not been updated yet omits it: show trackingNo as before.
+    const displayTrackingNo = typeof row.displayTrackingNo === "string" && row.displayTrackingNo ? row.displayTrackingNo : row.trackingNo;
+    return { id: row.id, trackingNo: row.trackingNo, displayTrackingNo, parentTrackingNo: row.parentTrackingNo,
       status: row.status, changedAt: row.changedAt, itemName: itemName || null };
   }).sort((a, b) => Date.parse(b.changedAt) - Date.parse(a.changedAt) || b.id.localeCompare(a.id));
 }

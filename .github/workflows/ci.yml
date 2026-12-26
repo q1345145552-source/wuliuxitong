@@ -295,6 +295,11 @@ jobs:
       - name: Test searching state
         run: npm run test:search-loading
 
+      # 没分柜的货不显示 -1（2026-12-26 老板「不应该只有分柜的才有-1这种吗」→ 方案一第一批：客户看的）：规矩只写一份（一张子单 + 原单 0 件 + 原单不在柜里）、
+      # 后台一页一起查家底、推送正文（查不出来照发）、轨迹弹窗合成一页（真组件渲染）、手机端详情、签收单中文页、客户网页 / 导出筛选搜 -1。不连库。
+      - name: Test child number display
+        run: npm run test:child-no-display
+
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
         run: npm run test:container-customer-export
@@ -1044,6 +1049,9 @@ jobs:
         run: bash .github/scripts/run-db-test.sh test:syscheck-0929-db
       - name: Test number_sequences migration file (real DB)
         run: bash .github/scripts/run-db-test.sh test:migration-number-seq-db
+      # 同上连库那一半：真库上的家底查询、客户 / 员工轨迹、通知、客户订单子单号、客服对话选运单、两个签收单接口；真装柜真卸柜后显示号跟着变；挂错订单的脏子单带不出别人的单
+      - name: Test child number display (real DB)
+        run: bash .github/scripts/run-db-test.sh test:child-no-display-db
 
   # 安卓 app 外壳（mobile/，2026-10-05 Codex 复审：原来 CI 只读源码不编译，Java / 资源 / 清单写错了要到打包机上才知道）。
   # 只打测试包（不需要签名钥匙，钥匙在老板电脑上、GitHub 这边没有）+ 跑模板里的单元测试；

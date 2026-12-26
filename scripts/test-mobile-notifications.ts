@@ -97,9 +97,24 @@ for (const status of ["inVietnam", "customsCleared"]) log(`fcl-${status}`, fcl, 
 const fclKid = shipment("FCL-1", { parentTrackingNo: "FCL", order: fcl.order });
 fcl.order.shipments.push(fclKid); log("fcl-kid", fclKid, "departed");
 let reads = 0;
+let displayReads = 0;
 (globalThis as any).__prisma = {
   shipment: { async findMany(args: Row) {
     reads++;
+    const keys = Object.keys(args.select).sort().join(",");
+    // 对外显示的号（2026-12-26）：一页一起查家底 —— 原单只取单号、件数、装柜记录条数；子单只取原单号。别的一概不取
+    if (keys === "_count,packageCount,trackingNo") {
+      displayReads++;
+      assert.deepEqual(args.select, { trackingNo: true, packageCount: true, _count: { select: { containerItems: true } } });
+      assert.equal(args.where.parentTrackingNo, null);
+      return ships.filter((s) => matches(s, args.where))
+        .map((s) => ({ trackingNo: s.trackingNo, packageCount: s.packageCount ?? null, _count: { containerItems: (s.containerItems ?? []).length } }));
+    }
+    if (keys === "parentTrackingNo" && !args.where.order) {
+      displayReads++;
+      assert.deepEqual(args.select, { parentTrackingNo: true });
+      return ships.filter((s) => matches(s, args.where)).map((s) => ({ parentTrackingNo: s.parentTrackingNo }));
+    }
     assert.deepEqual(Object.keys(args.select).sort(), ["parentTrackingNo", "statusLogs"]);
     assert.deepEqual(args.select.statusLogs.select, { toStatus: true });
     return ships.filter((s) => matches(s, args.where)).map((s) => ({ parentTrackingNo: s.parentTrackingNo,
@@ -132,16 +147,21 @@ async function main() {
     const before = reads; assert.equal((await call(role)).status, role ? 403 : 401); assert.equal(reads, before);
   }
   const readsBefore = reads;
+  const displayBefore = displayReads;
   const result = await call(); assert.equal(result.status, 200);
-  assert.equal(reads - readsBefore, 2, "品名不能造成每条通知查一次库");
+  // 查通知两次 + 对外显示的号最多两次（一页一起查，2026-12-26）：条数再多也是这几次
+  assert.equal(reads - readsBefore - (displayReads - displayBefore), 2, "品名不能造成每条通知查一次库");
+  assert.ok(displayReads - displayBefore <= 2, "显示号一页一起查，不能每条通知查一次库");
   const data = result.payload.data;
   assert.deepEqual(Object.keys(data).sort(), ["items", "serverTime"]);
   assert.ok(Math.abs(Date.parse(data.serverTime) - Date.now()) < 5000);
   const ids = data.items.map((i: Row) => i.id);
   assert.deepEqual(new Set(ids), new Set(["step0", "step1", "step2", "step3", "step4", "step5", "step6", "child-inVietnam", "child-customsCleared", "child0", "child1", "parent-early", "shipped", "received", "name-order", "name-shipment", "name-none", "name-long"]));
   for (const item of data.items) {
-    assert.deepEqual(Object.keys(item).sort(), ["changedAt", "id", "itemName", "parentTrackingNo", "status", "trackingNo"]);
+    assert.deepEqual(Object.keys(item).sort(), ["changedAt", "displayTrackingNo", "id", "itemName", "parentTrackingNo", "status", "trackingNo"]);
     assert.equal(item.parentTrackingNo, item.trackingNo.startsWith("P-") ? "P" : null);
+    // P 拆成了 P-1、P-2（真分柜）：照旧显示子单自己的号；原单就是它自己的号
+    assert.equal(item.displayTrackingNo, item.trackingNo);
     assert.ok(item.itemName === null || (typeof item.itemName === "string" && item.itemName === item.itemName.trim() && item.itemName));
   }
   const nameOf = (id: string) => data.items.find((i: Row) => i.id === id).itemName;
@@ -175,6 +195,30 @@ async function main() {
     log(id, normal, status, 0);
     assert.equal((await call()).payload.data.items[0].id, id);
   }
+  // 没分柜（2026-12-26）：原单 0 件、只拆出一张子单 → 子单的通知显示原单号；点开的地址照旧按原单号
+  const wholeOrder: Row = { ...normal.order, clientId: "three", shipments: [] };
+  const wholeParent = shipment("W", { order: wholeOrder, packageCount: 0 });
+  const wholeKid = shipment("W-1", { parentTrackingNo: "W", order: wholeOrder, packageCount: 5 });
+  wholeOrder.shipments = [wholeParent, wholeKid];
+  log("whole-kid", wholeKid, "departed");
+  const shownFor = async () => (await call("client", "three")).payload.data.items.map((i: Row) => [i.id, i.trackingNo, i.displayTrackingNo, i.parentTrackingNo]);
+  assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W", "W"]]);
+  // 原单还剩货（只装了一部分）：照旧显示子单号
+  wholeParent.packageCount = 2;
+  assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W-1", "W"]]);
+  // 原单件数没记：不当 0，照旧显示子单号
+  wholeParent.packageCount = null;
+  assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W-1", "W"]]);
+  // 原单自己在柜里（6 月以前的老样子）：照旧显示子单号
+  wholeParent.packageCount = 0;
+  wholeParent.containerItems = [{ container: { isFcl: false } }];
+  assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W-1", "W"]]);
+  wholeParent.containerItems = [];
+  // 又装了第二张子单（真分柜）：两张都显示自己的号
+  const wholeKid2 = shipment("W-2", { parentTrackingNo: "W", order: wholeOrder, packageCount: 1 });
+  wholeOrder.shipments.push(wholeKid2);
+  log("whole-kid2", wholeKid2, "departed", 900);
+  assert.deepEqual(await shownFor(), [["whole-kid2", "W-2", "W-2", "W"], ["whole-kid", "W-1", "W-1", "W"]]);
   assert.match(readFileSync("apps/api/src/main.ts", "utf8"), /registerClientNotificationRoutes\(app\)/);
   delete (globalThis as any).__prisma;
   console.log("PASS notifications: auth, ownership/company, approval/FCL, seven steps (including Vietnam/clearance), excluded steps, 30 days, future exclusion, safe fields, item names (all products, child uses order, fallbacks, empty, one query), split dedup before limit, stable order, 100 limit, empty, server time, new events");

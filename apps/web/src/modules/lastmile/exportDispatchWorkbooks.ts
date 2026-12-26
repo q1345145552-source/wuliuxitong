@@ -5,6 +5,11 @@ import { beijingToday } from "../shared/beijing-date";
 export type LastmileExportShipment = {
   lastmileOrderId: string;
   trackingNo: string;
+  /**
+   * 对外显示的号（2026-12-26，两个「按客户导出签收单」的接口下发）：没分柜的子单是原单号。
+   * 只用在客户签收单的「单号」那一格；合并格子、去重、算票数照旧认 trackingNo。老接口不下发就照旧印 trackingNo
+   */
+  displayTrackingNo?: string;
   parentTrackingNo: string;
   itemName: string;
   packageCount: number;
@@ -93,6 +98,8 @@ export type TemplateLine = {
   shipmentIndex: number;
   clientId: string;
   trackingNo: string;
+  /** 印给客户看的号（2026-12-26）：没分柜的子单是原单号。只有客户签收单的「单号」那一格用它 */
+  displayTrackingNo: string;
   itemName: string;
   packageCount: number;
   /** null = 这票货压根没填体积，不是 0。导出时要留空格子，不能印成 0 */
@@ -905,6 +912,7 @@ export function expandTemplateLines(data: LastmileExportData): TemplateLine[] {
           shipmentIndex,
           clientId: customer.clientId,
           trackingNo: shipment.trackingNo,
+          displayTrackingNo: shipment.displayTrackingNo || shipment.trackingNo,
           itemName: product.itemName || shipment.itemName,
           packageCount: Number(product.packageCount || 0),
           volumeM3: volume == null ? null : round(volume, 6),
@@ -1690,7 +1698,8 @@ function patchCustomerChineseTemplate(
     const row = CN_FIRST_ROW + index;
     // 序号、单号、备注是这一票的：只写在这一票的第一行，下面几行留给合并（CUSTOMER_CN_SHIPMENT_COLUMNS）
     if (writes("B", index)) xml = setNumberCell(xml, `B${row}`, numbers.get(line.shipmentIndex) ?? 0);
-    if (writes("C", index)) xml = setTextCell(xml, `C${row}`, line.trackingNo, strings);
+    // 单号印对外显示的号（2026-12-26）：没分柜的货印原单号，跟箱子标签一样
+    if (writes("C", index)) xml = setTextCell(xml, `C${row}`, line.displayTrackingNo, strings);
     // 品名一行放不下就把行高撑开（2026-09-11：数据早就全了，是纸上被行高切掉）
     xml = setItemNameCell(xml, "D", row, line.itemName, strings, fonts);
     xml = setNumberCell(xml, `E${row}`, line.packageCount);

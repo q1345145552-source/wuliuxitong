@@ -65,6 +65,8 @@
     "test:agent-admin": "tsx scripts/test-agent-admin.ts",
     "test:agent-rebates": "tsx scripts/test-agent-rebates.ts",
     "test:partial-status": "tsx scripts/test-partial-status.ts",
+    "test:child-no-display": "tsx scripts/test-child-no-display.ts",
+    "test:child-no-display-db": "tsx scripts/test-child-no-display-db.ts",
     "test:agent-rebates-db": "tsx scripts/test-agent-rebates-db.ts",
     "test:agent-branding": "tsx scripts/test-agent-branding.ts",
     "test:agent-domain-display": "tsx scripts/test-agent-domain-display.ts",

@@ -39,6 +39,7 @@ import { NOTIFIABLE_ORDER, NOTIFICATION_STATUSES, stepsCoveredByChildren } from 
 import { logger } from "../core/logger";
 import { assertPushTestOnly, errorCode } from "./message";
 import { sendPushToClient } from "./send";
+import { loadDisplayTrackingNos } from "../shipments/display-tracking-no";
 
 /** 多久检查一次 */
 export const SHIPMENT_PUSH_INTERVAL_MS = 60_000;
@@ -72,15 +73,43 @@ export function shipmentStatusPushEnabled(env: NodeJS.ProcessEnv = process.env):
 /** 一条推送的文字和点开后去的页面（只算不发） */
 export type ShipmentPushMessage = { th: { title: string; body: string }; en: { title: string; body: string }; path: string };
 
-/** 逐条推：正文「运单号 : 状态名」，点开进这票货的轨迹页（子单进父单的，和通知页点进去的地址一致）。状态不在七步里返回 null */
-export function buildShipmentStepPush(trackingNo: string, parentTrackingNo: string | null, status: string): ShipmentPushMessage | null {
+/**
+ * 逐条推：正文「运单号 : 状态名」，点开进这票货的轨迹页（子单进父单的，和通知页点进去的地址一致）。状态不在七步里返回 null。
+ * 正文里的号用对外显示的号（2026-12-26）：没分柜的子单写原单号；没给就照旧写 trackingNo。点开的地址照旧按 trackingNo / parentTrackingNo
+ */
+export function buildShipmentStepPush(trackingNo: string, parentTrackingNo: string | null, status: string, displayTrackingNo?: string | null): ShipmentPushMessage | null {
   const name = notificationStepName(status);
   if (!name) return null;
+  const shown = displayTrackingNo || trackingNo;
   return {
-    th: { title: PUSH_TITLE, body: `พัสดุ ${trackingNo} : ${name.th}` },
-    en: { title: PUSH_TITLE, body: `Shipment ${trackingNo}: ${name.en}` },
+    th: { title: PUSH_TITLE, body: `พัสดุ ${shown} : ${name.th}` },
+    en: { title: PUSH_TITLE, body: `Shipment ${shown}: ${name.en}` },
     path: `/m/orders/${encodeURIComponent(parentTrackingNo || trackingNo)}`,
   };
+}
+
+/**
+ * 这一批要推的子单，对外显示哪个号（2026-12-26）。按公司分开查（家底按公司认）；原单不用查，显示的就是自己的号。
+ * ⚠️ 查不出来（库忙、断线）就返回空表 —— 正文照旧写 trackingNo，**推送照样发**：这一步只管写哪个号，不能因为它丢推送。
+ */
+async function displayNosForPush(list: Candidate[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const byCompany = new Map<string, Candidate[]>();
+  for (const c of list) {
+    if (!c.parentTrackingNo) continue;
+    const rows = byCompany.get(c.companyId) ?? [];
+    rows.push(c);
+    byCompany.set(c.companyId, rows);
+  }
+  try {
+    for (const [companyId, rows] of byCompany) {
+      for (const [no, shown] of await loadDisplayTrackingNos(prisma, companyId, rows)) out.set(no, shown);
+    }
+  } catch (e) {
+    logger.warn("货物状态推送：查对外显示的单号失败，这一批照旧写原来的单号", { module: "push", error: errorCode(e) });
+    return new Map();
+  }
+  return out;
 }
 
 /** 汇总：「你有几票货有进展」，点开进通知页 */
@@ -257,6 +286,8 @@ async function check(now: Date, forceClean: boolean): Promise<ShipmentPushCheckR
       else planned += cost;
     }
 
+    // 正文写哪个号，占位之前先查好（查不出来就照旧写 trackingNo，不影响占位和发送）
+    const displayNos = await displayNosForPush(notifiable.filter((c) => !deferredIds.has(c.id)));
     if (stopping) return result("stopped");
     // 先占位（不该推的也占），占到了才发
     const claimed = await claim(ids.filter((id) => !deferredIds.has(id)), now);
@@ -275,7 +306,7 @@ async function check(now: Date, forceClean: boolean): Promise<ShipmentPushCheckR
         continue;
       }
       for (const c of mine) {
-        const message = buildShipmentStepPush(c.trackingNo, c.parentTrackingNo, c.toStatus);
+        const message = buildShipmentStepPush(c.trackingNo, c.parentTrackingNo, c.toStatus, displayNos.get(c.trackingNo));
         if (!message) continue;
         sendPushToClient({ companyId, clientId, category: "shipmentStatus", ...message });
         messages++;

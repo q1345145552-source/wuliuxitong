@@ -31,6 +31,7 @@ import {
 } from "../containers/status-flow";
 import { STATUS_FLOW as SHIP_FLOW, STATUS_FLOW_LAND as SHIP_FLOW_LAND } from "../shipments/status-flow";
 import { DEFAULT_STATUS_LABELS } from "../ai/ai-config-store";
+import { loadDisplayTrackingNos } from "../shipments/display-tracking-no";
 
 /** 改运输方式被拦时给员工看的货状态中文名（名单唯一来源在 ai-config-store） */
 const SHIPMENT_STATUS_ZH: Record<string, string> = Object.fromEntries(DEFAULT_STATUS_LABELS.map((i) => [i.status, i.labelZh]));
@@ -1192,10 +1193,13 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
 
     const base = buildContainerExportPayload(container, items, "customer");
     const maskContainerNos = await companyContainerNosForMasking(auth.companyId, [clientId], [container.containerNo]);
+    // 签收单「单号」那一格写对外显示的号（2026-12-26）：没分柜的子单写原单号，跟箱子标签、客户手上的号一样
+    const displayNos = await loadDisplayTrackingNos(prisma, auth.companyId, items.map((item) => item.shipment));
     const customers = base.customers.map((customer) => ({
       ...customer,
       shipments: customer.shipments.map((shipment) => ({
         ...shipment,
+        displayTrackingNo: displayNos.get(String(shipment.trackingNo)) ?? shipment.trackingNo,
         remark: sanitizeReceiptRemark(String(shipment.remark ?? ""), maskContainerNos),
         containerNos: [],
       })),

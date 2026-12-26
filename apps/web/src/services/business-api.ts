@@ -254,6 +254,8 @@ export interface StaffInboundPhotoItem {
 export interface OrderItem {
   /** 子单进度不一样时，最快的那批走到哪了（2026-09-16）。空 = 没有子单或进度一致 */
   partialAhead?: string;
+  /** 客户端 /client/orders 才有：这票货的子单号，只用来搜 -1（2026-12-26），页面上不显示 */
+  childTrackingNos?: string[];
   id: string;
   /** 客户端 /client/orders 才有：列表这一行那张运单（父单）的 id（2026-10-14） */
   shipmentId?: string | null;

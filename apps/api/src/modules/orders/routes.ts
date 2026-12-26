@@ -1599,6 +1599,24 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
      */
     const maskContainerNos = await companyContainerNosForMasking(auth.companyId, [auth.userId]);
 
+    /* 这一页每票货的子单号（2026-12-26）：只给网页「运单号」框搜 -1 用 —— 客户手上有旧推送、旧签收单里的 -1，
+       输进来要能找到原单那一行。一次查完这一页；子单也叠「是自己的单」（同轨迹接口的客户口径），别家订单上的脏子单不带出来 */
+    const pageParentNos = filtered.map((o) => o.shipments[0]?.trackingNo).filter((no): no is string => !!no);
+    const childNosByParent = new Map<string, string[]>();
+    if (pageParentNos.length > 0) {
+      const childRows = await prisma.shipment.findMany({
+        where: { companyId: auth.companyId, parentTrackingNo: { in: pageParentNos }, order: { clientId: auth.userId } },
+        select: { trackingNo: true, parentTrackingNo: true },
+        orderBy: { trackingNo: "asc" },
+      });
+      for (const row of childRows) {
+        if (!row.parentTrackingNo) continue;
+        const list = childNosByParent.get(row.parentTrackingNo) ?? [];
+        list.push(row.trackingNo);
+        childNosByParent.set(row.parentTrackingNo, list);
+      }
+    }
+
     const items = filtered.map((o) => {
       // orderBy 已保证父单排在最前 + take:1，这里直接取即可
       const ship = o.shipments[0];
@@ -1629,6 +1647,8 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
         // ⚠️ /staff/prealerts 那处的 batchNo 要保留 —— 员工本来就该看到柜号。
         approvalStatus: o.approvalStatus,
         trackingNo: ship?.trackingNo ?? null,
+        // 子单号：只用来搜（2026-12-26），页面上不显示
+        childTrackingNos: ship?.trackingNo ? childNosByParent.get(ship.trackingNo) ?? [] : [],
         currentStatus: ship?.currentStatus ?? null,
         partialAhead: ship?.trackingNo ? partialAheadClient.get(ship.trackingNo) : undefined,
         // 2026-08-31（排查报告第 23 条）：每张单都带算好的分组（2026-09-03 起五个值），

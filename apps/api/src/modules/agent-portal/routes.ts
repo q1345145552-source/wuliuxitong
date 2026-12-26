@@ -34,6 +34,7 @@ import { loadPartialAhead } from "../shipments/partial-status";
 import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import { classifyStatusGroup, matchesShipmentListFilter, partialAheadStatus } from "../../../../../packages/shared-types/shipment-status";
 import { parseSignPhotoRef, readSignPhoto, signPhotoRefsFor } from "../admin-ops/sign-photos";
+import { displayNoFrom, loadDisplayFamilies } from "../shipments/display-tracking-no";
 import {
   ADDRESS_NEEDED_PLAN_STATUSES,
   UNPAID_PREALERT_STATUSES,
@@ -755,10 +756,13 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
       ...customerTimeline(shipment.statusLogs).map((l) => mapLog(l, shipment.trackingNo)),
       ...childShipments.flatMap((cs) => customerTimeline(cs.statusLogs).map((l) => mapLog(l, cs.trackingNo))),
     ].sort((a, b) => a.changedAt.localeCompare(b.changedAt));
+    // 对外显示哪个号（2026-12-26，口径同 /client/shipments/track）：没分柜的子单显示原单号，弹窗据此合成一页
+    const displayFamilies = await loadDisplayFamilies(prisma, auth.companyId, [shipment.parentTrackingNo ?? shipment.trackingNo]);
 
     ok(res, {
       viewerRole: "agent",
       trackingNo: shipment.trackingNo,
+      displayTrackingNo: displayNoFrom(displayFamilies, shipment),
       orderNo: shipment.order.orderNo ?? null,
       clientId: shipment.order.clientId,
       itemName: shipment.order.itemName || null, // 空串当没有（F10，同 /client/shipments/track）
@@ -793,6 +797,8 @@ export function registerAgentPortalRoutes(app: MinimalHttpApp): void {
         childShipments.length > 0
           ? childShipments.map((cs) => ({
               trackingNo: cs.trackingNo,
+              // 子单查询没带 parentTrackingNo（就是按它查出来的），这里补上
+              displayTrackingNo: displayNoFrom(displayFamilies, { trackingNo: cs.trackingNo, parentTrackingNo: shipment.trackingNo }),
               batchNo: null,
               itemName: productNamesLabel(shipment.order!.products, cs.itemName) || null,
               packageCount: cs.packageCount,

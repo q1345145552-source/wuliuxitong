@@ -40,7 +40,7 @@ export default function Page() {
         <h3 className={styles.groupTitle}>{group.kind === "today" ? t("notificationsToday") : group.kind === "yesterday" ? t("notificationsYesterday") : notificationDayLabel(group.key, language)}</h3>
         <ul className={styles.list}>{group.items.map(row => <li key={row.id}>
           <Link href={notificationTrackingPath(row)} className={styles.notification}>
-            <strong>{cutoff.current !== null && Date.parse(row.changedAt) > cutoff.current && <i className={styles.unreadDot} aria-label={t("notificationsUnread")} />}{row.trackingNo}</strong>
+            <strong>{cutoff.current !== null && Date.parse(row.changedAt) > cutoff.current && <i className={styles.unreadDot} aria-label={t("notificationsUnread")} />}{row.displayTrackingNo || row.trackingNo}</strong>
             <span className={styles.meta}><span className={styles.status}>{t(trackingStatus(row.status))}</span><time dateTime={row.changedAt}>{notificationClock(row.changedAt)}</time></span>
             {row.itemName && <span className={styles.itemName}>{row.itemName}</span>}
           </Link>

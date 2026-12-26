@@ -1,0 +1,487 @@
+/**
+ * 没分柜的货不再显示 -1（2026-12-26，第一批：客户看的）自测。不连数据库、不连外网、不写文件。
+ *
+ * 老板：「不应该只有分柜的才有-1这种吗？」→ 方案一：系统里照旧记 -1，只改给人看的号；老货也换显示，数据库一个字不改。
+ * 第一批只改客户看的：物流轨迹弹窗、手机端运单详情、手机端通知、手机推送、客户签收单中文页、客户网页搜 -1、客服对话选运单搜 -1。
+ *
+ * 盯住这几件事（每条都是「改回老写法就红」）：
+ *  A 规矩只在一个地方：一张子单 + 原单 0 件 + 原单不在柜里 → 显示原单号；别的照旧；认父子只看原单号字段，不按「-数字」猜
+ *  B 后台取家底：一页一起查（固定两次）、只取要用的几样、按公司、查不到照旧
+ *  C 推送：正文写显示号、点开地址照旧；查显示号出错照样发
+ *  D 轨迹弹窗：没分柜合成一页、派送信息搬过来、不出现 -1；真分柜和老后端照旧分页签
+ *  E 手机端详情：没分柜的原单页带上派送信息、不列「子运单」；打开没分柜的子单跳回原单页
+ *  F 签收单：中文页单号印显示号；柜子派送清单（第二批）照旧印子单号
+ *  G 客户网页「运单号」框、导出筛选：输 -1 也能找到原单那一行；员工端（第二批）照旧
+ *  H 几个接口确实下发了显示号 / 子单号（连库真跑见 test-child-no-display-db.ts）
+ */
+process.env.DATABASE_URL = "postgresql://blocked:blocked@127.0.0.1:1/never?connect_timeout=1";
+process.env.NODE_ENV = "test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+import ts from "typescript";
+import JSZip from "../apps/web/node_modules/jszip";
+import { displayTrackingNoOf, isWholeSingleChildFamily, type DisplayNoFamily } from "../packages/shared-types/display-tracking-no";
+import { displayNoFrom, loadDisplayFamilies, loadDisplayTrackingNos } from "../apps/api/src/modules/shipments/display-tracking-no";
+import { buildShipmentStepPush } from "../apps/api/src/modules/push-devices/shipment-status-push";
+import { buildLastmileTemplateWorkbook, expandTemplateLines, type LastmileExportData } from "../apps/web/src/modules/lastmile/exportDispatchWorkbooks";
+import { fetchMobileTracking } from "../apps/web/src/app/m/tracking-data";
+import { saveCustomerSession } from "../apps/web/src/app/m/customer-session";
+
+const ROOT = path.resolve(__dirname, "..");
+const webRequire = createRequire(path.resolve(ROOT, "apps/web/package.json"));
+const read = (rel: string) => fs.readFileSync(path.resolve(ROOT, rel), "utf8");
+
+/** 运行时现转现加载（照 test-branch-review-0928-source.ts）：export-filter 引了带页面的 ShipmentTableGrid.tsx，直接 import 会让脚本类型检查报「没开 jsx」 */
+function loadModule(rel: string): Record<string, any> {
+  const filename = path.resolve(ROOT, rel);
+  const output = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    fileName: filename,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const moduleObject = { exports: {} as Record<string, any> };
+  vm.runInNewContext("(function(exports,require,module){" + output + "\n})", { console }, { filename })(
+    moduleObject.exports, createRequire(filename), moduleObject,
+  );
+  return moduleObject.exports;
+}
+
+const failures: string[] = [];
+let ran = 0;
+async function check(name: string, body: () => void | Promise<void>): Promise<void> {
+  ran += 1;
+  try {
+    await body();
+    console.log(`  ✅ ${name}`);
+  } catch (error) {
+    failures.push(name);
+    const message = error instanceof Error ? error.message : String(error);
+    console.log(`  ❌ ${name}\n     ${message.split("\n").slice(0, 12).join("\n     ")}`);
+  }
+}
+
+/* ─────────── 假数据库：只认家底那两句查询 ─────────── */
+type ShipRow = { trackingNo: string; parentTrackingNo: string | null; packageCount: number | null; companyId?: string; items?: number };
+function fakeDb(rows: ShipRow[]) {
+  const calls: Array<{ where: any; select: any }> = [];
+  const inList = (cond: any, value: unknown) => (cond && typeof cond === "object" && "in" in cond ? cond.in.includes(value) : cond === value);
+  return {
+    calls,
+    shipment: {
+      async findMany({ where, select }: { where: any; select: any }) {
+        calls.push({ where, select });
+        return rows
+          .filter((r) => (r.companyId ?? "co") === where.companyId)
+          .filter((r) => !("parentTrackingNo" in where) || inList(where.parentTrackingNo, r.parentTrackingNo))
+          .filter((r) => !("trackingNo" in where) || inList(where.trackingNo, r.trackingNo))
+          .map((r) => {
+            const out: Record<string, unknown> = {};
+            if (select.trackingNo) out.trackingNo = r.trackingNo;
+            if (select.parentTrackingNo) out.parentTrackingNo = r.parentTrackingNo;
+            if (select.packageCount) out.packageCount = r.packageCount;
+            if (select._count) out._count = { containerItems: r.items ?? 0 };
+            return out;
+          });
+      },
+    },
+  };
+}
+
+async function main(): Promise<void> {
+  console.log("没分柜的货不显示 -1（第一批）自测");
+
+  /* ─────────── A 规矩 ─────────── */
+  const fam = (over: Partial<DisplayNoFamily> = {}): DisplayNoFamily =>
+    ({ parentTrackingNo: "YW0001500", parentPackageCount: 0, parentInContainer: false, childCount: 1, ...over });
+  const kid = { trackingNo: "YW0001500-1", parentTrackingNo: "YW0001500" };
+
+  await check("A1 原单（没有原单号字段）显示它自己的号", () => {
+    assert.equal(displayTrackingNoOf({ trackingNo: "YW0001500", parentTrackingNo: null }, fam()), "YW0001500");
+    assert.equal(displayTrackingNoOf({ trackingNo: "YW0001500" }, undefined), "YW0001500");
+  });
+  await check("A2 一张子单、原单 0 件、原单不在柜里 → 子单显示原单号", () => {
+    assert.equal(displayTrackingNoOf(kid, fam()), "YW0001500");
+    assert.equal(isWholeSingleChildFamily(fam()), true);
+  });
+  await check("A3 两张子单 / 0 张 / 原单剩货 / 件数没记（null 不当 0）/ 原单自己在柜里 → 照旧显示子单号", () => {
+    for (const over of [{ childCount: 2 }, { childCount: 0 }, { parentPackageCount: 3 }, { parentPackageCount: null }, { parentPackageCount: -1 }, { parentInContainer: true }]) {
+      assert.equal(displayTrackingNoOf(kid, fam(over)), "YW0001500-1", JSON.stringify(over));
+      assert.equal(isWholeSingleChildFamily(fam(over)), false, JSON.stringify(over));
+    }
+    assert.equal(isWholeSingleChildFamily(null), false);
+  });
+  await check("A4 家底查不到、或者家底不是它这一家的 → 照旧显示子单号（宁可多一个 -1 也不显示错）", () => {
+    assert.equal(displayTrackingNoOf(kid, null), "YW0001500-1");
+    assert.equal(displayTrackingNoOf(kid, undefined), "YW0001500-1");
+    assert.equal(displayTrackingNoOf(kid, fam({ parentTrackingNo: "YW0001501" })), "YW0001500-1");
+  });
+  await check("A5 认父子只看原单号字段、不按「-数字」猜：原单号自带横杠也对；源码里没有按后缀猜的写法", () => {
+    assert.equal(displayTrackingNoOf({ trackingNo: "JL20260701-3053-1", parentTrackingNo: "JL20260701-3053" }, fam({ parentTrackingNo: "JL20260701-3053" })), "JL20260701-3053");
+    assert.equal(displayTrackingNoOf({ trackingNo: "JL20260701-3053", parentTrackingNo: null }, fam({ parentTrackingNo: "JL20260701" })), "JL20260701-3053");
+    // 子单号不是「原单号-数字」的老样子：照样按字段认
+    assert.equal(displayTrackingNoOf({ trackingNo: "ODD-CHILD", parentTrackingNo: "YW0001500" }, fam()), "YW0001500");
+    const guess = /-\\d\+\$|-\[0-9\]\+\$|\.replace\(\/-|\.split\("-"\)|lastIndexOf\("-"\)/;
+    for (const rel of ["packages/shared-types/display-tracking-no.ts", "apps/api/src/modules/shipments/display-tracking-no.ts",
+      "apps/web/src/modules/shipment/ShipmentTrackModal.tsx", "apps/web/src/app/m/tracking-data.ts"]) {
+      assert.doesNotMatch(read(rel), guess, `${rel} 里有按「-数字」猜父子的写法`);
+    }
+  });
+  await check("A6 规矩只写一份：显示原单号的三条只在共享文件里出现，前端只认后端下发的 displayTrackingNo", () => {
+    const rule = /childCount\s*===\s*1/;
+    assert.match(read("packages/shared-types/display-tracking-no.ts"), rule);
+    for (const rel of ["apps/web/src/modules/shipment/ShipmentTrackModal.tsx", "apps/web/src/app/m/tracking-data.ts", "apps/web/src/modules/lastmile/exportDispatchWorkbooks.ts",
+      "apps/web/src/app/m/notifications-data.ts", "apps/api/src/modules/push-devices/shipment-status-push.ts"]) {
+      const src = read(rel);
+      assert.doesNotMatch(src, /packageCount\s*===\s*0[\s\S]{0,80}parentInContainer|parentInContainer[\s\S]{0,80}packageCount\s*===\s*0/, `${rel} 自己又算了一遍规矩`);
+    }
+  });
+
+  /* ─────────── B 后台取家底 ─────────── */
+  const rowsB: ShipRow[] = [
+    { trackingNo: "W", parentTrackingNo: null, packageCount: 0 }, { trackingNo: "W-1", parentTrackingNo: "W", packageCount: 5 },
+    { trackingNo: "S", parentTrackingNo: null, packageCount: 0 }, { trackingNo: "S-1", parentTrackingNo: "S", packageCount: 2 }, { trackingNo: "S-2", parentTrackingNo: "S", packageCount: 3 },
+    { trackingNo: "L", parentTrackingNo: null, packageCount: 4 }, { trackingNo: "L-1", parentTrackingNo: "L", packageCount: 1 },
+    { trackingNo: "N", parentTrackingNo: null, packageCount: null }, { trackingNo: "N-1", parentTrackingNo: "N", packageCount: 1 },
+    { trackingNo: "C", parentTrackingNo: null, packageCount: 0, items: 1 }, { trackingNo: "C-1", parentTrackingNo: "C", packageCount: 1 },
+    { trackingNo: "JL-3053", parentTrackingNo: null, packageCount: 0 }, { trackingNo: "JL-3053-1", parentTrackingNo: "JL-3053", packageCount: 7 },
+    // 别家公司同号：不能算进来
+    { trackingNo: "W-1X", parentTrackingNo: "W", packageCount: 1, companyId: "else" },
+    { trackingNo: "S", parentTrackingNo: null, packageCount: 9, companyId: "else" },
+    // 多级（线上没有）：子单的原单本身是子单
+    { trackingNo: "W-1-1", parentTrackingNo: "W-1", packageCount: 1 },
+    { trackingNo: "P", parentTrackingNo: null, packageCount: 3 },
+  ];
+  await check("B1 混着原单、没分柜、真分柜、剩货、件数没记、原单在柜、原单号带横杠：各显示各的", async () => {
+    const db = fakeDb(rowsB);
+    const all = rowsB.filter((r) => (r.companyId ?? "co") === "co");
+    const shown = await loadDisplayTrackingNos(db, "co", all);
+    const want: Record<string, string> = {
+      W: "W", "W-1": "W", S: "S", "S-1": "S-1", "S-2": "S-2", L: "L", "L-1": "L-1", N: "N", "N-1": "N-1", C: "C", "C-1": "C-1",
+      "JL-3053": "JL-3053", "JL-3053-1": "JL-3053", "W-1-1": "W-1-1", P: "P",
+    };
+    assert.deepEqual(Object.fromEntries(shown), want);
+  });
+  await check("B2 一页一起查：不管多少票都是两句查询；只取单号、件数、装柜记录条数、原单号；带公司", async () => {
+    const db = fakeDb(rowsB);
+    await loadDisplayTrackingNos(db, "co", rowsB.filter((r) => (r.companyId ?? "co") === "co"));
+    assert.equal(db.calls.length, 2);
+    assert.deepEqual(db.calls[0].select, { trackingNo: true, packageCount: true, _count: { select: { containerItems: true } } });
+    assert.deepEqual(db.calls[1].select, { parentTrackingNo: true });
+    for (const c of db.calls) assert.equal(c.where.companyId, "co");
+    assert.equal(db.calls[0].where.parentTrackingNo, null, "原单必须自己不是子单");
+    // 原单号去重：W 出现两次也只问一次
+    assert.deepEqual([...db.calls[0].where.trackingNo.in].sort(), ["C", "JL-3053", "L", "N", "S", "W", "W-1"]);
+  });
+  await check("B3 别家公司同号的原单、子单不算进家底", async () => {
+    const fams = await loadDisplayFamilies(fakeDb(rowsB), "co", ["W", "S"]);
+    assert.deepEqual(fams.get("W"), { parentTrackingNo: "W", parentPackageCount: 0, parentInContainer: false, childCount: 1 });
+    assert.equal(fams.get("S")!.parentPackageCount, 0);
+  });
+  await check("B4 没有子单要查（空 / 全是原单）：一句都不查", async () => {
+    for (const rows of [[], [{ trackingNo: "P", parentTrackingNo: null }], [{ trackingNo: "Q", parentTrackingNo: "" }]]) {
+      const db = fakeDb(rowsB);
+      const shown = await loadDisplayTrackingNos(db, "co", rows);
+      assert.equal(db.calls.length, 0, JSON.stringify(rows));
+      for (const r of rows) assert.equal(shown.get(r.trackingNo), r.trackingNo);
+    }
+  });
+  await check("B5 已有家底时按单号取：查不到照旧", async () => {
+    const fams = await loadDisplayFamilies(fakeDb(rowsB), "co", ["W"]);
+    assert.equal(displayNoFrom(fams, { trackingNo: "W-1", parentTrackingNo: "W" }), "W");
+    assert.equal(displayNoFrom(fams, { trackingNo: "S-1", parentTrackingNo: "S" }), "S-1");
+    assert.equal(displayNoFrom(fams, { trackingNo: "W" }), "W");
+  });
+
+  /* ─────────── C 推送 ─────────── */
+  await check("C1 正文写显示号、点开的地址照旧；没给显示号照旧写子单号", () => {
+    const whole = buildShipmentStepPush("YW0001500-1", "YW0001500", "departed", "YW0001500")!;
+    assert.match(whole.en.body, /^Shipment YW0001500: /);
+    assert.match(whole.th.body, /^พัสดุ YW0001500 : /);
+    assert.equal(whole.path, "/m/orders/YW0001500");
+    for (const missing of [undefined, null, ""]) assert.match(buildShipmentStepPush("YW0001500-1", "YW0001500", "departed", missing)!.en.body, /^Shipment YW0001500-1: /);
+  });
+  await check("C2 查显示号出错（库忙、断线）：返回空表、记一条警告，推送照旧写子单号照发", async () => {
+    const src = read("apps/api/src/modules/push-devices/shipment-status-push.ts");
+    const start = src.indexOf("async function displayNosForPush(");
+    const end = src.indexOf("\n}\n", start);
+    assert.ok(start > 0 && end > start, "找不到 displayNosForPush");
+    const js = ts.transpileModule(src.slice(start, end + 2) + "\nreturn displayNosForPush;", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const warns: unknown[] = [];
+    const make = (loader: unknown) => new Function("loadDisplayTrackingNos", "prisma", "logger", "errorCode", js)(
+      loader, {}, { warn: (...a: unknown[]) => warns.push(a) }, () => "E");
+    const broken = make(async () => { throw new Error("库断了"); });
+    const out = await broken([{ id: "1", companyId: "co", clientId: "c", trackingNo: "W-1", parentTrackingNo: "W", toStatus: "departed", changedAt: new Date() }]);
+    assert.equal(out.size, 0);
+    assert.equal(warns.length, 1);
+    // 正常时按公司分开查，原单不查
+    const seen: Array<[string, string[]]> = [];
+    const fine = make(async (_db: unknown, companyId: string, rows: Array<{ trackingNo: string }>) => {
+      seen.push([companyId, rows.map((r) => r.trackingNo)]);
+      return new Map(rows.map((r) => [r.trackingNo, r.trackingNo.replace(/-1$/, "")]));
+    });
+    const got = await fine([
+      { id: "1", companyId: "co", clientId: "c", trackingNo: "W-1", parentTrackingNo: "W", toStatus: "departed", changedAt: new Date() },
+      { id: "2", companyId: "co2", clientId: "c", trackingNo: "V-1", parentTrackingNo: "V", toStatus: "departed", changedAt: new Date() },
+      { id: "3", companyId: "co", clientId: "c", trackingNo: "P", parentTrackingNo: null, toStatus: "departed", changedAt: new Date() },
+    ]);
+    assert.deepEqual(seen, [["co", ["W-1"]], ["co2", ["V-1"]]]);
+    assert.deepEqual(Object.fromEntries(got), { "W-1": "W", "V-1": "V" });
+  });
+  await check("C3 显示号在占位之前查好，逐条推时带上；汇总那条不受影响", () => {
+    const src = read("apps/api/src/modules/push-devices/shipment-status-push.ts");
+    const lookup = src.indexOf("const displayNos = await displayNosForPush(");
+    const claimAt = src.indexOf("const claimed = await claim(");
+    assert.ok(lookup > 0 && claimAt > lookup, "显示号要在占位之前查");
+    assert.match(src, /buildShipmentStepPush\(c\.trackingNo, c\.parentTrackingNo, c\.toStatus, displayNos\.get\(c\.trackingNo\)\)/);
+    assert.match(src, /path: `\/m\/orders\/\$\{encodeURIComponent\(parentTrackingNo \|\| trackingNo\)\}`/);
+  });
+
+  /* ─────────── D 轨迹弹窗（真组件渲染） ─────────── */
+  const react = webRequire("react");
+  function renderTrack(data: unknown): string {
+    const filename = path.resolve(ROOT, "apps/web/src/modules/shipment/ShipmentTrackModal.tsx");
+    const source = fs.readFileSync(filename, "utf8") + "\nexport { TrackContent };";
+    const js = ts.transpileModule(source, { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const mod = { exports: {} as Record<string, any> };
+    const core = {
+      authHeaders: () => ({}), apiBaseUrl: () => "http://fixture.invalid", parseApiResponse: async () => ({}),
+      fetchWithSession: async () => ({}), apiRequest: async () => { throw new Error("渲染时不该发请求"); },
+    };
+    // 拆派仓照片、签收图换成只把参数印出来的小桩：看「按哪张单取」「拿到哪几张图」
+    const stubs: Record<string, unknown> = {
+      "./ChaipaiPhotos": { ChaipaiPhotos: ({ trackingNo }: { trackingNo: string }) => react.createElement("i", { "data-chaipai": trackingNo }) },
+      "./SignPhotoStrip": { SignPhotoStrip: ({ refs }: { refs: string[] }) => react.createElement("i", { "data-sign": refs.join(",") }) },
+    };
+    vm.runInNewContext(js, {
+      module: mod, exports: mod.exports, console, URLSearchParams,
+      document: { getElementById: () => null, createElement: () => ({ remove() {} }), body: { appendChild() {} } },
+      require: (id: string) => stubs[id] ?? (id === "react-dom/client"
+        ? { createRoot: () => ({ render() {}, unmount() {} }) }
+        : id.includes("core-api") ? core : id.startsWith(".") ? createRequire(filename)(id) : webRequire(id)),
+    }, { filename });
+    return webRequire("react-dom/server").renderToStaticMarkup(react.createElement(mod.exports.TrackContent, { data }));
+  }
+  const log = (trackingNo: string, toStatus: string, day: number) => ({ trackingNo, fromStatus: "", toStatus, remark: "", changedAt: `2026-12-${String(day).padStart(2, "0")}T02:00:00.000Z` });
+  const wholeData = (over: Record<string, unknown> = {}) => ({
+    viewerRole: "client", trackingNo: "YW0001500", displayTrackingNo: "YW0001500", currentStatus: "delivered", itemName: "鞋",
+    products: [], containers: [], lastmile: null,
+    timeline: [log("YW0001500", "inWarehouseCN", 1), log("YW0001500-1", "loaded", 2), log("YW0001500-1", "delivered", 9)],
+    children: [{ trackingNo: "YW0001500-1", displayTrackingNo: "YW0001500", batchNo: null, itemName: "鞋", packageCount: 5, currentStatus: "delivered",
+      timeline: [log("YW0001500-1", "loaded", 2), log("YW0001500-1", "delivered", 9)],
+      lastmile: { carrierName: "车队", driverName: "司机甲", licensePlate: "1กข", status: "SIGNED", signPhotos: ["sp1", "sp2"] } }],
+    ...over,
+  });
+  await check("D1 没分柜：合成一页（没有页签）、页面上一个 -1 都没有、司机和签收图在这一页、不写「分装：1个子单」", () => {
+    const html = renderTrack(wholeData());
+    assert.doesNotMatch(html, /YW0001500-1/, "合成一页后不该再出现 -1");
+    assert.doesNotMatch(html, /<button[^>]*>YW0001500<\/button>/, "只有一页，不该有页签按钮");
+    assert.match(html, /司机：司机甲/);
+    assert.match(html, /data-sign="sp1,sp2"/);
+    assert.doesNotMatch(html, /分装：/);
+    assert.match(html, /状态变更记录/);
+    assert.equal((html.match(/已装柜/g) ?? []).length >= 1, true);
+  });
+  await check("D2 没分柜 + 员工打开：拆派仓照片拿那张子单的号去取（回传按子单认票）", () => {
+    assert.match(renderTrack(wholeData({ viewerRole: "staff" })), /data-chaipai="YW0001500-1"/);
+    assert.doesNotMatch(renderTrack(wholeData({ viewerRole: "client" })), /data-chaipai/, "客户看不到拆派仓照片");
+  });
+  await check("D3 没分柜但子单没有派送单（8 月底以前开在空父单上的老单）：退回原单那张", () => {
+    const data = wholeData({ lastmile: { carrierName: "车队", driverName: "司机乙", status: "SIGNED", signPhotos: ["old"] } });
+    (data.children as any[])[0].lastmile = null;
+    const html = renderTrack(data);
+    assert.match(html, /司机：司机乙/);
+    assert.match(html, /data-sign="old"/);
+  });
+  await check("D4 真分柜（两张子单）：照旧分页签，页签和每条旁边写 -1、-2，写「分装：2个子单」", () => {
+    const data = {
+      ...wholeData(), trackingNo: "YW0001600", displayTrackingNo: "YW0001600",
+      timeline: [log("YW0001600", "inWarehouseCN", 1), log("YW0001600-1", "loaded", 2), log("YW0001600-2", "loaded", 3)],
+      children: ["YW0001600-1", "YW0001600-2"].map((no, i) => ({ trackingNo: no, displayTrackingNo: no, batchNo: null, itemName: "鞋", packageCount: 2 + i,
+        currentStatus: "loaded", timeline: [log(no, "loaded", 2 + i)], lastmile: null })),
+    };
+    const html = renderTrack(data);
+    for (const no of ["YW0001600", "YW0001600-1", "YW0001600-2"]) assert.match(html, new RegExp(`<button[^>]*>${no}</button>`), `少了页签 ${no}`);
+    assert.match(html, /分装：2个子单/);
+    assert.match(html, /<span[^>]*>YW0001600-1<\/span>/, "原单页签里每条旁边要标出是哪张子单");
+  });
+  await check("D5 老后端（不下发 displayTrackingNo）：照旧两个页签、照旧「分装：1个子单」", () => {
+    const data = wholeData({ displayTrackingNo: undefined });
+    delete (data.children as any[])[0].displayTrackingNo;
+    const html = renderTrack(data);
+    assert.match(html, /<button[^>]*>YW0001500-1<\/button>/);
+    assert.match(html, /分装：1个子单/);
+  });
+  await check("D6 原单还剩货（只装了一部分，后端给子单的显示号是它自己）：照旧分页签", () => {
+    const data = wholeData();
+    (data.children as any[])[0].displayTrackingNo = "YW0001500-1";
+    assert.match(renderTrack(data), /<button[^>]*>YW0001500-1<\/button>/);
+  });
+  await check("D7 单独打开没分柜的子单：记录旁不标号；弹窗标题写显示号", () => {
+    const data = { ...wholeData(), trackingNo: "YW0001500-1", displayTrackingNo: "YW0001500", children: undefined,
+      timeline: [log("YW0001500-1", "loaded", 2), log("YW0001500-1", "delivered", 9)] };
+    assert.doesNotMatch(renderTrack(data), /YW0001500-1/);
+    assert.match(read("apps/web/src/modules/shipment/ShipmentTrackModal.tsx"), /\{data\?\.displayTrackingNo \|\| data\?\.trackingNo \|\| trackingNo \|\| shipmentId\}/);
+  });
+
+  /* ─────────── E 手机端运单详情 ─────────── */
+  const storage = new Map<string, string>();
+  (globalThis as any).window = { location: new URL("http://localhost/m"), dispatchEvent: () => true,
+    localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k: string) => storage.delete(k),
+      key: (i: number) => [...storage.keys()][i], get length() { return storage.size; } } };
+  saveCustomerSession({ userId: "test", companyId: "test", role: "client", token: "test" });
+  let trackBody: Record<string, Record<string, unknown>> = {};
+  let orderNo = "P";
+  globalThis.fetch = async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/client/orders") return Response.json({ code: "OK", data: { items: [{ trackingNo: orderNo, transportMode: "sea", packageCount: 5, warehouseId: null }] } });
+    return Response.json({ code: "OK", data: trackBody[url.searchParams.get("trackingNo") ?? ""] });
+  };
+  const signal = new AbortController().signal;
+  const mobileWhole = (over: Record<string, unknown> = {}) => ({
+    trackingNo: "P", displayTrackingNo: "P", currentStatus: "delivered", itemName: "鞋", packageUnit: "box", receiverNameTh: null, receiverAddressTh: null,
+    timeline: [{ trackingNo: "P", toStatus: "inWarehouseCN", changedAt: "2026-12-01T00:00:00Z" }, { trackingNo: "P-1", toStatus: "delivered", changedAt: "2026-12-09T00:00:00Z" }],
+    children: [{ trackingNo: "P-1", displayTrackingNo: "P", currentStatus: "delivered", packageCount: 5, lastmile: { status: "SIGNED" } }],
+    lastmile: null, ...over,
+  });
+  await check("E1 没分柜的原单页：派送信息、签收时间取那张子单的；不再列「子运单」；显示号是原单号", async () => {
+    trackBody = { P: mobileWhole() };
+    const got = await fetchMobileTracking("P", signal);
+    assert.deepEqual(got.children, []);
+    assert.deepEqual(got.lastmile, { status: "delivered", changedAt: "2026-12-09T00:00:00Z" });
+    assert.equal(got.displayTrackingNo, "P");
+    assert.equal(got.parentTrackingNo, null);
+  });
+  await check("E2 子单没派送单、原单有（老单）：退回原单那张", async () => {
+    const body = mobileWhole({ lastmile: { status: "DELIVERING" } });
+    (body.children as any[])[0].lastmile = null;
+    trackBody = { P: body };
+    assert.equal((await fetchMobileTracking("P", signal)).lastmile?.status, "statusOutForDelivery");
+  });
+  await check("E3 真分柜 / 原单剩货 / 老后端：照旧列子运单、派送信息只看原单自己的", async () => {
+    const split = mobileWhole({ children: [
+      { trackingNo: "P-1", displayTrackingNo: "P-1", currentStatus: "delivered", packageCount: 2, lastmile: { status: "SIGNED" } },
+      { trackingNo: "P-2", displayTrackingNo: "P-2", currentStatus: "loaded", packageCount: 3, lastmile: null }] });
+    const legacy = mobileWhole({ displayTrackingNo: undefined });
+    delete (legacy.children as any[])[0].displayTrackingNo;
+    for (const body of [split, legacy]) {
+      trackBody = { P: body };
+      const got = await fetchMobileTracking("P", signal);
+      assert.ok(got.children!.length >= 1, "子运单要照旧列出来");
+      assert.equal(got.lastmile, null, "原单自己没有派送单，就不显示派送那块");
+    }
+  });
+  await check("E4 打开没分柜的子单：显示号是原单号 → 详情页换到原单页（老链接才会到这）", async () => {
+    trackBody = {
+      "P-1": { ...mobileWhole(), trackingNo: "P-1", displayTrackingNo: "P", children: [], lastmile: { status: "SIGNED" } },
+      P: mobileWhole(),
+    };
+    const got = await fetchMobileTracking("P-1", signal);
+    assert.equal(got.parentTrackingNo, "P");
+    assert.equal(got.displayTrackingNo, "P");
+    const page = read("apps/web/src/app/m/orders/[id]/page.tsx");
+    assert.match(page, /if \(data\.parentTrackingNo && data\.displayTrackingNo === data\.parentTrackingNo\) \{\s*routerRef\.current\.replace\(`\/m\/orders\/\$\{encodeURIComponent\(data\.parentTrackingNo\)\}`\);\s*return;\s*\}/);
+    // 取数据那个 effect 的依赖原样不动（跳转工具放 ref 里），不会因为它换对象就把整页重拉一遍
+    assert.match(page, /\}, \{ live: true, watchForeground: watchChatForeground \}\);\n  \}, \[id, attempt, setCache, list\.filter\]\);/);
+    assert.match(page, /<small>\{order\.displayTrackingNo \|\| order\.trackingNo\}<\/small>/);
+  });
+
+  /* ─────────── F 签收单 ─────────── */
+  function sharedText(shared: string, index: number): string {
+    const blocks = [...shared.matchAll(/<(?:\w+:)?si\b[^>]*>([\s\S]*?)<\/(?:\w+:)?si>/g)].map((m) => m[1]);
+    return [...(blocks[index] ?? "").matchAll(/<(?:\w+:)?t[^>]*>([\s\S]*?)<\/(?:\w+:)?t>/g)].map((m) => m[1]).join("");
+  }
+  async function cellOf(data: LastmileExportData, template: string, sheet: string, ref: string): Promise<string> {
+    const zip = await JSZip.loadAsync(await buildLastmileTemplateWorkbook(data, fs.readFileSync(path.resolve(ROOT, template))));
+    const xml = await zip.file(`xl/worksheets/${sheet}.xml`)!.async("string");
+    const sharedFile = zip.file("xl/sharedStrings.xml");
+    const shared = sharedFile ? await sharedFile.async("string") : "";
+    const cell = xml.match(new RegExp(`<(?:\\w+:)?c\\b[^>]*?\\br="${ref}"[^>]*?(?:/>|>[\\s\\S]*?</(?:\\w+:)?c>)`))?.[0] ?? "";
+    const v = cell.match(/<(?:\w+:)?v>([\s\S]*?)<\/(?:\w+:)?v>/)?.[1];
+    if (v === undefined) return cell.match(/<(?:\w+:)?t[^>]*>([\s\S]*?)<\/(?:\w+:)?t>/)?.[1] ?? "";
+    return /t="s"/.test(cell) ? sharedText(shared, Number(v)) : v;
+  }
+  const exportData = (scope: "customer" | "container", shipmentOver: Record<string, unknown> = {}): LastmileExportData => ({
+    scope, containerNo: scope === "container" ? "CN2026001" : "", origin: "", destination: "", carrierInfo: "", deliveryNo: "",
+    carrierName: "", driverName: "", licensePlate: "", phoneNumber: "", deliveryDate: "", status: "", signedCount: 0, containerNos: [],
+    customers: [{ clientId: "XHH-9", contactName: "客户", contactPhone: "0800000000", address: "曼谷", addressLabel: "",
+      shipments: [{ lastmileOrderId: "lm1", trackingNo: "YW0001500-1", parentTrackingNo: "YW0001500", itemName: "鞋", packageCount: 5, packageUnit: "box",
+        weightKg: 10, volumeM3: 0.5, lengthCm: 60, widthCm: 40, heightCm: 30, products: [], receiverName: "", receiverPhone: "", receiverAddress: "", remark: "", status: "", ...shipmentOver }] }],
+  } as unknown as LastmileExportData);
+  await check("F1 客户签收单中文页「单号」印显示号（没分柜 = 原单号）", async () => {
+    assert.equal(await cellOf(exportData("customer", { displayTrackingNo: "YW0001500" }), "apps/web/public/templates/lastmile/customer-receipt-template.xlsx", "sheet1", "C6"), "YW0001500");
+  });
+  await check("F2 老接口（不下发 displayTrackingNo）、真分柜（显示号就是自己）：照旧印子单号", async () => {
+    assert.equal(await cellOf(exportData("customer"), "apps/web/public/templates/lastmile/customer-receipt-template.xlsx", "sheet1", "C6"), "YW0001500-1");
+    assert.equal(await cellOf(exportData("customer", { displayTrackingNo: "YW0001500-1" }), "apps/web/public/templates/lastmile/customer-receipt-template.xlsx", "sheet1", "C6"), "YW0001500-1");
+  });
+  await check("F3 柜子派送清单（员工内部，第二批再改）：就算带了显示号也照旧印子单号", async () => {
+    assert.equal(await cellOf(exportData("container", { displayTrackingNo: "YW0001500" }), "apps/web/public/templates/lastmile/internal-dispatch-template.xlsx", "sheet1", "B10"), "YW0001500-1");
+  });
+  await check("F4 展开成行：displayTrackingNo 跟着走，没给就用 trackingNo；合并、去重、序号照旧认 trackingNo", () => {
+    const [line] = expandTemplateLines(exportData("customer", { displayTrackingNo: "YW0001500" }));
+    assert.equal(line.trackingNo, "YW0001500-1");
+    assert.equal(line.displayTrackingNo, "YW0001500");
+    assert.equal(expandTemplateLines(exportData("customer"))[0].displayTrackingNo, "YW0001500-1");
+    const src = read("apps/web/src/modules/lastmile/exportDispatchWorkbooks.ts");
+    assert.match(src, /setTextCell\(xml, `C\$\{row\}`, line\.displayTrackingNo, strings\)/);
+    assert.match(src, /setTextCell\(xml, `B\$\{row\}`, line\.trackingNo, strings\)/, "派送清单 B 列照旧");
+    assert.match(src, /new Set\(lines\.map\(\(line\) => line\.trackingNo\)\)\.size/, "总票数照旧按内部号数");
+  });
+
+  /* ─────────── G 客户网页搜 -1 ─────────── */
+  await check("G1 「运单号」框：原单号或子单号包含输入的就算，不分大小写；老缓存没有子单号就只比原单号", () => {
+    const src = read("apps/web/src/app/client/page.tsx");
+    const start = src.indexOf("function orderTrackingNoMatches(");
+    const end = src.indexOf("\n}\n", start);
+    assert.ok(start > 0 && end > start, "找不到 orderTrackingNoMatches");
+    const match = new Function(ts.transpileModule(src.slice(start, end + 2) + "\nreturn orderTrackingNoMatches;", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)();
+    const row = { trackingNo: "YW0001500", childTrackingNos: ["YW0001500-1"] };
+    assert.equal(match(row, "YW0001500-1"), true);
+    assert.equal(match(row, "yw0001500-1"), true);
+    assert.equal(match(row, "0001500"), true);
+    assert.equal(match(row, "YW0001500-2"), false);
+    assert.equal(match({ trackingNo: "YW0001500" }, "YW0001500-1"), false);
+    assert.equal(match({ trackingNo: null, childTrackingNos: [] }, "Y"), false);
+    assert.match(src, /\.filter\(\(item\) => !search\.batchNo \|\| orderTrackingNoMatches\(item, search\.batchNo\)\)/);
+  });
+  await check("G2 导出筛选：客户那一行输 -1 也能筛出原单；员工那一行（第二批）照旧只比原单号", () => {
+    const { EMPTY_SHIPMENT_FILTER, clientOrderFilterRow, matchesShipmentFilter, staffShipmentFilterRow } = loadModule("apps/web/src/modules/shipment/export-filter.ts");
+    const filter = { ...EMPTY_SHIPMENT_FILTER, trackingNo: " YW0001500-1 " };
+    assert.equal(matchesShipmentFilter(clientOrderFilterRow({ trackingNo: "YW0001500", childTrackingNos: ["YW0001500-1"] }), filter), true);
+    assert.equal(matchesShipmentFilter(clientOrderFilterRow({ trackingNo: "YW0001500", childTrackingNos: [] }), filter), false);
+    assert.equal(matchesShipmentFilter(clientOrderFilterRow({ trackingNo: "YW0001500" }), filter), false);
+    assert.equal(matchesShipmentFilter(clientOrderFilterRow({ trackingNo: "YW0001500", childTrackingNos: ["YW0001500-1"] }), { ...EMPTY_SHIPMENT_FILTER, trackingNo: "YW0001500" }), true);
+    assert.equal(matchesShipmentFilter(staffShipmentFilterRow({ trackingNo: "YW0001500" } as any), filter), false);
+  });
+
+  /* ─────────── H 接口下发（源码；连库真跑见 test-child-no-display-db.ts） ─────────── */
+  await check("H1 客户、代理两个轨迹接口：打开的这张和每张子单都下发 displayTrackingNo，家底一次查", () => {
+    for (const rel of ["apps/api/src/modules/containers/routes.ts", "apps/api/src/modules/agent-portal/routes.ts"]) {
+      const src = read(rel);
+      assert.match(src, /const displayFamilies = await loadDisplayFamilies\(prisma, auth\.companyId, \[shipment\.parentTrackingNo \?\? shipment\.trackingNo\]\);/, rel);
+      assert.match(src, /displayTrackingNo: displayNoFrom\(displayFamilies, shipment\),/, rel);
+    }
+  });
+  await check("H2 通知、两个签收单接口、客户订单列表：一页一起查，不在循环里查", () => {
+    assert.match(read("apps/api/src/modules/client-notifications/routes.ts"), /const displayNos = await loadDisplayTrackingNos\(prisma, auth\.companyId, logs\.map\(\(log\) => log\.shipment\)\);/);
+    assert.match(read("apps/api/src/modules/admin-ops/routes.ts"), /const displayNos = await loadDisplayTrackingNos\(prisma, auth\.companyId, selectedRows\.map\(\(row\) => row\.shipment\)\);/);
+    assert.match(read("apps/api/src/modules/loading-manifests/routes.ts"), /const displayNos = await loadDisplayTrackingNos\(prisma, auth\.companyId, items\.map\(\(item\) => item\.shipment\)\);/);
+    const orders = read("apps/api/src/modules/orders/routes.ts");
+    assert.match(orders, /where: \{ companyId: auth\.companyId, parentTrackingNo: \{ in: pageParentNos \}, order: \{ clientId: auth\.userId \} \}/, "子单号也要按「是自己的单」过滤");
+  });
+  await check("H3 客服对话选运单：输子单号先找对得上的子单（同一客户），再把原单号并进条件", () => {
+    const src = read("apps/api/src/modules/cs-chat/routes.ts");
+    assert.match(src, /where: \{ companyId, parentTrackingNo: \{ not: null \}, order: \{ clientId \}, trackingNo: like \}/);
+    assert.match(src, /\.\.\.\(childParentNos\.length \? \[\{ trackingNo: \{ in: childParentNos \} \}\] : \[\]\),/);
+  });
+
+  console.log(`\n共 ${ran} 项，失败 ${failures.length} 项`);
+  if (failures.length) {
+    console.log("失败：\n  " + failures.join("\n  "));
+    process.exitCode = 1;
+  }
+}
+
+main().catch((e) => { console.error(e); process.exitCode = 1; });

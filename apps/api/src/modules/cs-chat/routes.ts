@@ -620,6 +620,15 @@ async function findChatClient(companyId: string, clientIdRaw: unknown): Promise<
 async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) {
   const q = String(qRaw ?? "").trim().slice(0, 50);
   const like = { contains: q, mode: "insensitive" as const };
+  /* 输子单号（-1）也要能找到原单（2026-12-26）：客户手上有旧推送、旧签收单里的 -1。
+     运单表里子单不是一个关系、只是记着原单号，所以先找号码对得上的子单（同一客户），再把它们的原单号并进下面的条件 */
+  const childParentNos = q
+    ? [...new Set((await prisma.shipment.findMany({
+        where: { companyId, parentTrackingNo: { not: null }, order: { clientId }, trackingNo: like },
+        select: { parentTrackingNo: true },
+        take: 200,
+      })).map((c) => c.parentTrackingNo).filter((no): no is string => !!no))]
+    : [];
   const [ships, conts] = await Promise.all([
     prisma.shipment.findMany({
       where: {
@@ -630,6 +639,7 @@ async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) 
         ...(q ? {
           OR: [
             { trackingNo: like },
+            ...(childParentNos.length ? [{ trackingNo: { in: childParentNos } }] : []),
             { domesticTrackingNo: like },
             { order: { itemName: like } },
             // 品名按全部产品名搜（订单 itemName 只存了第一个），同运单列表的筛选（export-filter）

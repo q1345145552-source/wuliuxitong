@@ -23,6 +23,7 @@ import {
   MAX_SIGN_PHOTOS, SignPhotoRuleError, addSignPhoto, checkSignImageBase64, dropExtrasSameAsMain, parseSignPhotoRef,
   readSignPhoto, signPhotoCountsFor, signPhotoRefsFor, voidSignPhoto,
 } from "./sign-photos";
+import { loadDisplayTrackingNos } from "../shipments/display-tracking-no";
 
 /** 同一票货重复进派送单时抛这个，调用方转成 400 而不是 500 */
 class LastmileConflictError extends Error {
@@ -433,6 +434,8 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       [clientId],
       selectedRows.flatMap((row) => row.shipment.containerItems.map((it) => it.container.containerNo)),
     );
+    // 签收单「单号」那一格写对外显示的号（2026-12-26）：没分柜的子单写原单号，跟箱子标签、客户手上的号一样
+    const displayNos = await loadDisplayTrackingNos(prisma, auth.companyId, selectedRows.map((row) => row.shipment));
     const shipments = selectedRows.map((row) => {
       const shipment = row.shipment;
       const order = shipment.order;
@@ -497,6 +500,7 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       return {
         lastmileOrderId: row.id,
         trackingNo: shipment.trackingNo,
+        displayTrackingNo: displayNos.get(shipment.trackingNo) ?? shipment.trackingNo,
         parentTrackingNo: shipment.parentTrackingNo ?? "",
         // 不展开产品行时整票只有一行，品名必须把全部产品名带上，不能只印第一个（2026-09-10）
         itemName: productNamesLabel(order?.products, shipment.itemName || order?.itemName || ""),

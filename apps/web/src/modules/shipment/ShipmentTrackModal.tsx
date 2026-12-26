@@ -68,6 +68,8 @@ interface LastmileInfo {
 
 interface ChildShipmentData {
   trackingNo: string;
+  /** 对外显示的号（2026-12-26 后端下发）：没分柜的子单就是原单号。只给人看，切页签、取图照旧认 trackingNo */
+  displayTrackingNo?: string;
   batchNo: string | null;
   itemName: string | null;
   packageCount: number | null;
@@ -84,6 +86,8 @@ interface TrackData {
   /** 看这个页面的人是什么角色，客户端要隐藏内部信息 */
   viewerRole?: "admin" | "staff" | "client" | "agent";
   trackingNo: string;
+  /** 打开的这张对外显示的号（2026-12-26）：打开原单就是原单号；单独打开没分柜的子单，显示原单号 */
+  displayTrackingNo?: string;
   itemName?: string;
   products?: Array<{ itemName: string; packageCount: number }>;
   /** 整票包装单位 bag / box（2026-10-08 后端下发；老接口没有就按箱） */
@@ -216,11 +220,13 @@ function blockedHint(reason: keyof typeof DELETE_BLOCKED_HINT, toStatus: string 
  * 左侧圆点竖线，右侧「状态 + 时间」一行、备注一行，不用卡片和色块。
  * 列表是倒序渲染的（最新在最上），所以 index === 0 就是最新那条。
  */
-function TimelineNode({ item, isLast, isChild, index, tabTrackingNo, hideOperator, canEdit, onDelete, deleting }: { item: TimelineItem; isLast: boolean; isChild?: boolean; index: number; total: number; tabTrackingNo?: string; hideOperator?: boolean; canEdit?: boolean; onDelete?: (item: TimelineItem) => void; deleting?: boolean }) {
+function TimelineNode({ item, isLast, isChild, index, tabTrackingNo, sourceNo, hideOperator, canEdit, onDelete, deleting }: { item: TimelineItem; isLast: boolean; isChild?: boolean; index: number; total: number; tabTrackingNo?: string; sourceNo?: string; hideOperator?: boolean; canEdit?: boolean; onDelete?: (item: TimelineItem) => void; deleting?: boolean }) {
   const toCfg = statusCfg(item.toStatus);
   const isLatest = index === 0;
-  // 父运单标签下混合展示了各子单的记录，标出这条属于哪个子单
-  const sourceLabel = item.trackingNo && item.trackingNo !== tabTrackingNo ? item.trackingNo : null;
+  // 父运单标签下混合展示了各子单的记录，标出这条属于哪个子单。
+  // 两边都按「对外显示的号」比（2026-12-26）：没分柜的子单显示的就是原单号，跟页签一样，不再标「-1」
+  const itemNo = sourceNo ?? item.trackingNo;
+  const sourceLabel = itemNo && itemNo !== tabTrackingNo ? itemNo : null;
   // 墨黑配色：不用彩色，最新一条黑色实心，历史节点浅灰描边
   const INK = "var(--t-heading)";
   const tickColor = isLatest ? "var(--white)" : "var(--t-faint)";
@@ -454,14 +460,31 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
       setDeletingId(null);
     }
   };
-  const allTabs = [
-    { trackingNo: data.trackingNo, currentStatus: data.currentStatus, partialAhead: data.partialAhead, timeline: data.timeline, packageCount: undefined as number | undefined, lastmile: data.lastmile ?? null },
-    // 派送信息按页签各看各的（2026-09-28 审查修复 #3）：派送单开在子单上，原来只读 data.lastmile（父单），客户点父单永远看不到司机
-    ...(data.children ?? []).map(c => ({ trackingNo: c.trackingNo, currentStatus: c.currentStatus, partialAhead: undefined as string | undefined, timeline: c.timeline, packageCount: c.packageCount, lastmile: c.lastmile ?? null })),
-  ];
+  /* 没分柜（2026-12-26）：一张子单、整票都在里面 —— 后端给这张子单的显示号就是原单号。
+     这时「原单」「-1」两个页签合成一页：原单的轨迹本来就合并了子单的记录；派送信息、签收图、拆派仓照片挂在子单上，搬到这一页。
+     判断只认后端下发的 displayTrackingNo，页面里不自己再算一遍规矩（老后端不下发 → 照旧分页签） */
+  const wholeChild = data.children?.length === 1 && data.children[0].displayTrackingNo === data.trackingNo ? data.children[0] : null;
+  // 只给人看的号：内部号 → 对外显示的号（真分柜的子单就是它自己的号）。切页签、删记录、取图照旧认内部号
+  const shownNoByNo = new Map<string, string>([
+    [data.trackingNo, data.displayTrackingNo || data.trackingNo],
+    ...(data.children ?? []).map((c): [string, string] => [c.trackingNo, c.displayTrackingNo || c.trackingNo]),
+  ]);
+  const shownNo = (no: string | undefined) => (no ? shownNoByNo.get(no) ?? no : no);
+  const allTabs = wholeChild
+    ? [
+        // 派送单开在子单上：先看子单自己的；8 月底以前有过开在空父单上的老单，子单没有就退回父单那张
+        { trackingNo: data.trackingNo, currentStatus: data.currentStatus, partialAhead: data.partialAhead, timeline: data.timeline, packageCount: undefined as number | undefined, lastmile: wholeChild.lastmile ?? data.lastmile ?? null },
+      ]
+    : [
+        { trackingNo: data.trackingNo, currentStatus: data.currentStatus, partialAhead: data.partialAhead, timeline: data.timeline, packageCount: undefined as number | undefined, lastmile: data.lastmile ?? null },
+        // 派送信息按页签各看各的（2026-09-28 审查修复 #3）：派送单开在子单上，原来只读 data.lastmile（父单），客户点父单永远看不到司机
+        ...(data.children ?? []).map(c => ({ trackingNo: c.trackingNo, currentStatus: c.currentStatus, partialAhead: undefined as string | undefined, timeline: c.timeline, packageCount: c.packageCount, lastmile: c.lastmile ?? null })),
+      ];
   // 卸柜会删子单，不能用旧数组下标切到另一票。
   const activeTab = Math.max(0, allTabs.findIndex(t => t.trackingNo === activeNo));
   const tab = allTabs[activeTab];
+  // 拆派仓回传按子单认票：合成一页时拿那张子单的号去取派送照片，不然照片就没了（2026-12-26）
+  const chaipaiNo = wholeChild ? wholeChild.trackingNo : tab.trackingNo;
   useEffect(() => {
     if (tab.trackingNo !== activeNo) setActiveNo(tab.trackingNo);
   }, [activeNo, tab.trackingNo]);
@@ -488,7 +511,7 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
                 borderRight: i < allTabs.length - 1 ? "1px solid var(--l-soft)" : "none",
               }}
             >
-              {i === 0 ? `${t.trackingNo}` : `${t.trackingNo}`}
+              {shownNo(t.trackingNo)}
             </button>
           ))}
         </div>
@@ -529,7 +552,7 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
       ) : null}
 
       {/* 拆派仓的派送照片（2026-10-12）：只给员工 / 管理员看（老板第 256 条），按页签各查各的；没经过拆派仓的票整块不显示 */}
-      {canEditTimeline ? <ChaipaiPhotos key={tab.trackingNo} trackingNo={tab.trackingNo} onZoom={(src) => setZoom({ list: () => [src], index: 0 })} /> : null}
+      {canEditTimeline ? <ChaipaiPhotos key={chaipaiNo} trackingNo={chaipaiNo} onZoom={(src) => setZoom({ list: () => [src], index: 0 })} /> : null}
 
       {/* 产品信息 */}
       <div style={{ marginBottom: 14, fontSize: 13, color: "var(--t-muted)" }}>
@@ -542,7 +565,8 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
             ) : (
               <span>品名：{data.itemName || "—"}</span>
             )}
-            <div style={{ marginTop: 2 }}>分装：{data.children?.length ?? 0}个子单</div>
+            {/* 没分柜的不写「分装：1个子单」（2026-12-26） */}
+            {wholeChild ? null : <div style={{ marginTop: 2 }}>分装：{data.children?.length ?? 0}个子单</div>}
           </>
         ) : data.children?.[activeTab - 1] ? (
           <span>{data.children[activeTab - 1].itemName || "—"} ｜ {data.children[activeTab - 1].packageCount ?? "—"} 件{data.containers?.[0]?.containerNo && data.children[activeTab - 1].batchNo ? ` ｜ 柜号：${data.children[activeTab - 1].batchNo}` : ""}</span>
@@ -608,7 +632,8 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
                 isLast={i === tab.timeline.length - 1}
                 index={i}
                 total={tab.timeline.length}
-                tabTrackingNo={tab.trackingNo}
+                tabTrackingNo={shownNo(tab.trackingNo)}
+                sourceNo={shownNo(item.trackingNo)}
                 hideOperator={data.viewerRole !== "admin"}
                 canEdit={canEditTimeline}
                 onDelete={canEditTimeline && item.canDelete !== false ? handleDeleteLog : undefined}
@@ -825,7 +850,7 @@ function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/tra
           <div>
             <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "var(--t-heading)" }}>物流轨迹</h3>
             <div style={{ fontSize: 12, color: "var(--t-muted)", marginTop: 2, fontFamily: "monospace" }}>
-              {data?.trackingNo || trackingNo || shipmentId}
+              {data?.displayTrackingNo || data?.trackingNo || trackingNo || shipmentId}
             </div>
           </div>
           <button

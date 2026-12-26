@@ -73,7 +73,8 @@ function ship(id: string, count = 2, parent: string | null = null): Row {
 function delivery(id:string,sid:string,wd:string,status="DELIVERING"): Row {
  return {id,companyId:"c",shipmentId:sid,deliveryNo:wd,status,driverName:"司机",phoneNumber:"123",licensePlate:"车",deliveryDate:"2026-09-10",signImageBase64:null,updatedAt:new Date(0)};
 }
-function shipGraph() { return ships.map(s=>({...s,containerItems:[],statusLogs:logs.filter(l=>l.shipmentId===s.id),order:{...s.order,products:[]}})); }
+// _count（2026-12-26）：轨迹接口查「对外显示的号」时要原单的装柜记录条数（这里都是 0 条）
+function shipGraph() { return ships.map(s=>({...s,containerItems:[],_count:{containerItems:0},statusLogs:logs.filter(l=>l.shipmentId===s.id),order:{...s.order,products:[]}})); }
 function reset(list: Row[]) { ships=copy(list);deliveries=[];logs=[];audits=[];reads.length=0;locks.length=0;writes.length=0;afterLock=()=>{}; }
 function list(model: string, rows: Row[], args: any): any[] { reads.push({model,args:copy(args)}); return shape(rows,args); }
 const db: any = strict("prisma", {

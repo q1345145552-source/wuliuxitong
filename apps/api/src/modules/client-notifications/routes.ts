@@ -4,6 +4,7 @@ import { ok, requireRole } from "../core/http-utils";
 import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
 // 七个步骤、订单范围、父单同一步去重：和货物状态推送（push-devices/shipment-status-push.ts）共用一份口径
 import { NOTIFIABLE_ORDER, NOTIFICATION_STATUSES, stepsCoveredByChildren } from "./scope";
+import { loadDisplayTrackingNos } from "../shipments/display-tracking-no";
 
 export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
   app.get("/client/notifications", async (req, res) => {
@@ -67,10 +68,13 @@ export function registerClientNotificationRoutes(app: MinimalHttpApp): void {
         },
       },
     });
+    // 对外显示哪个号（2026-12-26）：没分柜的子单显示原单号。一次查完这一页，跳转照旧认 trackingNo / parentTrackingNo
+    const displayNos = await loadDisplayTrackingNos(prisma, auth.companyId, logs.map((log) => log.shipment));
     ok(res, {
       items: logs.map((log) => ({
         id: log.id,
         trackingNo: log.shipment.trackingNo,
+        displayTrackingNo: displayNos.get(log.shipment.trackingNo) ?? log.shipment.trackingNo,
         parentTrackingNo: log.shipment.parentTrackingNo,
         status: log.toStatus,
         changedAt: log.changedAt,

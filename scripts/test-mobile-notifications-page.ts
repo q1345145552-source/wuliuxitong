@@ -48,8 +48,22 @@ async function main() {
   assert.doesNotMatch(JSON.stringify(rows), /remark|operator|员工|内部|柜号|边境/);
   // 品名：有就原样（去掉两头空白），旧返回没有这一项、或给了空的 / 不是文字的，一律当没有，不报错。
   assert.deepEqual(rows.map(row => row.itemName), ["รองเท้า / กระเป๋า", null]);
-  assert.deepEqual(Object.keys(rows[0]).sort(), ["changedAt", "id", "itemName", "parentTrackingNo", "status", "trackingNo"]);
+  // displayTrackingNo（2026-12-26）：给人看的号。旧后台不给 → 照旧用 trackingNo
+  assert.deepEqual(Object.keys(rows[0]).sort(), ["changedAt", "displayTrackingNo", "id", "itemName", "parentTrackingNo", "status", "trackingNo"]);
+  assert.deepEqual(rows.map(row => row.displayTrackingNo), ["P-1", "NORMAL"]);
   const saved = items;
+  // 后台给了显示号（没分柜的子单 = 原单号）：显示它；点开的地址照旧按原单号 / 运单号
+  items = [{ ...(saved[1] as object), displayTrackingNo: "P" }];
+  const whole = (await fetchMobileNotifications(signal))[0];
+  assert.equal(whole.displayTrackingNo, "P");
+  assert.equal(whole.trackingNo, "P-1");
+  assert.equal(notificationTrackingPath(whole), "/m/orders/P");
+  // 给了空的 / 不是文字的：当没给，照旧用 trackingNo，不报错
+  for (const value of [undefined, null, "", 123, {}, ["x"]]) {
+    items = [{ ...(saved[1] as object), displayTrackingNo: value }];
+    assert.equal((await fetchMobileNotifications(signal))[0].displayTrackingNo, "P-1", `displayTrackingNo ${JSON.stringify(value)} falls back to trackingNo`);
+  }
+  items = saved;
   for (const value of [undefined, null, "", "   ", 123, {}, ["x"]]) {
     items = [{ ...(saved[0] as object), itemName: value }];
     assert.equal((await fetchMobileNotifications(signal))[0].itemName, null, `itemName ${JSON.stringify(value)} is shown as no name`);

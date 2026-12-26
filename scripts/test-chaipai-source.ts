@@ -472,7 +472,9 @@ check("W3 派送照片只给员工 / 管理员（第 256 条）：后端 require
   assert.match(photo, /app\.get\("\/staff\/shipments\/chaipai-photos"/);
   const modal = read("apps/web/src/modules/shipment/ShipmentTrackModal.tsx");
   assert.match(modal, /const canEditTimeline = data\.viewerRole === "staff" \|\| data\.viewerRole === "admin";/);
-  assert.match(modal, /\{canEditTimeline \? <ChaipaiPhotos key=\{tab\.trackingNo\} trackingNo=\{tab\.trackingNo\}/);
+  // 只在员工 / 管理员打开时挂；按哪张单取照片（2026-12-26 没分柜合成一页）：合页时拿那张子单的号 —— 拆派仓回传按子单认票
+  assert.match(modal, /const chaipaiNo = wholeChild \? wholeChild\.trackingNo : tab\.trackingNo;/);
+  assert.match(modal, /\{canEditTimeline \? <ChaipaiPhotos key=\{chaipaiNo\} trackingNo=\{chaipaiNo\}/);
   assert.match(read("apps/web/src/modules/shipment/ChaipaiPhotos.tsx"), /派送照片/);
 });
 

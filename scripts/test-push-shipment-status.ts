@@ -89,6 +89,12 @@ async function main(): Promise<void> {
     assert.equal(one!.en.body, "Shipment DHQAC10001: Out for delivery");
     const child = ssp.buildShipmentStepPush("DHQAC10061-1", "DHQAC10061", "inWarehouseTH")!;
     assert.deepEqual([child.th.body, child.en.body, child.path], ["พัสดุ DHQAC10061-1 : ถึงคลังไทย", "Shipment DHQAC10061-1: At Thai warehouse", "/m/orders/DHQAC10061"]);
+    // 没分柜的子单（2026-12-26）：正文写对外显示的号（原单号），点开的地址照旧
+    const whole = ssp.buildShipmentStepPush("DHQAC10061-1", "DHQAC10061", "inWarehouseTH", "DHQAC10061")!;
+    assert.deepEqual([whole.th.body, whole.en.body, whole.path], ["พัสดุ DHQAC10061 : ถึงคลังไทย", "Shipment DHQAC10061: At Thai warehouse", "/m/orders/DHQAC10061"]);
+    // 显示号没查出来（空 / 没给）就照旧写子单自己的号，推送照发
+    assert.equal(ssp.buildShipmentStepPush("DHQAC10061-1", "DHQAC10061", "inWarehouseTH", "")!.en.body, "Shipment DHQAC10061-1: At Thai warehouse");
+    assert.equal(ssp.buildShipmentStepPush("DHQAC10061-1", "DHQAC10061", "inWarehouseTH", null)!.th.body, "พัสดุ DHQAC10061-1 : ถึงคลังไทย");
     // 和通知页点进去的地址是同一个
     const row = { id: "x", status: "inWarehouseTH", changedAt: "", itemName: null };
     assert.equal(child.path, notificationTrackingPath({ ...row, trackingNo: "DHQAC10061-1", parentTrackingNo: "DHQAC10061" }));
@@ -108,7 +114,8 @@ async function main(): Promise<void> {
     assert.equal(ssp.SHIPMENT_PUSH_MERGE_OVER, 3);
     // 文字模板跟任务原文对：源码里的泰文片段没有多打少打、没有看不见的字符
     const src = read("apps/api/src/modules/push-devices/shipment-status-push.ts");
-    for (const piece of ["`พัสดุ ${trackingNo} : ${name.th}`", "`Shipment ${trackingNo}: ${name.en}`", "`พัสดุของคุณ ${count} รายการมีความคืบหน้า`", "`${count} of your shipments have updates`"]) {
+    // 2026-12-26 起正文里的号是 shown（对外显示的号，没给就是 trackingNo）
+    for (const piece of ["`พัสดุ ${shown} : ${name.th}`", "`Shipment ${shown}: ${name.en}`", "`พัสดุของคุณ ${count} รายการมีความคืบหน้า`", "`${count} of your shipments have updates`"]) {
       assert.ok(src.includes(piece), piece);
     }
     for (const rel of ["apps/api/src/modules/push-devices/shipment-status-push.ts", "packages/shared-types/notification-steps.ts"]) {

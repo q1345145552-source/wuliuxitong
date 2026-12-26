@@ -108,6 +108,16 @@ const prisma = {
       return rows.filter((r) => matches(r, where)).sort((a, b) => prismaCompare(a, b, orderBy)).slice(skip, skip + take);
     },
   },
+  // 子单号（2026-12-26，只给网页「运单号」框搜 -1 用）：一页一起查一次，子单也按「是自己的单」过滤
+  shipment: {
+    async findMany({ where, select, orderBy }: Row) {
+      assert.deepEqual(select, { trackingNo: true, parentTrackingNo: true });
+      assert.deepEqual(orderBy, { trackingNo: "asc" });
+      assert.equal(typeof where.order?.clientId, "string", "子单也要按客户过滤");
+      return rows.flatMap((r) => r.shipments.map((s: Row) => ({ ...s, order: { clientId: r.clientId } })))
+        .filter((s) => matches(s, where)).map((s) => ({ trackingNo: s.trackingNo, parentTrackingNo: s.parentTrackingNo }));
+    },
+  },
 };
 const source = read("apps/api/src/modules/orders/routes.ts");
 const start = source.indexOf('  app.get("/client/orders",');

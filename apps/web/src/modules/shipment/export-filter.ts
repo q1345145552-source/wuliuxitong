@@ -66,6 +66,11 @@ export interface ShipmentFilterValue {
 /** 一行数据摊平成可比的字符串（大小写不敏感的几项这里已经转成小写） */
 export interface ShipmentFilterRow {
   trackingNo: string;
+  /**
+   * 这票货的子单号，都已转小写（2026-12-26，目前只有客户那一行给）：「运单号」输 -1 也要能找到原单那一行。
+   * 不给就跟原来一样只比原单号
+   */
+  childTrackingNos?: string[];
   domesticTrackingNo: string;
   clientName: string;
   warehouseId: string;
@@ -127,7 +132,12 @@ export function shipmentFilterDateInvalid(value: ShipmentFilterValue): boolean {
  */
 export function matchesShipmentFilter(row: ShipmentFilterRow, s: ShipmentFilterValue): boolean {
   const has = (v: string) => v.trim() !== "";
-  if (has(s.trackingNo) && !row.trackingNo.includes(lower(s.trackingNo))) return false;
+  if (has(s.trackingNo)) {
+    const kw = lower(s.trackingNo);
+    // 子单号也认（2026-12-26，目前只有客户那一行给）
+    const childHit = (row.childTrackingNos ?? []).some((no) => no.includes(kw));
+    if (!row.trackingNo.includes(kw) && !childHit) return false;
+  }
   if (has(s.domesticTrackingNo) && !row.domesticTrackingNo.includes(lower(s.domesticTrackingNo))) return false;
   if (has(s.clientName) && !row.clientName.includes(lower(s.clientName))) return false;
   if (has(s.warehouseId) && row.warehouseId !== lower(s.warehouseId)) return false;
@@ -253,7 +263,7 @@ export function staffShipmentFilterRow(item: {
  */
 export function clientOrderFilterRow(
   item: {
-    trackingNo?: string | null; domesticTrackingNo?: string | null; itemName?: string | null; products?: ProductLike[] | null;
+    trackingNo?: string | null; childTrackingNos?: string[] | null; domesticTrackingNo?: string | null; itemName?: string | null; products?: ProductLike[] | null;
     warehouseId?: string | null; packageCount?: number | string | null; productQuantity?: number | string | null;
     weightKg?: number | string | null; volumeM3?: number | string | null;
     shipDate?: string | null; createdAt?: string | null; currentStatus?: string | null;
@@ -263,6 +273,8 @@ export function clientOrderFilterRow(
 ): ShipmentFilterRow {
   return {
     trackingNo: lower(item.trackingNo),
+    // 子单号只用来搜（2026-12-26）：客户手上有旧推送、旧签收单里的 -1
+    childTrackingNos: (item.childTrackingNos ?? []).map((no) => lower(no)).filter((no) => no !== ""),
     // 客户列表原来就连产品行上的国内单号一起搜
     domesticTrackingNo: (
       (item.domesticTrackingNo ?? "") + (item.products?.map((p) => p.domesticTrackingNo ?? "").join(" ") ?? "")
