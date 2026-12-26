@@ -565,8 +565,10 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
             ) : (
               <span>品名：{data.itemName || "—"}</span>
             )}
-            {/* 没分柜的不写「分装：1个子单」（2026-12-26） */}
-            {wholeChild ? null : <div style={{ marginTop: 2 }}>分装：{data.children?.length ?? 0}个子单</div>}
+            {/* 没分柜的不写「分装：1个子单」，改写这票的件数 —— 原来在 -1 页签里看得到，合成一页后别丢了（2026-12-26 dsh 审查第 1 轮） */}
+            {wholeChild
+              ? <div style={{ marginTop: 2 }}>件数：{wholeChild.packageCount ?? "—"} 件</div>
+              : <div style={{ marginTop: 2 }}>分装：{data.children?.length ?? 0}个子单</div>}
           </>
         ) : data.children?.[activeTab - 1] ? (
           <span>{data.children[activeTab - 1].itemName || "—"} ｜ {data.children[activeTab - 1].packageCount ?? "—"} 件{data.containers?.[0]?.containerNo && data.children[activeTab - 1].batchNo ? ` ｜ 柜号：${data.children[activeTab - 1].batchNo}` : ""}</span>

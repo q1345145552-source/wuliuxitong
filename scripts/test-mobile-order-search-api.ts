@@ -95,6 +95,9 @@ async function main(){
   const search=async(value: string, extra:Row={})=>call({search:value,...extra});
   assert.deepEqual((await search("  dhqac1006 ")).items.map((r:Row)=>r.trackingNo),["DHQAC10060","DHQAC10061"]);
   assert.equal((await search("DHQAC10061")).items.length,1);
+  // 子单号（2026-12-26，只给网页「运单号」框搜 -1 用）：有子单的那票带上，没有的给空数组
+  assert.deepEqual((await search("DHQAC10061")).items[0].childTrackingNos,["DHQAC10061-1"]);
+  assert.deepEqual((await search("DHQAC10060")).items[0].childTrackingNos,[]);
   assert.deepEqual((await search("10061-1")).items.map((r:Row)=>r.trackingNo),["DHQAC10061"]);
   assert.equal((await search("10061")).items.filter((r:Row)=>r.trackingNo === "DHQAC10061").length,1);
   assert.equal((await search("98765")).items[0].trackingNo,"DHQAC10061");

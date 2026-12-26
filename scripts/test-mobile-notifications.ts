@@ -98,23 +98,30 @@ const fclKid = shipment("FCL-1", { parentTrackingNo: "FCL", order: fcl.order });
 fcl.order.shipments.push(fclKid); log("fcl-kid", fclKid, "departed");
 let reads = 0;
 let displayReads = 0;
+// 同一个订单对象 = 同一张订单（造数据时子单直接拿原单的 order 对象）
+const orderIds = new Map<Row, string>();
+const orderIdOf = (s: Row) => { if (!orderIds.has(s.order)) orderIds.set(s.order, `o${orderIds.size}`); return orderIds.get(s.order)!; };
 (globalThis as any).__prisma = {
+  // 对外显示的号（2026-12-26）：一页一起查家底，一句查完（shipments/display-tracking-no.ts）。按那句 SQL 的意思在假数据上算
+  async $queryRaw(strings: TemplateStringsArray, ...values: any[]) {
+    reads++; displayReads++;
+    const sql = strings.join("?").replace(/\s+/g, " ");
+    assert.match(sql, /FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no IN \(\?\)/);
+    // 只取单号、件数、订单、装柜记录有没有、子单下面有没有子单 —— 别的（备注、柜号、收件人）一概不取
+    assert.doesNotMatch(sql, /remark|container_no|receiver|item_name|batch_no/);
+    const [companyId, list] = values;
+    const parents: string[] = list.values;
+    const out: Row[] = [];
+    for (const p of ships.filter((r) => r.companyId === companyId && r.parentTrackingNo === null && parents.includes(r.trackingNo))) {
+      const base = { parent_tracking_no: p.trackingNo, parent_package_count: p.packageCount ?? null, parent_order_id: orderIdOf(p), parent_in_container: (p.containerItems ?? []).length > 0 };
+      const kids = ships.filter((c) => c.companyId === p.companyId && c.parentTrackingNo === p.trackingNo);
+      if (kids.length === 0) out.push({ ...base, child_tracking_no: null, child_order_id: null, child_has_children: null });
+      for (const c of kids) out.push({ ...base, child_tracking_no: c.trackingNo, child_order_id: orderIdOf(c), child_has_children: ships.some((g) => g.companyId === c.companyId && g.parentTrackingNo === c.trackingNo) });
+    }
+    return out;
+  },
   shipment: { async findMany(args: Row) {
     reads++;
-    const keys = Object.keys(args.select).sort().join(",");
-    // 对外显示的号（2026-12-26）：一页一起查家底 —— 原单只取单号、件数、装柜记录条数；子单只取原单号。别的一概不取
-    if (keys === "_count,packageCount,trackingNo") {
-      displayReads++;
-      assert.deepEqual(args.select, { trackingNo: true, packageCount: true, _count: { select: { containerItems: true } } });
-      assert.equal(args.where.parentTrackingNo, null);
-      return ships.filter((s) => matches(s, args.where))
-        .map((s) => ({ trackingNo: s.trackingNo, packageCount: s.packageCount ?? null, _count: { containerItems: (s.containerItems ?? []).length } }));
-    }
-    if (keys === "parentTrackingNo" && !args.where.order) {
-      displayReads++;
-      assert.deepEqual(args.select, { parentTrackingNo: true });
-      return ships.filter((s) => matches(s, args.where)).map((s) => ({ parentTrackingNo: s.parentTrackingNo }));
-    }
     assert.deepEqual(Object.keys(args.select).sort(), ["parentTrackingNo", "statusLogs"]);
     assert.deepEqual(args.select.statusLogs.select, { toStatus: true });
     return ships.filter((s) => matches(s, args.where)).map((s) => ({ parentTrackingNo: s.parentTrackingNo,
@@ -149,9 +156,9 @@ async function main() {
   const readsBefore = reads;
   const displayBefore = displayReads;
   const result = await call(); assert.equal(result.status, 200);
-  // 查通知两次 + 对外显示的号最多两次（一页一起查，2026-12-26）：条数再多也是这几次
+  // 查通知两次 + 对外显示的号最多一句（一页一起查，2026-12-26）：条数再多也是这几次
   assert.equal(reads - readsBefore - (displayReads - displayBefore), 2, "品名不能造成每条通知查一次库");
-  assert.ok(displayReads - displayBefore <= 2, "显示号一页一起查，不能每条通知查一次库");
+  assert.ok(displayReads - displayBefore <= 1, "显示号一页一句查完，不能每条通知查一次库");
   const data = result.payload.data;
   assert.deepEqual(Object.keys(data).sort(), ["items", "serverTime"]);
   assert.ok(Math.abs(Date.parse(data.serverTime) - Date.now()) < 5000);
@@ -214,6 +221,22 @@ async function main() {
   wholeParent.containerItems = [{ container: { isFcl: false } }];
   assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W-1", "W"]]);
   wholeParent.containerItems = [];
+  // 子单下面又拆了子单（多级，线上没有）：中间那层照旧显示自己的号
+  const grandKid = shipment("W-1-1", { parentTrackingNo: "W-1", order: wholeOrder, packageCount: 1 });
+  wholeOrder.shipments.push(grandKid);
+  assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W-1", "W"]]);
+  ships.splice(ships.indexOf(grandKid), 1); wholeOrder.shipments.pop();
+  assert.deepEqual(await shownFor(), [["whole-kid", "W-1", "W", "W"]]);
+  // 历史脏数据：客户三的子单 V-9 记着客户一的原单号 V（V 名下只有它这一张）—— 不能把客户一的原单号显示给客户三
+  const victim = shipment("V", { packageCount: 0 });
+  const dirty = shipment("V-9", { parentTrackingNo: "V", order: wholeOrder, packageCount: 1 });
+  wholeOrder.shipments.push(dirty);
+  log("dirty-kid", dirty, "departed", 950);
+  const withDirty = await shownFor();
+  assert.deepEqual(withDirty.find((r: unknown[]) => r[0] === "dirty-kid"), ["dirty-kid", "V-9", "V-9", "V"]);
+  assert.doesNotMatch(JSON.stringify((await call("client", "three")).payload), /"displayTrackingNo":"V"/);
+  void victim;
+  logs.splice(logs.findIndex((l) => l.id === "dirty-kid"), 1); dirty.statusLogs.length = 0;
   // 又装了第二张子单（真分柜）：两张都显示自己的号
   const wholeKid2 = shipment("W-2", { parentTrackingNo: "W", order: wholeOrder, packageCount: 1 });
   wholeOrder.shipments.push(wholeKid2);

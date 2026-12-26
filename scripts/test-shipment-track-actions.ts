@@ -73,8 +73,7 @@ function ship(id: string, count = 2, parent: string | null = null): Row {
 function delivery(id:string,sid:string,wd:string,status="DELIVERING"): Row {
  return {id,companyId:"c",shipmentId:sid,deliveryNo:wd,status,driverName:"司机",phoneNumber:"123",licensePlate:"车",deliveryDate:"2026-09-10",signImageBase64:null,updatedAt:new Date(0)};
 }
-// _count（2026-12-26）：轨迹接口查「对外显示的号」时要原单的装柜记录条数（这里都是 0 条）
-function shipGraph() { return ships.map(s=>({...s,containerItems:[],_count:{containerItems:0},statusLogs:logs.filter(l=>l.shipmentId===s.id),order:{...s.order,products:[]}})); }
+function shipGraph() { return ships.map(s=>({...s,containerItems:[],statusLogs:logs.filter(l=>l.shipmentId===s.id),order:{...s.order,products:[]}})); }
 function reset(list: Row[]) { ships=copy(list);deliveries=[];logs=[];audits=[];reads.length=0;locks.length=0;writes.length=0;afterLock=()=>{}; }
 function list(model: string, rows: Row[], args: any): any[] { reads.push({model,args:copy(args)}); return shape(rows,args); }
 const db: any = strict("prisma", {
@@ -111,6 +110,8 @@ const db: any = strict("prisma", {
     // 2026-09-28：客户查轨迹多查一次本公司全部柜号（core/container-nos.ts，抹备注里的柜号用），不是锁，跟删轨迹无关
     if(/SELECT DISTINCT btrim\(v\.no\) AS container_no FROM \( SELECT c\.container_no AS no FROM containers c/.test(sql))return [];
     if(/SELECT lower\(s\.tracking_no\) AS t FROM shipments s JOIN orders o ON o\.id = s\.order_id/.test(sql))return []; // 看的客户自己的运单号（不抹）
+    // 2026-12-26：轨迹查「对外显示的号」的家底（一句查完），不是锁，跟删轨迹无关；回空 = 照旧显示子单号
+    if(/SELECT p\.tracking_no AS parent_tracking_no, .* FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no IN \(\?\)/.test(sql))return [];
     assert.match(sql,/SELECT id FROM (admin_lastmile_orders|shipments).*FOR UPDATE/i);
     let id=values[0];if(sql.includes("tracking_no"))id=ships.find(s=>s.trackingNo===id)?.id;
     const key=`${sql.includes("admin_lastmile_orders")?"lastmile":"shipment"}:${id}`;locks.push(key);afterLock(key);return [{id}];

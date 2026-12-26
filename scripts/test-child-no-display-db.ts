@@ -155,17 +155,39 @@ async function main(): Promise<void> {
     // 代理名下客户：一票没分柜、一票真分柜
     await mk(AGENT_CLIENT, "ZZCNDA", 0); await kid(AGENT_CLIENT, "ZZCNDA", 1, 5, CA);
     await mk(AGENT_CLIENT, "ZZCNDAS", 0); await kid(AGENT_CLIENT, "ZZCNDAS", 1, 2, CA); await kid(AGENT_CLIENT, "ZZCNDAS", 2, 3, CB);
-    for (const no of ["ZZCNDW-1", "ZZCNDS-1", "ZZCNDL-1", "ZZCND-3053-1"]) await logAt(no, "departed");
+    // 子单挂在别的订单上（历史脏数据 / 多级），自己指定订单
+    const kidOn = async (orderOf: string, parentNo: string, no: string, containerId: string | null) => {
+      const order = await pm.order.findFirst({ where: { id: `zz_cnd_o_${orderOf}` }, select: { companyId: true } });
+      await pm.shipment.create({ data: { id: `zz_cnd_s_${no}`, companyId: order.companyId, orderId: `zz_cnd_o_${orderOf}`, trackingNo: no, parentTrackingNo: parentNo,
+        currentStatus: "departed", warehouseId: "wh_yiwu_01", packageCount: 1, packageUnit: "箱", volumeM3: 0.1, weightKg: 10, transportMode: "sea" } });
+      if (containerId) await put(no, containerId, 1);
+    };
+    // 多级（线上没有）：ZZCNDM 只有一张子单 ZZCNDM-1，但 ZZCNDM-1 下面又拆了 ZZCNDM-1-1
+    await mk(CLIENT, "ZZCNDM", 0); await kid(CLIENT, "ZZCNDM", 1, 4, CB); await kidOn("ZZCNDM", "ZZCNDM-1", "ZZCNDM-1-1", null);
+    // 只有一张脏子单（线上 0 张）：客户乙的原单 ZZCNDD 名下唯一一张子单 ZZCNDD-9，挂在客户甲的订单上，在柜 CA、有通知、上了派送单 ZZCNDD2
+    await mk(CLIENT_B, "ZZCNDD", 0); await kidOn("ZZCNDW", "ZZCNDD", "ZZCNDD-9", CA);
+    // 同样的脏数据挂在代理名下客户的订单上：原单 ZZCNDE 是客户乙的
+    await mk(CLIENT_B, "ZZCNDE", 0); await kidOn("ZZCNDA", "ZZCNDE", "ZZCNDE-9", CA);
+    for (const no of ["ZZCNDW-1", "ZZCNDS-1", "ZZCNDL-1", "ZZCND-3053-1", "ZZCNDD-9"]) await logAt(no, "departed");
     // 一张派送单里有没分柜的 W-1 和真分柜的 S-1
     for (const no of ["ZZCNDW-1", "ZZCNDS-1"]) {
       const s = await pm.shipment.findFirst({ where: { trackingNo: no }, select: { id: true } });
       await pm.adminLastmileOrder.create({ data: { id: `zz_cnd_lm_${no}`, companyId: CO, deliveryNo: "ZZCNDD1", shipmentId: s.id, carrierName: "车队", externalTrackingNo: no, status: "delivering" } });
     }
+    {
+      const s = await pm.shipment.findFirst({ where: { trackingNo: "ZZCNDD-9" }, select: { id: true } });
+      await pm.adminLastmileOrder.create({ data: { id: "zz_cnd_lm_dirty", companyId: CO, deliveryNo: "ZZCNDD2", shipmentId: s.id, carrierName: "车队", externalTrackingNo: "ZZCNDD-9", status: "delivering" } });
+    }
 
     await check("1 家底：真库上装柜记录条数、原单号字段、按公司都算得对", async () => {
-      const fams = await loadDisplayFamilies(prisma, CO, ["ZZCNDW", "ZZCNDS", "ZZCNDL", "ZZCNDC", "ZZCND-3053", "ZZCNDN", "ZZCNDX", "ZZCNDW-1"]);
-      assert.deepEqual(fams.get("ZZCNDW"), { parentTrackingNo: "ZZCNDW", parentPackageCount: 0, parentInContainer: false, childCount: 1 });
+      const fams = await loadDisplayFamilies(prisma, CO, ["ZZCNDW", "ZZCNDS", "ZZCNDL", "ZZCNDC", "ZZCND-3053", "ZZCNDN", "ZZCNDX", "ZZCNDW-1", "ZZCNDM", "ZZCNDD"]);
+      assert.deepEqual(fams.get("ZZCNDW"), { parentTrackingNo: "ZZCNDW", parentPackageCount: 0, parentInContainer: false, parentOrderId: "zz_cnd_o_ZZCNDW", childCount: 1,
+        onlyChild: { trackingNo: "ZZCNDW-1", orderId: "zz_cnd_o_ZZCNDW", hasChildren: false } });
       assert.equal(fams.get("ZZCNDS")!.childCount, 2);
+      assert.equal(fams.get("ZZCNDS")!.onlyChild, null);
+      assert.equal(fams.get("ZZCNDM")!.onlyChild!.hasChildren, true, "子单下面还有子单，真库上要认出来");
+      assert.equal(fams.get("ZZCNDD")!.onlyChild!.orderId, "zz_cnd_o_ZZCNDW", "脏子单挂的是客户甲的订单");
+      assert.equal(fams.get("ZZCNDD")!.parentOrderId, "zz_cnd_o_ZZCNDD");
       assert.equal(fams.get("ZZCNDL")!.parentPackageCount, 3);
       assert.equal(fams.get("ZZCNDC")!.parentInContainer, true);
       assert.equal(fams.get("ZZCND-3053")!.childCount, 1);
@@ -221,8 +243,9 @@ async function main(): Promise<void> {
       assert.deepEqual(byNo["ZZCND-3053"], ["ZZCND-3053-1"]);
       assert.equal("ZZCNDB" in byNo, false);
       const mine = (await must("GET /client/orders", CLIENT_B, {}, { page: "1", pageSize: "100" })).items as Row[];
-      assert.deepEqual(mine.map((i) => [i.trackingNo, i.childTrackingNos]), [["ZZCNDB", ["ZZCNDB-1"]]]);
-      assert.doesNotMatch(JSON.stringify(mine), /ZZCNDW|ZZCNDS|ZZCNDX/);
+      // 客户乙的 ZZCNDD / ZZCNDE 名下那张子单挂在别人订单上（脏数据）：子单号不带出来
+      assert.deepEqual(mine.map((i) => [i.trackingNo, i.childTrackingNos]), [["ZZCNDB", ["ZZCNDB-1"]], ["ZZCNDD", []], ["ZZCNDE", []]]);
+      assert.doesNotMatch(JSON.stringify(mine), /ZZCNDW|ZZCNDS|ZZCNDX|ZZCNDD-9|ZZCNDE-9/);
     });
 
     await check("5 客服对话选运单：输子单号能找到原单；别的客户输同一个号找不到", async () => {
@@ -231,6 +254,8 @@ async function main(): Promise<void> {
       assert.deepEqual(await nosOf(CLIENT, "ZZCNDS-2"), ["ZZCNDS"]);
       assert.deepEqual(await nosOf(CLIENT, "zzcnd-3053-1"), ["ZZCND-3053"]);
       assert.deepEqual(await nosOf(CLIENT_B, "ZZCNDW-1"), [], "别人的子单号不能把别人的原单带出来");
+      // _ 照字面搜（不当成「任意一个字」）：ZZCNDW_1 不能对上 ZZCNDW-1
+      assert.deepEqual(await nosOf(CLIENT, "ZZCNDW_1"), []);
       // 原单号照样能搜到（原来的路不受影响）
       assert.ok((await nosOf(CLIENT, "ZZCNDW")).includes("ZZCNDW"));
     });
@@ -274,13 +299,31 @@ async function main(): Promise<void> {
         currentStatus: "departed", warehouseId: "wh_yiwu_01", packageCount: 1, packageUnit: "箱", transportMode: "sea" } });
       // 客户乙的列表：子单号只带挂在自己订单上的
       const mine = (await must("GET /client/orders", CLIENT_B, {}, { page: "1", pageSize: "100" })).items as Row[];
-      assert.deepEqual(mine.map((i) => [i.trackingNo, i.childTrackingNos]), [["ZZCNDB", ["ZZCNDB-1"]]]);
+      assert.deepEqual(mine.map((i) => [i.trackingNo, i.childTrackingNos]), [["ZZCNDB", ["ZZCNDB-1"]], ["ZZCNDD", []], ["ZZCNDE", []]]);
       // 选运单：客户乙输脏子单号找不到；客户甲输脏子单号也带不出客户乙的原单
       const nosOf = async (auth: Auth, q: string) => ((await must("GET /client/chat/refs", auth, {}, { q })).shipments as Row[]).map((x) => x.no);
       assert.deepEqual(await nosOf(CLIENT_B, "ZZCNDB-9"), []);
       assert.deepEqual(await nosOf(CLIENT, "ZZCNDB-9"), []);
       // 家底按原单号认：ZZCNDB 现在有两张子单 → B-1 照旧显示自己的号（宁可多一个 -1）
       assert.deepEqual((await trackOf(CLIENT_B, "ZZCNDB")).children.map((c: Row) => [c.trackingNo, c.displayTrackingNo]), [["ZZCNDB-1", "ZZCNDB-1"]]);
+    });
+
+    await check("9 只有一张脏子单（线上 0 张，审查第 1 轮）：客户甲点开挂在自己订单上的 ZZCNDD-9，看到的是它自己的号，不是客户乙的原单号 —— 轨迹、通知、两种签收单、代理都一样", async () => {
+      assert.equal((await trackOf(CLIENT, "ZZCNDD-9")).displayTrackingNo, "ZZCNDD-9");
+      const notes = (await must("GET /client/notifications", CLIENT)).items as Row[];
+      assert.deepEqual(notes.filter((i) => i.trackingNo === "ZZCNDD-9").map((i) => i.displayTrackingNo), ["ZZCNDD-9"]);
+      const lm = await must("GET /admin/lastmile/customer-export-data", STAFF, {}, { deliveryNo: "ZZCNDD2", clientId: CLIENT.userId });
+      assert.deepEqual((lm.customers[0].shipments as Row[]).map((x) => [x.trackingNo, x.displayTrackingNo]), [["ZZCNDD-9", "ZZCNDD-9"]]);
+      const box = await must("GET /staff/loading-manifests/customer-export-data", STAFF, {}, { id: CA, clientId: CLIENT.userId });
+      assert.deepEqual((box.customers[0].shipments as Row[]).filter((x) => x.trackingNo === "ZZCNDD-9").map((x) => x.displayTrackingNo), ["ZZCNDD-9"]);
+      assert.equal((await must("GET /agent/shipments/track", AGENT, {}, { trackingNo: "ZZCNDE-9" })).displayTrackingNo, "ZZCNDE-9");
+      // 客户乙的原单号一处都不该作为显示号出现
+      for (const payload of [notes, lm, box]) assert.doesNotMatch(JSON.stringify(payload), /"displayTrackingNo":"ZZCND[DE]"/);
+    });
+
+    await check("10 多级（线上没有，审查第 1 轮）：原单只有一张子单、但那张子单下面又拆了子单 —— 中间那层照旧显示自己的号，不合成一页", async () => {
+      assert.deepEqual((await trackOf(CLIENT, "ZZCNDM")).children.map((c: Row) => [c.trackingNo, c.displayTrackingNo]), [["ZZCNDM-1", "ZZCNDM-1"]]);
+      assert.equal((await trackOf(CLIENT, "ZZCNDM-1")).displayTrackingNo, "ZZCNDM-1");
     });
   } finally {
     await clean();

@@ -79,6 +79,8 @@ export const CS_IMAGE_PER_MINUTE = 10;
 export const CS_IMAGE_PER_DAY = 200;
 /** 选单子时一次列多少张（运单、整柜各自）；更早的靠搜单号 / 品名，到顶了页面会写明（CLAUDE.md 第 21 条） */
 const REF_LIST_LIMIT = 30;
+/** 输子单号找原单时，最多认几张号码对得上的子单（2026-12-26）；超过就标「到顶了」，让人把号打全 */
+const REF_CHILD_MATCH_LIMIT = 200;
 /** 撤回之后对话列表那一行显示的字（这条对话里一条还在的都没有时） */
 const RECALLED_PREVIEW = "[撤回了一条消息]";
 
@@ -621,14 +623,18 @@ async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) 
   const q = String(qRaw ?? "").trim().slice(0, 50);
   const like = { contains: q, mode: "insensitive" as const };
   /* 输子单号（-1）也要能找到原单（2026-12-26）：客户手上有旧推送、旧签收单里的 -1。
-     运单表里子单不是一个关系、只是记着原单号，所以先找号码对得上的子单（同一客户），再把它们的原单号并进下面的条件 */
-  const childParentNos = q
-    ? [...new Set((await prisma.shipment.findMany({
-        where: { companyId, parentTrackingNo: { not: null }, order: { clientId }, trackingNo: like },
+     运单表里子单不是一个关系、只是记着原单号，所以先找号码对得上的子单（同一客户），再把它们的原单号并进下面的条件。
+     % _ \ 照字面搜（跟 /client/orders 一样转义）；按单号排、多取一条看截没截 —— 截了就标「到顶了」，不悄悄漏（审查第 1 轮） */
+  const childHits = q
+    ? await prisma.shipment.findMany({
+        where: { companyId, parentTrackingNo: { not: null }, order: { clientId }, trackingNo: { contains: q.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" } },
         select: { parentTrackingNo: true },
-        take: 200,
-      })).map((c) => c.parentTrackingNo).filter((no): no is string => !!no))]
+        orderBy: { trackingNo: "asc" },
+        take: REF_CHILD_MATCH_LIMIT + 1,
+      })
     : [];
+  const childMatchesTruncated = childHits.length > REF_CHILD_MATCH_LIMIT;
+  const childParentNos = [...new Set(childHits.slice(0, REF_CHILD_MATCH_LIMIT).map((c) => c.parentTrackingNo).filter((no): no is string => !!no))];
   const [ships, conts] = await Promise.all([
     prisma.shipment.findMany({
       where: {
@@ -700,8 +706,8 @@ async function listChatRefs(companyId: string, clientId: string, qRaw: unknown) 
       id: s.id, no: s.trackingNo, title: refTitleOf(s.order, s.itemName), status: s.currentStatus, packageCount: wholePackageCount(s), packageUnit: s.packageUnit,
     })),
     fcl,
-    /** 到顶了（只列了最近 REF_LIST_LIMIT 张）：页面要写出来，更早的靠搜 */
-    shipmentsTruncated: ships.length > REF_LIST_LIMIT,
+    /** 到顶了（只列了最近 REF_LIST_LIMIT 张；或者输的号太短、对得上的子单超过 REF_CHILD_MATCH_LIMIT 张）：页面要写出来 */
+    shipmentsTruncated: ships.length > REF_LIST_LIMIT || childMatchesTruncated,
     fclTruncated: conts.length > REF_LIST_LIMIT,
   };
 }

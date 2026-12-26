@@ -51,13 +51,15 @@ export async function fetchMobileTracking(trackingNo: string, signal: AbortSigna
   // 没分柜（2026-12-26）：一张子单、整票都在里面，后端给它的显示号就是原单号。原单页把它当自己：
   // 派送信息开在这张子单上，派送状态和时间取它的；不再列「子运单」。判断只认后端下发的 displayTrackingNo。
   const wholeChild = raw.children?.length === 1 && raw.children[0].displayTrackingNo === raw.trackingNo ? raw.children[0] : null;
-  // 子单没有派送单就退回原单自己那张（8 月底以前有过开在空父单上的老单）
-  const lastmile = wholeChild ? (wholeChild.lastmile ?? raw.lastmile ?? null) : (raw.lastmile ?? null);
-  const ownNumbers = new Set([trackingNo, ...(wholeChild ? [wholeChild.trackingNo] : [])]);
+  // 派送单从哪张来，状态和时间就都从哪张取（Codex 审查第 1 轮：原来父子两边的记录都认，会拼出「子单的状态 + 原单的时间」）。
+  // 子单有派送单用子单的；没有就退回原单自己那张（8 月底以前有过开在空父单上的老单）
+  const lastmileFromChild = !!wholeChild?.lastmile;
+  const lastmile = lastmileFromChild ? wholeChild!.lastmile! : (raw.lastmile ?? null);
+  const lastmileNo = lastmileFromChild ? wholeChild!.trackingNo : trackingNo;
   const deliveryStatus = ({ pending: "deliveryPending", dispatched: "statusOutForDelivery", delivering: "statusOutForDelivery",
     outfordelivery: "statusOutForDelivery", signed: "delivered", delivered: "delivered", cancelled: "statusCancelled" } as Record<string, MessageKey>)[lastmile?.status.toLowerCase() ?? ""] ?? "deliveryPending";
   const deliveryEvent = (raw.timeline ?? [])
-    .filter(row => (!row.trackingNo || ownNumbers.has(row.trackingNo)) && trackingStatus(row.toStatus) === deliveryStatus)
+    .filter(row => (row.trackingNo ? row.trackingNo === lastmileNo : lastmileNo === trackingNo) && trackingStatus(row.toStatus) === deliveryStatus)
     .sort((a, b) => Date.parse(a.changedAt) - Date.parse(b.changedAt)).at(-1);
   return {
     trackingNo: raw.trackingNo, displayTrackingNo: raw.displayTrackingNo || raw.trackingNo,

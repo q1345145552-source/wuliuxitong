@@ -26,6 +26,8 @@ export default function Page() {
   // 换到原单页用（2026-12-26）：放进 ref 再用，不进下面那个 effect 的依赖 —— 那个 effect 一重跑就把整页数据重拉一遍
   const routerRef = useRef(router);
   useEffect(() => { routerRef.current = router; }, [router]);
+  const parentEntryRef = useRef(parentEntry);
+  useEffect(() => { parentEntryRef.current = parentEntry; }, [parentEntry]);
   useEffect(() => {
     setResult(null);
     // 移动端沿用移动 API 和原生前后台事件，不依赖网页同源的 /auth/events。
@@ -33,9 +35,12 @@ export default function Page() {
       try {
         const data = await fetchMobileTracking(id, signal);
         if (signal.aborted) return;
-        // 没分柜的子单（2026-12-26）：对外就是原单，换到原单页看合在一起的那份（老链接、直接输网址才会到这）
+        // 没分柜的子单（2026-12-26）：对外就是原单，换到原单页看合在一起的那份（老链接、直接输网址，或者看着看着别的柜卸掉了）。
+        // 从原单页点进来的就退回去，别在返回记录里多压一页原单（Codex 审查第 1 轮）；别的情况换成原单页。跟下面「父运单」按钮同一套
         if (data.parentTrackingNo && data.displayTrackingNo === data.parentTrackingNo) {
-          routerRef.current.replace(`/m/orders/${encodeURIComponent(data.parentTrackingNo)}`);
+          const parentNo = data.parentTrackingNo;
+          if (parentEntryRef.current === parentNo) navigateWithTransition("back", () => routerRef.current.back());
+          else navigateWithTransition("forward", () => routerRef.current.replace(`/m/orders/${encodeURIComponent(parentNo)}`));
           return;
         }
         setResult({ id, data });
