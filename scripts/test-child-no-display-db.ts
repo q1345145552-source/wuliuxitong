@@ -373,6 +373,31 @@ async function main(): Promise<void> {
       const fams = await loadDisplayFamilies(prisma, CO, ["ZZCNDK"]);
       assert.equal(fams.get("ZZCNDK")!.parentInContainer, true);
     });
+
+    await check("14 客服对话照字面搜以后，原来那几种搜法照样搜得到（审查第 3 轮）：国内快递单号、产品行的国内快递单号、订单品名、产品品名、号里本身带 % _ \\ 的；搜原单号时原单只出一次；30 张普通结果 + 1 张子单带出的也算截断", async () => {
+      // 一票各种字段都填了的货
+      await mk(CLIENT, "ZZCNDF", 3);
+      await pm.shipment.update({ where: { id: "zz_cnd_s_ZZCNDF" }, data: { domesticTrackingNo: "ZZSF_9%\\X" } });
+      await pm.order.update({ where: { id: "zz_cnd_o_ZZCNDF" }, data: { itemName: "ZZ订单品名甲" } });
+      await pm.orderProduct.create({ data: { id: "zz_cnd_p_ZZCNDF", companyId: CO, orderId: "zz_cnd_o_ZZCNDF", itemName: "ZZ产品品名乙", sortOrder: 0, domesticTrackingNo: "ZZPD777" } });
+      const refs = async (q: string) => must("GET /client/chat/refs", CLIENT, {}, { q });
+      const nosOf = async (q: string) => ((await refs(q)).shipments as Row[]).map((x) => x.no);
+      for (const q of ["ZZSF_9%\\X", "zzsf_9%\\x", "ZZPD777", "ZZ订单品名甲", "ZZ产品品名乙"]) assert.deepEqual(await nosOf(q), ["ZZCNDF"], q);
+      // 搜原单号：原单号本身、它的子单 ZZCNDW-1 都对得上 —— 原单只出现一次（去重）
+      assert.deepEqual(await nosOf("ZZCNDW"), ["ZZCNDW"]);
+      // 30 张普通结果（原单那句没超 30）+ 1 张只靠子单带出的原单 = 31 张 → 也算截断，子单带出的那张排第一
+      const noise = Array.from({ length: 30 }, (_, i) => `ZZCNDMRGX${String(i).padStart(2, "0")}`);
+      await pm.order.createMany({ data: noise.map((no) => ({ id: `zz_cnd_o_${no}`, companyId: CO, clientId: CLIENT.userId, warehouseId: "wh_yiwu_01", itemName: "碰撞货", productQuantity: 1,
+        packageCount: 1, packageUnit: "箱", transportMode: "sea", approvalStatus: "approved", receiverNameTh: "收件人", receiverPhoneTh: "0811111111", receiverAddressTh: "曼谷" })) });
+      await pm.shipment.createMany({ data: noise.map((no) => ({ id: `zz_cnd_s_${no}`, companyId: CO, orderId: `zz_cnd_o_${no}`, trackingNo: no, currentStatus: "inWarehouseCN",
+        warehouseId: "wh_yiwu_01", packageCount: 1, packageUnit: "箱", transportMode: "sea" })) });
+      await mk(CLIENT, "ZZCNDMG", 0); await kidOn("ZZCNDMG", "ZZCNDMG", "ZZCNDMG-MRGX", null);
+      const merged = await refs("MRGX");
+      assert.equal(merged.shipments.length, 30);
+      assert.equal(merged.shipments[0].no, "ZZCNDMG");
+      assert.equal(merged.shipmentsTruncated, true, "原单那句没超、合起来超了也要标");
+      assert.equal(merged.shipmentMatchesTruncated, false);
+    });
   } finally {
     await clean();
     await pm.$disconnect();

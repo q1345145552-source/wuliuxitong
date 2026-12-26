@@ -86,8 +86,6 @@ interface TrackData {
   /** 看这个页面的人是什么角色，客户端要隐藏内部信息 */
   viewerRole?: "admin" | "staff" | "client" | "agent";
   trackingNo: string;
-  /** 打开的这张对外显示的号（2026-12-26）：打开原单就是原单号；单独打开没分柜的子单，显示原单号 */
-  displayTrackingNo?: string;
   itemName?: string;
   products?: Array<{ itemName: string; packageCount: number }>;
   /** 整票包装单位 bag / box（2026-10-08 后端下发；老接口没有就按箱） */
@@ -464,11 +462,12 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
      这时「原单」「-1」两个页签合成一页：原单的轨迹本来就合并了子单的记录；派送信息、签收图、拆派仓照片挂在子单上，搬到这一页。
      判断只认后端下发的 displayTrackingNo，页面里不自己再算一遍规矩（老后端不下发 → 照旧分页签） */
   const wholeChild = data.children?.length === 1 && data.children[0].displayTrackingNo === data.trackingNo ? data.children[0] : null;
-  // 只给人看的号：内部号 → 对外显示的号（真分柜的子单就是它自己的号）。切页签、删记录、取图照旧认内部号
-  const shownNoByNo = new Map<string, string>([
-    [data.trackingNo, data.displayTrackingNo || data.trackingNo],
-    ...(data.children ?? []).map((c): [string, string] => [c.trackingNo, c.displayTrackingNo || c.trackingNo]),
-  ]);
+  // 只给人看的号：子单的内部号 → 对外显示的号（真分柜的子单就是它自己的号）。切页签、删记录、取图照旧认内部号。
+  // 单独打开一张子单（没有 children，员工从装柜管理 / 尾端派送按子单号打开）时弹窗照旧写它自己的号 —— 那份数据只有子单那半截轨迹，
+  // 写成原单号就跟下面对不上了（dsh 审查第 3 轮；员工那边整体换号是第二批）
+  const shownNoByNo = new Map<string, string>(
+    (data.children ?? []).map((c): [string, string] => [c.trackingNo, c.displayTrackingNo || c.trackingNo]),
+  );
   const shownNo = (no: string | undefined) => (no ? shownNoByNo.get(no) ?? no : no);
   const allTabs = wholeChild
     ? [
@@ -852,7 +851,7 @@ function ShipmentTrackModal({ target, onClose, endpoint = "/client/shipments/tra
           <div>
             <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "var(--t-heading)" }}>物流轨迹</h3>
             <div style={{ fontSize: 12, color: "var(--t-muted)", marginTop: 2, fontFamily: "monospace" }}>
-              {data?.displayTrackingNo || data?.trackingNo || trackingNo || shipmentId}
+              {data?.trackingNo || trackingNo || shipmentId}
             </div>
           </div>
           <button

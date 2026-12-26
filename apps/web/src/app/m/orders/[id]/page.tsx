@@ -85,7 +85,7 @@ export default function Page() {
   </main>;
   if (!order) return <main className={s.content}><div className={s.empty} role="alert"><p>{t(current.error === "missing" ? "trackingMissing" : "trackingFailed")}</p>{current.error === "failed" && <button onClick={() => setAttempt(value => value + 1)}>{t("sessionRetry")}</button>}</div></main>;
   return <main className={s.content}>
-    <div className={s.hero}><small>{order.displayTrackingNo || order.trackingNo}</small><h2>{t(trackingStatus(order.currentStatus))}</h2><p>{t("method")}: {order.transportMode ? t(order.transportMode === "land" ? "road" : "sea") : "—"}</p>{order.partialAhead && <p>{t("trackingPartial")}</p>}</div>
+    <div className={s.hero}><small>{order.trackingNo}</small><h2>{t(trackingStatus(order.currentStatus))}</h2><p>{t("method")}: {order.transportMode ? t(order.transportMode === "land" ? "road" : "sea") : "—"}</p>{order.partialAhead && <p>{t("trackingPartial")}</p>}</div>
     {order.parentTrackingNo && <button className={s.secondary} onClick={() => {
       // Parent links push a real route: keep the parent/list history and scroll restoration.
       // 只认这一页进来时记下的来源（全局那份进页就清了，不会残留）
@@ -100,7 +100,9 @@ export default function Page() {
       <dt>{t("trackingRecipient")}</dt><dd>{order.receiverNameTh || "—"}</dd>
       <dt>{t("receiver")}</dt><dd>{order.receiverAddressTh || "—"}</dd>
     </dl></section>
-    {!!order.children?.length && <section className={s.card}><h3>{t("childShipments")}</h3>{order.children.map(child => <Link className={s.menu} key={child.trackingNo} href={`/m/orders/${encodeURIComponent(child.trackingNo)}`} onClick={() => {
+    {!!order.children?.length && <section className={s.card}><h3>{t("childShipments")}</h3>{order.children.map(child => <Link className={s.menu} key={child.trackingNo} href={`/m/orders/${encodeURIComponent(child.trackingNo)}`} onNavigate={() => {
+      // 只在当前这一页真的跳过去时记来源（2026-12-26 Codex 审查第 3 轮）：按住 Ctrl / Cmd 点是在新标签页打开、当前页没走，
+      // 记在 onClick 里会留下来，以后从老链接进子单又被当成「从原单点进来」，一退就退错页
       setParentEntry(order.trackingNo);
     }}>{child.trackingNo}<span>{t(trackingStatus(child.currentStatus))} ›</span></Link>)}</section>}
     <h3>{t("timeline")}</h3>{order.timeline.length ? <ol className={s.timeline}>{order.timeline.map((event, i) => <li key={i}><strong>{t(trackingStatus(event.toStatus))}</strong><time dateTime={event.changedAt}>{trackingTime(event.changedAt)}</time></li>)}</ol> : <p className={s.hint}>{t("trackingEmpty")}</p>}

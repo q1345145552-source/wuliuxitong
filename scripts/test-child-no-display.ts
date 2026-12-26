@@ -96,7 +96,7 @@ function fakeDb(rows: ShipRow[]) {
 /* ─────────── 真跑页面组件：最小 hooks 运行时（照 test-search-loading.ts） ─────────── */
 type Rec = { value?: any; deps?: any[]; cleanup?: any };
 function createRuntime() {
-  let hooks: Rec[] = []; let cursor = 0; let effects: Array<() => void> = []; let dirty = false;
+  let hooks: Rec[] = []; let cursor = 0; let effects: Array<() => void> = []; let dirty = false; let strictFirst = false;
   const same = (a?: any[], b?: any[]) => !!a && !!b && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
   const react: any = {
     useState(init: any) {
@@ -109,12 +109,20 @@ function createRuntime() {
       const i = cursor++; const rec = hooks[i];
       if (rec && deps && same(rec.deps, deps)) return;
       if (!rec) hooks[i] = { deps }; else rec.deps = deps;
-      effects.push(() => { const r = hooks[i]; if (typeof r.cleanup === "function") r.cleanup(); r.cleanup = fn(); });
+      effects.push(() => {
+        const r = hooks[i]; if (typeof r.cleanup === "function") r.cleanup(); r.cleanup = fn();
+        // React 严格模式：第一次挂上去的 effect 会马上拆掉再装一遍
+        if (strictFirst) { if (typeof r.cleanup === "function") r.cleanup(); r.cleanup = fn(); }
+      });
     },
   };
-  function mount(Component: (p: any) => any) {
-    hooks = []; let tree: any = null;
-    const once = () => { cursor = 0; dirty = false; effects = []; tree = Component({}); const run = effects; effects = []; run.forEach((e) => e()); };
+  function mount(Component: (p: any) => any, opts: { strict?: boolean } = {}) {
+    hooks = []; let tree: any = null; let first = true;
+    const once = () => {
+      cursor = 0; dirty = false; effects = []; tree = Component({}); const run = effects; effects = [];
+      strictFirst = first && opts.strict === true; first = false;
+      try { run.forEach((e) => e()); } finally { strictFirst = false; }
+    };
     const flush = () => { let n = 0; do { once(); if (++n > 30) throw new Error("一直在重画，停不下来"); } while (dirty); };
     flush();
     const all = (node: any): any[] => (Array.isArray(node) ? node.flatMap(all) : node && typeof node === "object" ? [node, ...all(node.props?.children)] : []);
@@ -398,11 +406,13 @@ async function main(): Promise<void> {
     (data.children as any[])[0].displayTrackingNo = "YW0001500-1";
     assert.match(renderTrack(data), /<button[^>]*>YW0001500-1<\/button>/);
   });
-  await check("D7 单独打开没分柜的子单：记录旁不标号；弹窗标题写显示号", () => {
+  await check("D7 单独打开没分柜的子单（员工从装柜管理 / 尾端派送按子单号打开，第二批）：弹窗照旧 —— 标题写子单自己的号，记录旁不标号", () => {
     const data = { ...wholeData(), trackingNo: "YW0001500-1", displayTrackingNo: "YW0001500", children: undefined,
       timeline: [log("YW0001500-1", "loaded", 2), log("YW0001500-1", "delivered", 9)] };
     assert.doesNotMatch(renderTrack(data), /YW0001500-1/);
-    assert.match(read("apps/web/src/modules/shipment/ShipmentTrackModal.tsx"), /\{data\?\.displayTrackingNo \|\| data\?\.trackingNo \|\| trackingNo \|\| shipmentId\}/);
+    // dsh 审查第 3 轮：那份数据只有子单那半截轨迹，标题写原单号就对不上了 —— 照旧写打开的这张自己的号
+    assert.match(read("apps/web/src/modules/shipment/ShipmentTrackModal.tsx"), /\{data\?\.trackingNo \|\| trackingNo \|\| shipmentId\}/);
+    assert.doesNotMatch(read("apps/web/src/modules/shipment/ShipmentTrackModal.tsx"), /data\?\.displayTrackingNo/);
   });
 
   /* ─────────── E 手机端运单详情 ─────────── */
@@ -480,18 +490,19 @@ async function main(): Promise<void> {
   });
 
   // 真挂手机端详情页：路由、全局的「从哪张原单点进来」、取数据都换成桩，看它退回去还是换页
-  function pageHarness() {
+  function pageHarness(opts: { strict?: boolean } = {}) {
     const rt = createRuntime();
     const demo = { parentEntry: null as string | null };
     const calls: string[] = [];
-    let current: Record<string, unknown> = {};
+    const data: Record<string, unknown> = {};
     let refresh: ((signal: AbortSignal, silent: boolean) => Promise<void>) | null = null;
     const router = { back: () => calls.push("back"), replace: (to: string) => calls.push(`replace ${to}`) };
     const route = { id: "P-1" };
     // 跟真的一样是同一个函数（页面拿它当取数据 effect 的依赖，每次换新的就会一直重拉、一直转圈）
     const setCache = () => {};
+    const LinkStub = (props: any) => ({ type: "a", props });
     const Page = loadPage(rt.react, {
-      "next/link": { __esModule: true, default: (props: any) => ({ type: "a", props }) },
+      "next/link": { __esModule: true, default: LinkStub },
       "next/navigation": { useParams: () => route, useRouter: () => router },
       "../../demo-state": { useDemoState: () => ({ parentEntry: demo.parentEntry, setParentEntry: (v: string | null) => { demo.parentEntry = v; }, list: { filter: "all" } }) },
       "../../language-provider": { useLanguage: () => ({ t: (k: string) => k }) },
@@ -503,69 +514,136 @@ async function main(): Promise<void> {
       "../../orders-state": { useOrdersState: () => ({ setCache }), emptyOrdersCache: () => ({}) },
       "../../../../../../../packages/shared-types/shipment-status": { classifyStatusGroup: () => "transit" },
       "../../prealert-data": { warehouseKeys: {} },
-      "../../tracking-data": { backToParent, wholeChildRedirect, fetchMobileTracking: async () => current, trackingStatus: (v: string) => v, trackingTime: (v: string) => v },
+      "../../tracking-data": { backToParent, wholeChildRedirect, fetchMobileTracking: async (id: string) => data[id], trackingStatus: (v: string) => v, trackingTime: (v: string) => v },
       // 样式表：引进来是 default 导出，类名就用键名
       "../../subpages.module.css": { __esModule: true, default: new Proxy({}, { get: (_t, k) => String(k) }) },
     });
-    const order = (displayTrackingNo: string) => ({ trackingNo: "P-1", displayTrackingNo, parentTrackingNo: "P", currentStatus: "departed", itemName: "鞋", products: [],
-      packageUnit: "box", receiverNameTh: null, receiverAddressTh: null, timeline: [], children: [], transportMode: "sea", packageCount: 5, warehouseId: null, lastmile: null });
+    const base = { currentStatus: "departed", itemName: "鞋", products: [], packageUnit: "box", receiverNameTh: null, receiverAddressTh: null, timeline: [],
+      transportMode: "sea", packageCount: 5, warehouseId: null, lastmile: null };
+    let view: ReturnType<typeof rt.mount> | null = null;
     return {
       demo, calls,
-      setData(displayTrackingNo: string) { current = order(displayTrackingNo); },
-      mount() { calls.length = 0; return rt.mount(Page); },
-      async liveRefresh() { await refresh!(new AbortController().signal, true); },
-      parentButton(view: { nodes: () => any[] }) { return view.nodes().find((n) => n.type === "button" && n.props.className === "secondary"); },
+      /** 子单 P-1：显示号给 P-1 = 真分柜；给 P = 没分柜 */
+      setChild(displayTrackingNo: string) { data["P-1"] = { ...base, trackingNo: "P-1", displayTrackingNo, parentTrackingNo: "P", children: [] }; },
+      /** 原单 P（真分柜，有「子运单」栏） */
+      setParent() {
+        data.P = { ...base, trackingNo: "P", displayTrackingNo: "P", parentTrackingNo: null,
+          children: [{ trackingNo: "P-1", currentStatus: "departed", packageCount: 2 }, { trackingNo: "P-2", currentStatus: "loaded", packageCount: 3 }] };
+      },
+      /** 新挂一个页面（重新打开） */
+      open(id: string) { route.id = id; calls.length = 0; view = rt.mount(Page, { strict: opts.strict }); return view; },
+      /** 同一个页面换单号（Next 动态路由不重新挂载，只换参数） */
+      async goTo(id: string) { route.id = id; view!.flush(); await view!.settle(); },
+      settle() { return view!.settle(); },
+      /** 照 Next 16 Link 的先后点「子运单」：先 onClick；按住改键点到此为止（浏览器开新标签页、当前页不走）；普通点才 onNavigate，再跳 */
+      clickChild(no: string, modified = false): boolean {
+        const link = view!.nodes().find((n) => n.type === LinkStub && n.props.href === `/m/orders/${no}`);
+        assert.ok(link, `「子运单」里没有 ${no}`);
+        const e = { metaKey: modified, ctrlKey: false, shiftKey: false, altKey: false, preventDefault() {} };
+        link.props.onClick?.(e);
+        if (modified) return false;
+        link.props.onNavigate?.({ preventDefault() {} });
+        return true;
+      },
+      async liveRefresh() { await refresh!(new AbortController().signal, true); await view!.settle(); },
+      parentButton() { return view!.nodes().find((n) => n.type === "button" && n.props.className === "secondary"); },
     };
   }
   await check("E6 真组件：从原单「子运单」点进来（当时真分柜），看着看着另一个柜卸掉了 → 退回原单页；进页那一下就把全局的来源清掉", async () => {
     const h = pageHarness();
     h.demo.parentEntry = "P";
-    h.setData("P-1");
-    const view = h.mount();
-    await view.settle();
+    h.setChild("P-1");
+    h.open("P-1");
+    await h.settle();
     assert.equal(h.demo.parentEntry, null, "进页就要清掉，不然会一直留着");
     assert.deepEqual(h.calls, [], "真分柜的时候不换页");
-    h.setData("P");
+    h.setChild("P");
     await h.liveRefresh();
-    await view.settle();
     assert.deepEqual(h.calls, ["back"]);
   });
   await check("E7 真组件：以前从原单点进过这张子单，后来从老链接 / 直接输网址又进来 → 换成原单页，不退到不相干的页面（审查第 2 轮）", async () => {
     const h = pageHarness();
     h.demo.parentEntry = "P";
-    h.setData("P-1");
-    await h.mount().settle();
+    h.setChild("P-1");
+    h.open("P-1");
+    await h.settle();
     // 离开了，这回不是从原单点进来的
-    h.setData("P");
-    const again = h.mount();
-    await again.settle();
+    h.setChild("P");
+    h.open("P-1");
+    await h.settle();
     assert.deepEqual(h.calls, ["replace /m/orders/P"]);
   });
   await check("E8 真组件：直接打开没分柜的子单 → 换成原单页", async () => {
     const h = pageHarness();
-    h.setData("P");
-    await h.mount().settle();
+    h.setChild("P");
+    h.open("P-1");
+    await h.settle();
     assert.deepEqual(h.calls, ["replace /m/orders/P"]);
   });
-  await check("E9 真组件：「父运单」按钮也只认这一页进来时记下的来源 —— 从原单点进来的退回去，别的换页", async () => {
+  await check("E9 真组件：「父运单」按钮也只认这一页进来时记下的来源 —— 从原单点进来的退回去，别的换页；子单页标题照旧写它自己的号", async () => {
     const h = pageHarness();
     h.demo.parentEntry = "P";
-    h.setData("P-1");
-    const fromParent = h.mount();
-    await fromParent.settle();
-    const btn = h.parentButton(fromParent);
+    h.setChild("P-1");
+    h.open("P-1");
+    await h.settle();
+    const btn = h.parentButton();
     assert.ok(btn, "页面上要有「父运单」按钮");
     btn.props.onClick();
     assert.deepEqual(h.calls, ["back"]);
     // 再进一次（全局来源已经清了）：按钮换页
-    const direct = h.mount();
-    await direct.settle();
-    const btn2 = h.parentButton(direct);
+    h.open("P-1");
+    await h.settle();
+    const btn2 = h.parentButton();
     assert.ok(btn2, "页面上要有「父运单」按钮");
     btn2.props.onClick();
     assert.deepEqual(h.calls, ["replace /m/orders/P"]);
     const page = read("apps/web/src/app/m/orders/[id]/page.tsx");
-    assert.match(page, /<small>\{order\.displayTrackingNo \|\| order\.trackingNo\}<\/small>/);
+    // 打开子单时标题照旧写它自己的号（dsh 审查第 3 轮：没分柜的会自动换到原单页；换不过去时标题跟内容对得上）
+    assert.match(page, /<small>\{order\.trackingNo\}<\/small>/);
+  });
+  await check("E10 真组件（同一个页面换单号，Next 动态路由不重新挂载）：在原单页点「子运单」→ 记下来源 → 「父运单」按钮退回去；子单看着看着变成没分柜也退回去", async () => {
+    const h = pageHarness();
+    h.setParent();
+    h.setChild("P-1");
+    h.open("P");
+    await h.settle();
+    assert.equal(h.clickChild("P-1"), true);
+    assert.equal(h.demo.parentEntry, "P", "真跳过去才记");
+    await h.goTo("P-1");
+    assert.equal(h.demo.parentEntry, null, "进了子单页就清掉");
+    assert.deepEqual(h.calls, []);
+    const btn = h.parentButton();
+    assert.ok(btn, "页面上要有「父运单」按钮");
+    btn.props.onClick();
+    assert.deepEqual(h.calls, ["back"]);
+    h.calls.length = 0;
+    h.setChild("P");
+    await h.liveRefresh();
+    assert.deepEqual(h.calls, ["back"]);
+  });
+  await check("E11 真组件：按住 Ctrl / Cmd 点「子运单」（新标签页打开、当前页没走）→ 不记来源；当前页以后从老链接进子单 → 换页，不退错页（Codex 审查第 3 轮）", async () => {
+    const h = pageHarness();
+    h.setParent();
+    h.open("P");
+    await h.settle();
+    assert.equal(h.clickChild("P-1", true), false);
+    assert.equal(h.demo.parentEntry, null, "按住改键点不能记来源");
+    h.setChild("P");
+    await h.goTo("P-1");
+    assert.deepEqual(h.calls, ["replace /m/orders/P"]);
+    const page = read("apps/web/src/app/m/orders/[id]/page.tsx");
+    assert.match(page, /href=\{`\/m\/orders\/\$\{encodeURIComponent\(child\.trackingNo\)\}`\} onNavigate=\{\(\) => \{/, "记来源要放在 onNavigate（真跳了才调），不放在 onClick");
+  });
+  await check("E12 真组件（React 严格模式：effect 装、拆、再装一遍）：从原单点进来的来源不会被第二遍冲掉，照样退回去", async () => {
+    const h = pageHarness({ strict: true });
+    h.demo.parentEntry = "P";
+    h.setChild("P-1");
+    h.open("P-1");
+    await h.settle();
+    assert.equal(h.demo.parentEntry, null);
+    h.setChild("P");
+    await h.liveRefresh();
+    assert.deepEqual(h.calls, ["back"]);
   });
 
   /* ─────────── F 签收单 ─────────── */
