@@ -185,6 +185,18 @@ async function main(): Promise<void> {
     assert.deepEqual(tx2.writes, []);
   });
 
+  await check("1r 读原单时不顺带读订单（Codex 第 4 轮：假库不看 select，上一条照不出「把订单关联加回去」）：两个函数读原单那句的 select 里都没有 order", () => {
+    const src = read("apps/api/src/modules/shipments/parent-status.ts");
+    const syncBody = src.slice(src.indexOf("export async function syncParentStatusFromChildren"), src.indexOf("export type PieceEditArgs"));
+    const resyncBody = src.slice(src.indexOf("export async function resyncParentStatusAfterPieceEdit"));
+    for (const [name, body] of [["syncParentStatusFromChildren", syncBody], ["resyncParentStatusAfterPieceEdit", resyncBody]] as const) {
+      const selects = body.match(/tx\.shipment\.findFirst\(\{[\s\S]*?select: \{([^}]*)\}/g) ?? [];
+      assert.ok(selects.length >= 1, `${name}：找不到读原单那句`);
+      for (const sel of selects) assert.doesNotMatch(sel, /\border\s*:/, `${name}：读原单时顺带读了订单 —— 原单记了海陆运就不该去读`);
+      assert.match(body, /parent\.transportMode \?\? \(await orderTransportMode\(tx, parent\.orderId\)\)/, `${name}：原单没记海陆运时才去读订单`);
+    }
+  });
+
   console.log("\n【2 不推送】");
   await check("2 函数本身不写轨迹（推送、通知都是看轨迹发的）：源码里一个 statusLog 都没有", () => {
     const src = read("apps/api/src/modules/shipments/parent-status.ts");
