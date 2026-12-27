@@ -60,14 +60,14 @@ async function main(): Promise<void> {
     assert.equal(ships[0].currentStatus, "loaded");
   });
   await check("1b 原单从 0 箱变成有货、货往前走过（已装柜 / 已发运 / 已到泰国仓 / 已签收）→ 退回已入库", async () => {
-    for (const st of ["loaded", "departed", "inWarehouseTH", "outForDelivery", "delivered", "holdLoading"]) {
+    for (const st of ["loaded", "departed", "inWarehouseTH", "outForDelivery", "delivered"]) {
       const ships = fam(st, 1, ["loaded"]);
       assert.equal(await run(fakeTx(ships), 0, 1), "reverted", st);
       assert.equal(ships[0].currentStatus, "inWarehouseCN", st);
     }
   });
-  await check("1c 原单从 0 箱变成有货、但状态是 已创建 / 已入库 / 待入库 / 异常 / 退回 / 取消 / 转出 → 不动", async () => {
-    for (const st of ["created", "inWarehouseCN", "pendingInbound", "exception", "returned", "cancelled", "originTransferPending", "originTransferred"]) {
+  await check("1c 原单从 0 箱变成有货、但状态是 已创建 / 已入库 / 暂缓装柜 / 待入库 / 异常 / 退回 / 取消 / 转出 → 不动", async () => {
+    for (const st of ["created", "inWarehouseCN", "holdLoading", "pendingInbound", "exception", "returned", "cancelled", "originTransferPending", "originTransferred"]) {
       const ships = fam(st, 1, ["loaded"]);
       const tx = fakeTx(ships);
       assert.equal(await run(tx, 0, 1), "none", st);
@@ -108,12 +108,36 @@ async function main(): Promise<void> {
     assert.equal(await run(tx, 0, 1), "none");
   });
 
+  await check("1h 改完原单 0 箱、但原单是 异常 / 退回 / 取消 / 待入库 / 转出 → 也不跟子单（dsh 第 1 轮：不把问题藏起来、不把终止的单救活）", async () => {
+    for (const st of ["exception", "returned", "cancelled", "pendingInbound", "originTransferPending", "originTransferred"]) {
+      const ships = fam(st, 0, ["loaded"]);
+      const tx = fakeTx(ships);
+      assert.equal(await run(tx, 1, 0), "none", st);
+      assert.deepEqual(tx.writes, [], st);
+    }
+  });
+  await check("1i 原单没记海运陆运、订单记着陆运（老数据）：按陆运流程判断 →「过境越南」退回已入库（dsh 第 1 轮）", async () => {
+    const ships = fam("inVietnam", 1, ["inVietnam"], "land");
+    (ships[0] as any).transportMode = null;
+    (ships[0] as any).order = { transportMode: "land" };
+    assert.equal(await run(fakeTx(ships), 0, 1), "reverted");
+    assert.equal(ships[0].currentStatus, "inWarehouseCN");
+  });
+
   console.log("\n【2 不推送】");
   await check("2 函数本身不写轨迹（推送、通知都是看轨迹发的）：源码里一个 statusLog 都没有", () => {
     const src = read("apps/api/src/modules/shipments/parent-status.ts");
     const body = src.slice(src.indexOf("export async function resyncParentStatusAfterPieceEdit"));
     assert.ok(body.length > 100, "找不到函数");
     assert.doesNotMatch(body, /statusLog/);
+  });
+  await check("2b 函数自己先锁住这张原单再读、再改（Codex 第 1 轮）：FOR UPDATE 排在读原单、改原单前面", () => {
+    const src = read("apps/api/src/modules/shipments/parent-status.ts");
+    const body = src.slice(src.indexOf("export async function resyncParentStatusAfterPieceEdit"));
+    const lock = body.search(/SELECT id FROM shipments\s+WHERE tracking_no = \$\{parentTrackingNo\} AND company_id = \$\{companyId\}\s+FOR UPDATE/);
+    assert.ok(lock > 0, "函数里找不到锁原单那一句");
+    assert.ok(lock < body.indexOf("tx.shipment.findFirst"), "锁要在读原单之前");
+    assert.ok(lock < body.indexOf("tx.shipment.update"), "锁要在改原单之前");
   });
 
   console.log("\n【3 三处接线】");
@@ -130,8 +154,10 @@ async function main(): Promise<void> {
     const write = h.indexOf("packageCount: parentPackageCount,");
     const callAt = h.indexOf("resyncParentStatusAfterPieceEdit(tx,");
     assert.ok(write > 0 && callAt > write, "要在写原单之后调");
-    assert.match(h.slice(callAt, callAt + 400), /beforePackageCount: p\.packageCount,\s*afterPackageCount: parentPackageCount/);
+    assert.match(h.slice(callAt, callAt + 400), /beforePackageCount: resyncParent\.packageCount,\s*afterPackageCount: parentPackageCount/);
     assert.match(h, /select: \{ id: true, trackingNo: true, packageCount: true,/, "锁里重读原单时要把箱数一起读出来");
+    // 一张订单不止一张原单（历史脏数据）不重算（Codex 第 1 轮）
+    assert.match(h, /const only = lockedParents\.length === 1 \? lockedParents\[0\] : null;/);
   });
   await check("3b 管理员旧编辑框（patch-shipment-bundle）：写完运单之后调；只管原单（parentTrackingNo 为空）、名下有子单", () => {
     const h = handler("apps/api/src/modules/orders/routes.ts", "/staff/orders/patch-shipment-bundle");
@@ -144,8 +170,10 @@ async function main(): Promise<void> {
   await check("3c 预报单收货（/staff/prealerts/receive）：写完运单和收货那条轨迹之后调；拆过柜的才调", () => {
     const h = handler("apps/api/src/modules/orders/routes.ts", "/staff/prealerts/receive");
     const write = h.indexOf("await tx.shipment.update({ where: { id: shipment.id }, data: sUpdate });");
+    const log = h.indexOf("await tx.statusLog.create(", write);
     const callAt = h.indexOf("resyncParentStatusAfterPieceEdit(tx,");
     assert.ok(write > 0 && callAt > write, "要在写运单之后调");
+    assert.ok(log > write && callAt > log, "要在收货那条「已入库」轨迹之后调");
     assert.match(h.slice(callAt - 200, callAt), /if \(loadedChildren > 0 && lockedParentNo\)/);
     assert.match(h.slice(callAt, callAt + 300), /beforePackageCount: lockedParentPkg,\s*afterPackageCount: sUpdate\.packageCount/);
   });
@@ -165,6 +193,11 @@ async function main(): Promise<void> {
     const ci = read(".github/workflows/ci.yml");
     assert.match(ci, /run: npm run test:parent-status-on-edit\n/);
     assert.match(ci, /run: bash \.github\/scripts\/run-db-test\.sh test:parent-status-on-edit-db\n/);
+  });
+
+  console.log("\n【5 加锁顺序测试】");
+  await check("5 scripts/test-lock-order.ts 把它登记成锁 shipments 的 helper（Codex / dsh 第 1 轮：不登记，那边的检查就看不见它）", () => {
+    assert.match(read("scripts/test-lock-order.ts"), /\n  resyncParentStatusAfterPieceEdit: \["shipments"\],\n/);
   });
 
   console.log(`\n共 ${ran} 项，失败 ${failures.length} 项`);

@@ -1,4 +1,6 @@
 import {
+  ORIGIN_TRANSFER_STATUSES,
+  PENDING_STATUSES,
   SHIPMENT_STATUS_FLOW,
   SHIPMENT_STATUS_FLOW_LAND,
 } from "../../../../../packages/shared-types/shipment-status";
@@ -160,6 +162,16 @@ export async function syncParentStatusFromChildren(
   return slowest;
 }
 
+/** resyncParentStatusAfterPieceEdit 的参数（单独写成类型：签名里别出现大括号 —— scripts/test-lock-order.ts 第 12 项按名字找函数体，参数里的大括号会被当成函数体） */
+export type PieceEditArgs = {
+  parentTrackingNo: string;
+  companyId: string;
+  /** 这次改之前原单剩几箱（锁里读的）；null 按 0 算，跟 syncParentStatusFromChildren 一样 */
+  beforePackageCount: number | null | undefined;
+  /** 这次写进去的原单剩几箱；没改箱数就是 undefined */
+  afterPackageCount: number | null | undefined;
+};
+
 /**
  * 改了原单「还剩几箱」以后，原单状态跟着重算（2026-12-27，计划书 #1；老板「改吧，不推送」）。
  *
@@ -172,36 +184,38 @@ export async function syncParentStatusFromChildren(
  * ## 规矩（照装柜 / 卸柜现成的口径）
  *   ① 这次改完原单 0 箱（原来不是 0）、名下有子单 → 跟着走得最慢的子单（syncParentStatusFromChildren，装柜那条路同一个函数）。
  *   ② 这次原单从 0 箱变成有货、名下有子单 → 跟卸柜一样退回「已入库」：只退「货已经往前走过」的（流程上排在已入库后面的，
- *      装柜、发运、到泰国仓、派送、签收这些）；已创建 / 已入库不用退；异常、退回、取消、转出、待入库不碰（不把问题藏起来、不把作废的单救活）。
+ *      装柜、发运、到泰国仓、派送、签收这些）；还在国内仓的（已创建 / 待入库 / 已入库 / 暂缓装柜，PENDING_STATUSES，
+ *      跟全量卸柜「在仓不动」一个口径 —— dsh 审查第 1 轮）不用退。流程按原单的海运 / 陆运取，原单没记就看订单（dsh 审查第 1 轮）。
  *      **只改状态、不写轨迹、不推送**（老板 12-27「不推送」：这是员工改数字，货没真的动；推送、通知都是看轨迹记录发的，不写就不会发）。
  *   ③ 别的情况一律不动：箱数没变、没有子单、原单本来就有货（那时状态是它自己那批货的，见上面 syncParentStatusFromChildren 的说明）、
- *      **原单自己上过派送单**（跟卸柜一样碰到原单派送单就停手；9-17 老板说「不动」的那 10 票都是派送单开在原单上，也就碰不到）。
+ *      **原单自己上过派送单**（跟卸柜一样碰到原单派送单就停手；9-17 老板说「不动」的那 10 票都是派送单开在原单上，也就碰不到）、
+ *      **原单是异常 / 退回 / 取消 / 待入库 / 转出**（两个方向都不碰：不把问题藏起来、不把终止的单救活 —— dsh 审查第 1 轮）。
  *
- * ⚠️ 调用前同一个事务里必须已经锁住这张原单（三处调用方都先 lockShipmentsChildrenFirst / FOR UPDATE 锁过）；
- *    这里跟 syncParentStatusFromChildren 一样只读子单、不给子单加锁，锁的先后不变。
+ * 锁：第一件事锁住这张原单（Codex 审查第 1 轮：函数自己锁，以后哪个调用方忘了先锁也不会读到旧状态；三处调用方都已经锁过，
+ *    同一个事务里再锁一次不用等）。跟 syncParentStatusFromChildren 一样只读子单、不给子单加锁，锁的先后不变。
+ *    登记在 scripts/test-lock-order.ts 的 LOCK_HELPERS 里。
  * 返回做了什么（给测试用）。
  */
 export async function resyncParentStatusAfterPieceEdit(
   tx: any,
-  args: {
-    parentTrackingNo: string;
-    companyId: string;
-    /** 这次改之前原单剩几箱（锁里读的）；null 按 0 算，跟 syncParentStatusFromChildren 一样 */
-    beforePackageCount: number | null | undefined;
-    /** 这次写进去的原单剩几箱；没改箱数就是 undefined */
-    afterPackageCount: number | null | undefined;
-  },
+  args: PieceEditArgs,
 ): Promise<"synced" | "reverted" | "none"> {
   const { parentTrackingNo, companyId } = args;
   if (args.afterPackageCount === undefined || args.afterPackageCount === null) return "none";
   const before = args.beforePackageCount ?? 0;
   const after = args.afterPackageCount;
   if (before === after) return "none";
+  await tx.$queryRaw`
+    SELECT id FROM shipments
+    WHERE tracking_no = ${parentTrackingNo} AND company_id = ${companyId}
+    FOR UPDATE
+  `;
   const parent = await tx.shipment.findFirst({
     where: { trackingNo: parentTrackingNo, companyId, parentTrackingNo: null },
-    select: { id: true, currentStatus: true, transportMode: true },
+    select: { id: true, currentStatus: true, transportMode: true, order: { select: { transportMode: true } } },
   });
   if (!parent) return "none";
+  if (RESYNC_UNTOUCHABLE.has(parent.currentStatus)) return "none";
   const childCount = await tx.shipment.count({ where: { parentTrackingNo, companyId } });
   if (childCount === 0) return "none";
   // 原单自己上过派送单（派送中、已签收都算）：不碰，跟卸柜碰到原单派送单就停手一个口径
@@ -211,7 +225,7 @@ export async function resyncParentStatusAfterPieceEdit(
     await syncParentStatusFromChildren(tx, parentTrackingNo, companyId);
     return "synced";
   }
-  if (before === 0 && movedPastWarehouse(parent.currentStatus, parent.transportMode)) {
+  if (before === 0 && movedPastWarehouse(parent.currentStatus, parent.transportMode ?? parent.order?.transportMode)) {
     await tx.shipment.update({
       where: { id: parent.id },
       data: { currentStatus: "inWarehouseCN", updatedAt: new Date() },
@@ -221,8 +235,15 @@ export async function resyncParentStatusAfterPieceEdit(
   return "none";
 }
 
-/** 「货已经往前走过」：在这票货自己那条流程（海运 / 陆运）上排在「已入库」后面。查不到的状态（异常、退回、取消、转出、待入库、串了流程的）一律不算 */
+/** 两个方向都不碰的原单状态：异常（不把问题藏起来）、退回 / 取消（不把终止的单救活）、待入库、转出（这些单不该在这里被改状态） */
+const RESYNC_UNTOUCHABLE = new Set<string>(["exception", "returned", "cancelled", "pendingInbound", ...ORIGIN_TRANSFER_STATUSES]);
+
+/**
+ * 「货已经往前走过」：不在国内仓（PENDING_STATUSES：已创建 / 待入库 / 已入库 / 暂缓装柜 / 转出待定），
+ * 并且在这票货自己那条流程（海运 / 陆运）上排在「已入库」后面。查不到的状态（异常、退回、取消、串了流程的）一律不算。
+ */
 function movedPastWarehouse(status: string, transportMode: string | null | undefined): boolean {
+  if ((PENDING_STATUSES as string[]).includes(status)) return false;
   const flow: string[] = transportMode === "land" ? SHIPMENT_STATUS_FLOW_LAND : SHIPMENT_STATUS_FLOW;
   const idx = flow.indexOf(status);
   return idx > flow.indexOf("inWarehouseCN");

@@ -1049,7 +1049,7 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
       let parentPackageCount = packageCount;
       let parentWeightKg = weightKg;
       let parentVolumeM3 = volumeM3;
-      let resyncParents: Array<{ id: string; trackingNo: string; packageCount: number | null }> = [];
+      let resyncParent: { id: string; trackingNo: string; packageCount: number | null } | null = null;
       /* ⚠️ 2026-08-31（复查）：重量/体积也要做跟箱数一模一样的「整单减已装走」。
          原来只有箱数换算了，weightKg/volumeM3 却把整单值原样写进父运单 ——
          而全系统口径是「运单存剩余、订单存整单」。管理员编辑一张 100kg、
@@ -1127,8 +1127,11 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
             (s: number, r: { _sum: { packageCount: number | null } }) => s + (r._sum.packageCount ?? 0),
             0,
           );
-          // 名下有子单的原单（锁里读的、改之前的箱数）：下面写完运单以后要重算它们的状态（2026-12-27，计划书 #1）
-          resyncParents = lockedParents.filter((p) => loadedRows.some((r) => r.parentTrackingNo === p.trackingNo && r._count > 0));
+          /* 名下有子单的原单（锁里读的、改之前的箱数）：下面写完运单以后要重算它的状态（2026-12-27，计划书 #1）。
+             只认「一张订单一张原单」：多张的（历史脏数据，线上 0 张）不重算 —— 下面那句把同一个剩余箱数写给每一张原单（原来就这样），
+             再按它去改状态，会动到员工没在改的那张（Codex 审查第 1 轮） */
+          const only = lockedParents.length === 1 ? lockedParents[0] : null;
+          resyncParent = only && loadedRows.some((r) => r.parentTrackingNo === only.trackingNo && r._count > 0) ? only : null;
           /**
            * ⚠️ 传进来的是**整票**的数（页面预填也是整票，2026-09-28 审查修复 #1）。
            * 填得比已经装走的还少，说明填的不是整票（多半是把父单剩余量当整票填了），
@@ -1229,11 +1232,11 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
       });
       /* 改了原单剩几箱：原单状态照装柜 / 卸柜的规矩重算（2026-12-27，计划书 #1；老板「改吧，不推送」—— 只改状态，不写轨迹、不推送）。
          原单在上面 lockShipmentsChildrenFirst 已经锁住；规矩见 shipments/parent-status.ts 的 resyncParentStatusAfterPieceEdit */
-      for (const p of [...resyncParents].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+      if (resyncParent) {
         await resyncParentStatusAfterPieceEdit(tx, {
-          parentTrackingNo: p.trackingNo,
+          parentTrackingNo: resyncParent.trackingNo,
           companyId: auth.companyId,
-          beforePackageCount: p.packageCount,
+          beforePackageCount: resyncParent.packageCount,
           afterPackageCount: parentPackageCount,
         });
       }

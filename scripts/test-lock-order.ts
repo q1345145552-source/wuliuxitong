@@ -66,6 +66,8 @@ const LOCK_HELPERS: Record<string, string[]> = {
   lockShipmentsChildrenFirst: ["shipments"],
   lockParentsByTrackingNo: ["shipments"],
   lockAndSyncParents: ["shipments"],
+  /** 2026-12-27 改箱数后重算原单状态：第一件事锁这张原单（parent-status.ts），Codex / dsh 审查第 1 轮要求登记 */
+  resyncParentStatusAfterPieceEdit: ["shipments"],
   /**
    * ⚠️ 2026-08-31 新增：这两个取号函数第一件事就是 pg_advisory_xact_lock
    * （排队锁握到事务提交），是「客户建预报单 / 建集货任务」两条纯插入事务

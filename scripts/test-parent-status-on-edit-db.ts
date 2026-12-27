@@ -11,7 +11,8 @@
  *  4 管理员旧编辑框（/staff/orders/patch-shipment-bundle）：同样两种；打开子单改箱数，原单不动
  *  5 预报单收货（/staff/prealerts/receive）：先装柜后收货，实收 = 已装 → 跟子单；实收比已装多 → 已入库
  *  6 合成一页的那张：客户轨迹接口给的状态是对的（12-27 演练撞见的那一幕）
- *  7 两个人同时：一边改箱数、一边推柜子 / 卸柜 —— 不报错、不死锁，最后原单状态 = 最慢的子单
+ *  7 两个人同时（另一个连接先锁住原单、几件事排在后面一起放开）：不报错、不死锁；每轮停下来原单状态都对
+ *  2d～2h（审查第 1 轮补）：异常 / 取消不跟子单、暂缓装柜不退、原单没记海陆运看订单、一张订单两张原单不重算、没改箱数的编辑不碰状态
  */
 import assert from "node:assert/strict";
 
@@ -185,6 +186,82 @@ async function main(): Promise<void> {
       assert.equal((await ship("ZZPSEG")).currentStatus, "delivered", "原单上过派送单：不动");
     });
 
+    await check("2d 原单是异常 / 取消、自己还有 1 箱：把整票改成已装的（原单 0 箱）→ 也不跟子单（dsh 审查第 1 轮）", async () => {
+      for (const [no, st] of [["ZZPSEQ", "exception"], ["ZZPSER", "cancelled"]] as const) {
+        const B = await box();
+        await mk(no, 4);
+        await load(B, no, 3);
+        await pm.shipment.update({ where: { id: `zz_pse_s_${no}` }, data: { currentStatus: st } });
+        const r = await edit(no, 3);
+        assert.equal(r.status, 200, `${st}：改箱数应该能存（${r.message}）—— 存不了这一项就等于没测`);
+        const s2 = await ship(no);
+        assert.deepEqual([s2.packageCount, s2.currentStatus], [0, st], `${st}：不动`);
+      }
+    });
+
+    await check("2e 暂缓装柜（还在国内仓）：原单从 0 箱变成有货也不退（跟全量卸柜「在仓不动」一样，dsh 审查第 1 轮）", async () => {
+      const B = await box();
+      await mk("ZZPSES", 3);
+      await load(B, "ZZPSES");
+      await pm.shipment.updateMany({ where: { OR: [{ trackingNo: "ZZPSES" }, { parentTrackingNo: "ZZPSES" }] }, data: { currentStatus: "holdLoading" } });
+      assert.equal((await edit("ZZPSES", 4)).status, 200);
+      const s2 = await ship("ZZPSES");
+      assert.deepEqual([s2.packageCount, s2.currentStatus], [1, "holdLoading"]);
+    });
+
+    await check("2f 老数据：原单没记海运陆运、订单记着陆运，原单「过境越南」→ 多出货按陆运流程退回已入库（dsh 审查第 1 轮）", async () => {
+      const B = await box();
+      await mk("ZZPSET", 3);
+      await load(B, "ZZPSET");
+      await pm.shipment.update({ where: { id: "zz_pse_s_ZZPSET" }, data: { transportMode: null, currentStatus: "inVietnam" } });
+      await pm.order.update({ where: { id: "zz_pse_o_ZZPSET" }, data: { transportMode: "land" } });
+      const r = await edit("ZZPSET", 4);
+      assert.equal(r.status, 200, r.message);
+      assert.equal((await ship("ZZPSET")).currentStatus, "inWarehouseCN");
+    });
+
+    await check("2g 一张订单挂了两张原单（历史脏数据，线上 0 张）：编辑运单不重算任何一张的状态（Codex 审查第 1 轮）", async () => {
+      const B = await box();
+      await mk("ZZPSEP", 4);
+      await load(B, "ZZPSEP", 3); // P1 剩 1 箱、已入库
+      await pm.shipment.create({ data: { id: "zz_pse_s_ZZPSEP2", companyId: CO, orderId: "zz_pse_o_ZZPSEP", trackingNo: "ZZPSEP2",
+        currentStatus: "inWarehouseCN", warehouseId: "wh_yiwu_01", packageCount: 2, packageUnit: "箱", volumeM3: 0.2, weightKg: 20, transportMode: "sea" } });
+      await load(B, "ZZPSEP2"); // P2 整票装了、跟子单
+      const r = await edit("ZZPSEP", 5); // 整票 = 两家已装的合计 → 原来那句会把 0 写给两张原单
+      assert.equal(r.status, 200, r.message);
+      assert.equal((await ship("ZZPSEP")).currentStatus, "inWarehouseCN", "P1 不重算");
+      assert.equal((await ship("ZZPSEP2")).currentStatus, "loaded", "P2 不动");
+    });
+
+    await check("2h 没改箱数的几种编辑不碰状态（Codex 审查第 1 轮）：只改重量、只改产品行、改号被拦、收货不填箱数、打开子单真改它的箱数", async () => {
+      const B = await box();
+      await mk("ZZPSEM", 4);
+      await load(B, "ZZPSEM");
+      // 故意造成修好以前那种「原单 0 箱却是已入库」的样子：这些编辑都不该顺手把它改掉（不改老数据）
+      await pm.shipment.update({ where: { id: "zz_pse_s_ZZPSEM" }, data: { currentStatus: "inWarehouseCN" } });
+      const logs0 = await logCount("ZZPSEM");
+      assert.equal((await call("POST /admin/orders/update", STAFF, { orderId: "zz_pse_o_ZZPSEM", weightKg: 41 })).status, 200, "只改重量");
+      const prod = await call("POST /admin/orders/update", STAFF, { orderId: "zz_pse_o_ZZPSEM", products: [{ itemName: "测试货", packageCount: 4, cargoType: "normal" }] });
+      assert.equal(prod.status, 200, `只改产品行（${prod.message}）`);
+      const ren = await call("POST /admin/orders/update", STAFF, { orderId: "zz_pse_o_ZZPSEM", trackingNo: "ZZPSEMX" });
+      assert.equal(ren.status, 400, `拆过柜改号要被拦（${ren.message}）`);
+      const m = await ship("ZZPSEM");
+      assert.deepEqual([m.packageCount, m.currentStatus], [0, "inWarehouseCN"], "这几种编辑都没碰状态");
+      assert.equal(await logCount("ZZPSEM"), logs0);
+      // 打开子单、真把它的箱数改小：原单不动
+      const kid = await pm.shipment.findFirst({ where: { parentTrackingNo: "ZZPSEM" }, select: { id: true, trackingNo: true, packageCount: true } });
+      const base = { itemName: "测试货", orderCreatedDate: "2026-12-27", productQuantity: 0 };
+      await must("POST /staff/orders/patch-shipment-bundle", ADMIN, { ...base, shipmentId: kid.id, trackingNo: kid.trackingNo, packageCount: kid.packageCount - 1, basePackageCount: kid.packageCount });
+      assert.equal((await ship("ZZPSEM")).currentStatus, "inWarehouseCN", "改子单箱数：原单不动");
+      // 收货不填箱数：不重算（只走原来那套：已创建 → 已入库）
+      const B2 = await box();
+      await mk("ZZPSEN", 5, { currentStatus: "created" }, { approvalStatus: "shipped" });
+      await load(B2, "ZZPSEN", 3); // 原单剩 2 箱、已创建
+      await must("POST /staff/prealerts/receive", STAFF, { orderId: "zz_pse_o_ZZPSEN" });
+      const n = await ship("ZZPSEN");
+      assert.deepEqual([n.packageCount, n.currentStatus], [2, "inWarehouseCN"]);
+    });
+
     await check("3 真分柜：两张子单一张已发运、一张已装柜 → 改到原单 0 箱 → 跟最慢的那张（已装柜）", async () => {
       const BA = await box(); const BB = await box();
       await mk("ZZPSEH", 6);
@@ -215,16 +292,18 @@ async function main(): Promise<void> {
       assert.equal((await ship("ZZPSEI")).currentStatus, "loaded", "改子单：原单不动");
     });
 
-    await check("5 预报单收货：先装柜后收货 —— 实收 = 已装 → 原单 0 箱跟子单；实收比已装多 → 已入库", async () => {
-      for (const [no, recv, want] of [["ZZPSEJ", 3, ["loaded", 0]], ["ZZPSEK", 4, ["inWarehouseCN", 1]]] as const) {
-        const B = await box();
-        await mk(no, 3, { currentStatus: "created" }, { approvalStatus: "shipped" });
-        await load(B, no); // 客户报的 3 箱先整票装了（created 也能装）
-        assert.equal((await ship(no)).currentStatus, "loaded");
-        await must("POST /staff/prealerts/receive", STAFF, { orderId: `zz_pse_o_${no}`, packageCount: recv });
-        const s = await ship(no);
-        assert.deepEqual([s.currentStatus, s.packageCount], want, `${no} 实收 ${recv}`);
-      }
+    await check("5 预报单收货：客户报 5 箱、先装走 3 箱（原单剩 2 箱）→ 实收 3 箱 → 原单 0 箱跟子单；客户报 3 箱整票装了 → 实收 4 箱 → 原单多 1 箱退回已入库", async () => {
+      const B = await box();
+      await mk("ZZPSEJ", 5, { currentStatus: "created" }, { approvalStatus: "shipped" });
+      await load(B, "ZZPSEJ", 3);
+      assert.deepEqual(Object.values(await ship("ZZPSEJ")).slice(1), ["created", 2], "收货前：原单剩 2 箱、已创建");
+      await must("POST /staff/prealerts/receive", STAFF, { orderId: "zz_pse_o_ZZPSEJ", packageCount: 3 });
+      assert.deepEqual(Object.values(await ship("ZZPSEJ")).slice(1), ["loaded", 0], "实收 = 已装：原单 0 箱、跟子单");
+      await mk("ZZPSEK", 3, { currentStatus: "created" }, { approvalStatus: "shipped" });
+      await load(B, "ZZPSEK");
+      assert.equal((await ship("ZZPSEK")).currentStatus, "loaded");
+      await must("POST /staff/prealerts/receive", STAFF, { orderId: "zz_pse_o_ZZPSEK", packageCount: 4 });
+      assert.deepEqual(Object.values(await ship("ZZPSEK")).slice(1), ["inWarehouseCN", 1], "实收比已装多：退回已入库");
     });
 
     await check("6 合成一页的那张（12-27 演练那一幕）：卸 1 箱再把整票改成已装的 → 客户打开轨迹，状态是「已装柜」不是「已入库」", async () => {
@@ -235,38 +314,70 @@ async function main(): Promise<void> {
       assert.equal(t.children[0].displayTrackingNo, "ZZPSEA", "合成一页");
     });
 
-    await check("7 两个人同时：一边改箱数（原单在 0 和 1 箱之间来回）、一边推柜子、一边卸柜再装 —— 不报错、不死锁，最后原单 = 最慢的子单", async () => {
+    await check("7 两个人同时（硬造重叠）：另一个连接先把原单锁住，「改箱数」「推柜子」「卸 1 箱再装回」都排到这把锁后面再一起放开 —— 各自都要真成功过、不许 500 / 死锁 / 不认识的拦截；每轮停下来就核（不先修）：原单 0 箱 = 最慢子单，有货 = 已入库", async () => {
       const BA = await box(); const BB = await box();
       await mk("ZZPSEL", 6);
       await load(BA, "ZZPSEL", 3); await load(BB, "ZZPSEL", 3); // 原单 0 箱，两张子单
+      const parentId = "zz_pse_s_ZZPSEL";
+      const okCount: Record<string, number> = {};
       const errors: string[] = [];
-      const guard = async (label: string, f: () => Promise<{ status: number; message: string }>) => {
-        try { const r = await f(); if (r.status >= 500) errors.push(`${label} ${r.status} ${r.message}`); }
-        catch (e) { errors.push(`${label} 抛错 ${e instanceof Error ? e.message.slice(0, 160) : String(e)}`); }
+      // 并发下合理的业务拦截；别的一律算错（死锁 40P01 会以抛错冒出来）
+      const allowed = [/刚好有人在改这张运单/, /刚刚被别人/, /请刷新后再/, /不能小于已经装走的/, /已经不存在了/, /装柜记录不存在/];
+      const guard = async (label: string, f: () => Promise<{ status: number; message: string } | null>) => {
+        try {
+          const r = await f();
+          if (!r) return;
+          if (r.status === 200) { okCount[label] = (okCount[label] ?? 0) + 1; return; }
+          if (r.status >= 500 || !allowed.some((re) => re.test(r.message))) errors.push(`${label} ${r.status} ${r.message}`);
+        } catch (e) { errors.push(`${label} 抛错 ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`); }
       };
-      const flows = ["SEALED", "IN_TRANSIT", "ARRIVED", "CUSTOMS_CLEARED"];
-      for (let round = 0; round < 6; round++) {
-        await Promise.all([
-          guard("改箱数", () => edit("ZZPSEL", round % 2 === 0 ? 7 : 6)),
-          guard("推柜子", () => call("POST /admin/containers/status", STAFF, { id: BA, toStatus: flows[Math.min(round, flows.length - 1)] })),
-          guard("改箱数（管理员）", () => edit("ZZPSEL", round % 2 === 0 ? 6 : 7, ADMIN)),
+      const flow = ["LOADING", "SEALED", "IN_TRANSIT", "ARRIVED", "CUSTOMS_CLEARED", "IN_WAREHOUSE_TH"];
+      const loadedSum = async () => (await pm.shipment.findMany({ where: { parentTrackingNo: "ZZPSEL", companyId: CO }, select: { packageCount: true } })).reduce((a: number, k: Row) => a + (k.packageCount ?? 0), 0);
+      for (let round = 0; round < 8; round++) {
+        const advBox = round < 5 ? BA : BB;
+        const cur = (await pm.container.findUnique({ where: { id: advBox }, select: { currentStatus: true } })).currentStatus;
+        const next = flow[flow.indexOf(cur) + 1] ?? null;
+        const total = (await loadedSum()) + (round % 2 === 0 ? 1 : 0); // 原单 1 箱 / 0 箱 来回
+        let release!: () => void; let held!: () => void;
+        const gate = new Promise<void>((r) => { release = r; });
+        const isHeld = new Promise<void>((r) => { held = r; });
+        const holder = pm.$transaction(async (tx: any) => {
+          await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${parentId} FOR UPDATE`;
+          held();
+          await gate;
+        }, { timeout: 30000 });
+        await isHeld;
+        const ops = Promise.all([
+          guard("改箱数", () => edit("ZZPSEL", total, round % 2 === 0 ? STAFF : ADMIN)),
+          guard("推柜子", async () => (next ? call("POST /admin/containers/status", STAFF, { id: advBox, toStatus: next }) : null)),
           guard("卸 1 箱再装回", async () => {
-            const item = await pm.shipmentContainerItem.findFirst({ where: { containerId: BB, shipment: { parentTrackingNo: "ZZPSEL" } }, select: { id: true, loadedPieceCount: true } });
-            if (!item || item.loadedPieceCount < 2) return { status: 200, message: "" };
+            const item = await pm.shipmentContainerItem.findFirst({ where: { containerId: BB, shipment: { parentTrackingNo: "ZZPSEL" } }, orderBy: { loadedPieceCount: "desc" }, select: { id: true, loadedPieceCount: true } });
+            if (!item || item.loadedPieceCount < 2) return null;
             const r1 = await call("POST /staff/loading-manifests/remove-shipment", STAFF, { itemId: item.id, expectedPieces: item.loadedPieceCount, pieceCount: 1 }, { id: BB });
-            if (r1.status >= 500 || r1.status !== 200) return r1;
+            if (r1.status !== 200) return r1;
             return call("POST /staff/loading-manifests/add-shipment", STAFF, { trackingNo: "ZZPSEL" }, { id: BB });
           }),
         ]);
+        await new Promise((r) => setTimeout(r, 400)); // 让三件事都排到原单那把锁后面
+        release();
+        await holder;
+        await ops;
+        const p = await ship("ZZPSEL");
+        const ks = await kidsStatus("ZZPSEL");
+        if (p.packageCount === 0) assert.equal(p.currentStatus, pickSlowestStatus(ks, "sea"), `第 ${round + 1} 轮：原单 0 箱应 = 最慢子单 ${JSON.stringify(ks)}`);
+        else assert.equal(p.currentStatus, "inWarehouseCN", `第 ${round + 1} 轮：原单还有 ${p.packageCount} 箱应是已入库`);
       }
-      assert.deepEqual(errors, [], "不该有 500 / 抛错（死锁会在这里冒出来）");
-      // 停下来以后：把整票箱数定在「已装走的合计」（原单 0 箱）→ 原单 = 最慢的子单
-      const loadedSum = (await pm.shipment.findMany({ where: { parentTrackingNo: "ZZPSEL", companyId: CO }, select: { packageCount: true } })).reduce((a: number, k: Row) => a + (k.packageCount ?? 0), 0);
-      assert.equal((await edit("ZZPSEL", loadedSum)).status, 200);
-      const ks = await kidsStatus("ZZPSEL");
+      assert.deepEqual(errors, [], "不该有 500 / 抛错 / 不认识的拦截（死锁会在这里冒出来）");
+      for (const k of ["改箱数", "推柜子", "卸 1 箱再装回"]) assert.ok((okCount[k] ?? 0) >= 1, `「${k}」一次都没真成功过 —— 这一项等于没测（${JSON.stringify(okCount)}）`);
+      // 最后：从有货改回已装的合计（改之前 > 0 → 改完 0）→ 跟最慢子单
+      const sum = await loadedSum();
+      assert.equal((await edit("ZZPSEL", sum + 1)).status, 200);
+      assert.equal((await ship("ZZPSEL")).currentStatus, "inWarehouseCN");
+      assert.equal((await edit("ZZPSEL", sum)).status, 200);
       const l = await ship("ZZPSEL");
       assert.equal(l.packageCount, 0);
-      assert.equal(l.currentStatus, pickSlowestStatus(ks, "sea"), `子单 ${JSON.stringify(ks)}`);
+      assert.equal(l.currentStatus, pickSlowestStatus(await kidsStatus("ZZPSEL"), "sea"));
+      console.log(`     （各自真成功的次数：${JSON.stringify(okCount)}）`);
     });
   } finally {
     await clean();
