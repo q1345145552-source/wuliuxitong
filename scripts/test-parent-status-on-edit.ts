@@ -22,7 +22,7 @@ async function check(name: string, body: () => Promise<void> | void): Promise<vo
   catch (e) { failures.push(name); console.log(`  ❌ ${name}\n     ${(e instanceof Error ? e.message : String(e)).split("\n").slice(0, 8).join("\n     ")}`); }
 }
 
-type Ship = { id: string; trackingNo: string; parentTrackingNo: string | null; companyId: string; currentStatus: string; packageCount: number | null; transportMode: string };
+type Ship = { id: string; trackingNo: string; parentTrackingNo: string | null; companyId: string; orderId: string; currentStatus: string; packageCount: number | null; transportMode: string };
 /** 只够这个函数（和它里面调的 syncParentStatusFromChildren）用的假库；没有 statusLog —— 碰了就报错 */
 function fakeTx(ships: Ship[], lastmile: string[] = []) {
   const writes: Array<{ id: string; currentStatus: string }> = [];
@@ -45,8 +45,8 @@ function fakeTx(ships: Ship[], lastmile: string[] = []) {
   return tx;
 }
 const fam = (parentStatus: string, parentPkg: number | null, kids: string[], mode = "sea"): Ship[] => [
-  { id: "p", trackingNo: "P", parentTrackingNo: null, companyId: "c", currentStatus: parentStatus, packageCount: parentPkg, transportMode: mode },
-  ...kids.map((st, i) => ({ id: `k${i}`, trackingNo: `P-${i + 1}`, parentTrackingNo: "P", companyId: "c", currentStatus: st, packageCount: 1, transportMode: mode })),
+  { id: "p", trackingNo: "P", parentTrackingNo: null, companyId: "c", orderId: "o1", currentStatus: parentStatus, packageCount: parentPkg, transportMode: mode },
+  ...kids.map((st, i) => ({ id: `k${i}`, trackingNo: `P-${i + 1}`, parentTrackingNo: "P", companyId: "c", orderId: "o1", currentStatus: st, packageCount: 1, transportMode: mode })),
 ];
 const run = (tx: any, before: number | null | undefined, after: number | null | undefined) =>
   resyncParentStatusAfterPieceEdit(tx, { parentTrackingNo: "P", companyId: "c", beforePackageCount: before, afterPackageCount: after });
@@ -85,7 +85,7 @@ async function main(): Promise<void> {
       ["没改箱数", fam("loaded", 0, ["loaded"]), 0, undefined],
       ["箱数没变", fam("inWarehouseCN", 0, ["loaded"]), 0, 0],
       ["没有子单", fam("departed", 0, []), 3, 0],
-      ["原单本来就有货", fam("departed", 3, ["loaded"]), 3, 4],
+      ["原单本来就有货", fam("departed", 4, ["loaded"]), 3, 4],
       ["null → 0", fam("inWarehouseCN", 0, ["loaded"]), null, 0],
     ] as const) {
       const tx = fakeTx(ships as Ship[]);
@@ -124,6 +124,28 @@ async function main(): Promise<void> {
     assert.equal(ships[0].currentStatus, "inWarehouseCN");
   });
 
+  await check("1j 改完原单 0 箱、原单没记海陆运、订单是陆运：跟子单时按陆运流程比（Codex / dsh 第 2 轮）——「已装柜」+「过境越南」→ 已装柜", async () => {
+    const ships = fam("inWarehouseCN", 0, ["loaded", "inVietnam"], "land");
+    (ships[0] as any).transportMode = null;
+    (ships[0] as any).order = { transportMode: "land" };
+    assert.equal(await run(fakeTx(ships), 1, 0), "synced");
+    assert.equal(ships[0].currentStatus, "loaded");
+  });
+  await check("1k 家里有挂错订单的子单（历史脏数据）：两个方向都不动（Codex 第 2 轮）", async () => {
+    for (const [st, pkg, before] of [["inWarehouseCN", 0, 1], ["loaded", 1, 0]] as const) {
+      const ships = fam(st, pkg, ["departed", "loaded"]);
+      ships[1].orderId = "o2"; // 一张子单挂在别的订单上
+      const tx = fakeTx(ships);
+      assert.equal(await run(tx, before, pkg), "none", `${before} → ${pkg}`);
+      assert.deepEqual(tx.writes, []);
+    }
+  });
+  await check("1l 改完剩几箱以锁里读到的为准（dsh 第 2 轮）：调用方传的是旧的 0、库里其实已经是 1 箱 → 按 0 → 1 退回已入库", async () => {
+    const ships = fam("loaded", 1, ["loaded"]);
+    assert.equal(await run(fakeTx(ships), 0, 0), "reverted");
+    assert.equal(ships[0].currentStatus, "inWarehouseCN");
+  });
+
   console.log("\n【2 不推送】");
   await check("2 函数本身不写轨迹（推送、通知都是看轨迹发的）：源码里一个 statusLog 都没有", () => {
     const src = read("apps/api/src/modules/shipments/parent-status.ts");
@@ -131,11 +153,12 @@ async function main(): Promise<void> {
     assert.ok(body.length > 100, "找不到函数");
     assert.doesNotMatch(body, /statusLog/);
   });
-  await check("2b 函数自己先锁住这张原单再读、再改（Codex 第 1 轮）：FOR UPDATE 排在读原单、改原单前面", () => {
+  await check("2b 函数第一件事锁住这张原单（Codex 第 1、2 轮）：FOR UPDATE 排在所有提前返回、读原单、改原单前面", () => {
     const src = read("apps/api/src/modules/shipments/parent-status.ts");
     const body = src.slice(src.indexOf("export async function resyncParentStatusAfterPieceEdit"));
     const lock = body.search(/SELECT id FROM shipments\s+WHERE tracking_no = \$\{parentTrackingNo\} AND company_id = \$\{companyId\}\s+FOR UPDATE/);
     assert.ok(lock > 0, "函数里找不到锁原单那一句");
+    assert.ok(lock < body.indexOf("return \"none\""), "锁要排在所有提前返回之前（调用它就一定锁了原单，跟加锁顺序测试里登记的一致）");
     assert.ok(lock < body.indexOf("tx.shipment.findFirst"), "锁要在读原单之前");
     assert.ok(lock < body.indexOf("tx.shipment.update"), "锁要在改原单之前");
   });

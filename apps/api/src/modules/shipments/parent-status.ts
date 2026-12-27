@@ -112,7 +112,7 @@ export async function syncParentStatusFromChildren(
 
   const parent = await tx.shipment.findFirst({
     where: { trackingNo: parentTrackingNo, companyId },
-    select: { id: true, currentStatus: true, transportMode: true, packageCount: true },
+    select: { id: true, currentStatus: true, transportMode: true, packageCount: true, order: { select: { transportMode: true } } },
   });
   if (!parent) return null;
 
@@ -147,9 +147,11 @@ export async function syncParentStatusFromChildren(
    * exception 要参与比较，而且它不在流程表里，会走下面的「未知状态」分支
    * 被当成最慢的 —— 父单跟着显示异常，这正是想要的效果。
    */
+  /* 原单没记海运陆运就看订单（2026-12-27 Codex / dsh 审查第 2 轮）：老陆运单原单这一格空着时，原来按海运流程比，
+     陆运才有的「过境越南」之类在海运表里查不到、被当成最慢，原单会被写成比最慢子单还靠前的状态。列表、轨迹、装柜都是这么兜底的。线上原单这一格 0 张空着 */
   const slowest = pickSlowestStatus(
     children.map((c: any) => c.currentStatus),
-    parent.transportMode,
+    parent.transportMode ?? parent.order?.transportMode,
   );
   if (slowest === null) return null;
 
@@ -189,9 +191,11 @@ export type PieceEditArgs = {
  *      **只改状态、不写轨迹、不推送**（老板 12-27「不推送」：这是员工改数字，货没真的动；推送、通知都是看轨迹记录发的，不写就不会发）。
  *   ③ 别的情况一律不动：箱数没变、没有子单、原单本来就有货（那时状态是它自己那批货的，见上面 syncParentStatusFromChildren 的说明）、
  *      **原单自己上过派送单**（跟卸柜一样碰到原单派送单就停手；9-17 老板说「不动」的那 10 票都是派送单开在原单上，也就碰不到）、
- *      **原单是异常 / 退回 / 取消 / 待入库 / 转出**（两个方向都不碰：不把问题藏起来、不把终止的单救活 —— dsh 审查第 1 轮）。
+ *      **原单是异常 / 退回 / 取消 / 待入库 / 转出**（两个方向都不碰：不把问题藏起来、不把终止的单救活 —— dsh 审查第 1 轮）、
+ *      **家里有挂错订单的子单**（历史脏数据，线上 0 张；不然原单会跟着不属于它的子单走 —— Codex 审查第 2 轮）。
+ *   「改完剩几箱」以锁里读到的为准，「改之前」由调用方在锁里读好传进来（dsh 审查第 2 轮）。
  *
- * 锁：第一件事锁住这张原单（Codex 审查第 1 轮：函数自己锁，以后哪个调用方忘了先锁也不会读到旧状态；三处调用方都已经锁过，
+ * 锁：第一件事锁住这张原单、不管这次有没有变化（Codex 审查第 1、2 轮：函数自己锁，以后哪个调用方忘了先锁也不会读到旧状态；三处调用方都已经锁过，
  *    同一个事务里再锁一次不用等）。跟 syncParentStatusFromChildren 一样只读子单、不给子单加锁，锁的先后不变。
  *    登记在 scripts/test-lock-order.ts 的 LOCK_HELPERS 里。
  * 返回做了什么（给测试用）。
@@ -201,23 +205,27 @@ export async function resyncParentStatusAfterPieceEdit(
   args: PieceEditArgs,
 ): Promise<"synced" | "reverted" | "none"> {
   const { parentTrackingNo, companyId } = args;
-  if (args.afterPackageCount === undefined || args.afterPackageCount === null) return "none";
-  const before = args.beforePackageCount ?? 0;
-  const after = args.afterPackageCount;
-  if (before === after) return "none";
+  // 第一件事锁住这张原单，不管这次有没有变化（Codex 审查第 2 轮：登记成「调用它就锁了 shipments」，实现得跟登记一致）。三处调用方都已锁过，同一个事务里再锁一次不用等
   await tx.$queryRaw`
     SELECT id FROM shipments
     WHERE tracking_no = ${parentTrackingNo} AND company_id = ${companyId}
     FOR UPDATE
   `;
+  if (args.afterPackageCount === undefined || args.afterPackageCount === null) return "none";
   const parent = await tx.shipment.findFirst({
     where: { trackingNo: parentTrackingNo, companyId, parentTrackingNo: null },
-    select: { id: true, currentStatus: true, transportMode: true, order: { select: { transportMode: true } } },
+    select: { id: true, orderId: true, currentStatus: true, transportMode: true, packageCount: true, order: { select: { transportMode: true } } },
   });
   if (!parent) return "none";
+  const before = args.beforePackageCount ?? 0;
+  // 改完剩几箱以锁里读到的为准（dsh 审查第 2 轮：调用方刚写进去的就是它；以后哪个调用方传了锁外的旧值也不会判反）
+  const after = parent.packageCount ?? 0;
+  if (before === after) return "none";
   if (RESYNC_UNTOUCHABLE.has(parent.currentStatus)) return "none";
-  const childCount = await tx.shipment.count({ where: { parentTrackingNo, companyId } });
-  if (childCount === 0) return "none";
+  const children: Array<{ orderId: string }> = await tx.shipment.findMany({ where: { parentTrackingNo, companyId }, select: { orderId: true } });
+  if (children.length === 0) return "none";
+  // 家里有挂错订单的子单（历史脏数据，线上 0 张）：不动 —— 不然原单会跟着一张不属于它的子单走（Codex 审查第 2 轮；跟显示号规矩④一个意思）
+  if (children.some((c) => c.orderId !== parent.orderId)) return "none";
   // 原单自己上过派送单（派送中、已签收都算）：不碰，跟卸柜碰到原单派送单就停手一个口径
   const onLastmile = await tx.adminLastmileOrder.count({ where: { shipmentId: parent.id, companyId } });
   if (onLastmile > 0) return "none";
