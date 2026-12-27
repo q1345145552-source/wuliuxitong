@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { resyncParentStatusAfterPieceEdit } from "../apps/api/src/modules/shipments/parent-status";
+import { pickSlowestStatus, resyncParentStatusAfterPieceEdit, syncParentStatusFromChildren } from "../apps/api/src/modules/shipments/parent-status";
 
 const ROOT = path.resolve(__dirname, "..");
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -24,8 +24,10 @@ async function check(name: string, body: () => Promise<void> | void): Promise<vo
 
 type Ship = { id: string; trackingNo: string; parentTrackingNo: string | null; companyId: string; orderId: string; currentStatus: string; packageCount: number | null; transportMode: string };
 /** 只够这个函数（和它里面调的 syncParentStatusFromChildren）用的假库；没有 statusLog —— 碰了就报错 */
-function fakeTx(ships: Ship[], lastmile: string[] = []) {
+function fakeTx(ships: Ship[], lastmile: string[] = [], orders: Record<string, { transportMode: string | null }> = {}) {
   const writes: Array<{ id: string; currentStatus: string }> = [];
+  /** 读了哪几张订单（看「原单记了海陆运就不去读订单」） */
+  const orderReads: string[] = [];
   const match = (s: Ship, where: any) => Object.entries(where).every(([k, v]) => (s as any)[k] === v);
   const tx: any = {
     writes,
@@ -41,6 +43,8 @@ function fakeTx(ships: Ship[], lastmile: string[] = []) {
       },
     },
     adminLastmileOrder: { count: async ({ where }: any) => lastmile.filter((id) => id === where.shipmentId).length },
+    order: { findFirst: async ({ where }: any) => { orderReads.push(where.id); return orders[where.id] ?? null; } },
+    orderReads,
   };
   return tx;
 }
@@ -119,16 +123,14 @@ async function main(): Promise<void> {
   await check("1i 原单没记海运陆运、订单记着陆运（老数据）：按陆运流程判断 →「过境越南」退回已入库（dsh 第 1 轮）", async () => {
     const ships = fam("inVietnam", 1, ["inVietnam"], "land");
     (ships[0] as any).transportMode = null;
-    (ships[0] as any).order = { transportMode: "land" };
-    assert.equal(await run(fakeTx(ships), 0, 1), "reverted");
+    assert.equal(await run(fakeTx(ships, [], { o1: { transportMode: "land" } }), 0, 1), "reverted");
     assert.equal(ships[0].currentStatus, "inWarehouseCN");
   });
 
   await check("1j 改完原单 0 箱、原单没记海陆运、订单是陆运：跟子单时按陆运流程比（Codex / dsh 第 2 轮）——「已装柜」+「过境越南」→ 已装柜", async () => {
     const ships = fam("inWarehouseCN", 0, ["loaded", "inVietnam"], "land");
     (ships[0] as any).transportMode = null;
-    (ships[0] as any).order = { transportMode: "land" };
-    assert.equal(await run(fakeTx(ships), 1, 0), "synced");
+    assert.equal(await run(fakeTx(ships, [], { o1: { transportMode: "land" } }), 1, 0), "synced");
     assert.equal(ships[0].currentStatus, "loaded");
   });
   await check("1k 家里有挂错订单的子单（历史脏数据）：两个方向都不动（Codex 第 2 轮）", async () => {
@@ -144,6 +146,43 @@ async function main(): Promise<void> {
     const ships = fam("loaded", 1, ["loaded"]);
     assert.equal(await run(fakeTx(ships), 0, 0), "reverted");
     assert.equal(ships[0].currentStatus, "inWarehouseCN");
+  });
+
+  await check("1m 比快慢：陆运也认「预约派送」，排在「已到泰国仓」和「派送中」之间（Codex 第 3 轮）；海运照旧", () => {
+    assert.equal(pickSlowestStatus(["inWarehouseTH", "deliveryBooked"], "land"), "inWarehouseTH", "陆运：还有一张在泰国仓，整票就是泰国仓");
+    assert.equal(pickSlowestStatus(["deliveryBooked", "outForDelivery"], "land"), "deliveryBooked");
+    assert.equal(pickSlowestStatus(["deliveryBooked", "delivered"], "land"), "deliveryBooked");
+    assert.equal(pickSlowestStatus(["inWarehouseTH", "deliveryBooked"], "sea"), "inWarehouseTH", "海运照旧");
+    assert.equal(pickSlowestStatus(["inVietnam", "loaded"], "land"), "loaded", "陆运别的步骤照旧");
+  });
+  await check("1n 陆运原单「预约派送」、从 0 箱变成有货 → 算往前走过，退回已入库（Codex 第 3 轮）", async () => {
+    const ships = fam("deliveryBooked", 1, ["deliveryBooked"], "land");
+    assert.equal(await run(fakeTx(ships), 0, 1), "reverted");
+    assert.equal(ships[0].currentStatus, "inWarehouseCN");
+  });
+  await check("1o 陆运改到原单 0 箱、子单一张泰国仓一张预约派送 → 跟泰国仓（Codex 第 3 轮）", async () => {
+    const ships = fam("inWarehouseCN", 0, ["inWarehouseTH", "deliveryBooked"], "land");
+    assert.equal(await run(fakeTx(ships), 1, 0), "synced");
+    assert.equal(ships[0].currentStatus, "inWarehouseTH");
+  });
+  await check("1p 直接调 syncParentStatusFromChildren（装柜、推柜子、派送走的就是它，dsh 第 3 轮）：原单没记海陆运看订单；原单记了就不去读订单（第 3 轮：别每张都多读）", async () => {
+    const a = fam("inWarehouseCN", 0, ["loaded", "inVietnam"], "land");
+    (a[0] as any).transportMode = null;
+    const ta = fakeTx(a, [], { o1: { transportMode: "land" } });
+    assert.equal(await syncParentStatusFromChildren(ta, "P", "c"), "loaded");
+    assert.deepEqual(ta.orderReads, ["o1"]);
+    const b = fam("inWarehouseCN", 0, ["loaded", "departed"], "sea");
+    const tb = fakeTx(b, [], { o1: { transportMode: "land" } });
+    assert.equal(await syncParentStatusFromChildren(tb, "P", "c"), "loaded");
+    assert.deepEqual(tb.orderReads, [], "原单记了海运：不读订单");
+  });
+  await check("1q 调用方传了 null（= 0 箱）也照样往下、以锁里读到的为准（dsh 第 3 轮）；只有没传（undefined）才算没改", async () => {
+    const ships = fam("loaded", 1, ["loaded"]);
+    assert.equal(await run(fakeTx(ships), 0, null), "reverted");
+    const ships2 = fam("loaded", 1, ["loaded"]);
+    const tx2 = fakeTx(ships2);
+    assert.equal(await run(tx2, 0, undefined), "none");
+    assert.deepEqual(tx2.writes, []);
   });
 
   console.log("\n【2 不推送】");

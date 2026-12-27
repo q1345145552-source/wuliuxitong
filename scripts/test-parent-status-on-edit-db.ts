@@ -14,6 +14,7 @@
  *  7 两个人同时（另一个连接先锁住原单、几件事排在后面一起放开）：不报错、不死锁；每轮停下来原单状态都对
  *  2d～2h（审查第 1 轮补）：异常 / 取消不跟子单、暂缓装柜不退、原单没记海陆运看订单、一张订单两张原单不重算、没改箱数的编辑不碰状态
  *  2i～2j（审查第 2 轮补）：老陆运单变 0 箱按陆运流程跟子单、家里有挂错订单的脏子单不动；7 放开之前要看到真在等锁
+ *  2k～2l（审查第 3 轮补）：陆运「预约派送」比快慢排在泰国仓和派送中之间；7 认准是被拿锁那个连接卡住的、失败也放开锁
  */
 import assert from "node:assert/strict";
 
@@ -293,6 +294,32 @@ async function main(): Promise<void> {
       assert.deepEqual([v.packageCount, v.currentStatus], [0, "inWarehouseCN"], "家里有挂错订单的子单：不动");
     });
 
+    await check("2k 陆运原单「预约派送」（陆运流程表里没有这一步）：多出货 → 照样算往前走过、退回已入库（Codex 审查第 3 轮）", async () => {
+      const B = await box();
+      await mk("ZZPSEX", 3);
+      await load(B, "ZZPSEX");
+      await pm.order.update({ where: { id: "zz_pse_o_ZZPSEX" }, data: { transportMode: "land" } });
+      await pm.shipment.updateMany({ where: { OR: [{ trackingNo: "ZZPSEX" }, { parentTrackingNo: "ZZPSEX" }] }, data: { transportMode: "land", currentStatus: "deliveryBooked" } });
+      const r = await edit("ZZPSEX", 4);
+      assert.equal(r.status, 200, r.message);
+      assert.equal((await ship("ZZPSEX")).currentStatus, "inWarehouseCN");
+    });
+
+    await check("2l 陆运改到原单 0 箱、子单一张泰国仓一张预约派送 → 跟泰国仓，不是预约派送（Codex 审查第 3 轮）", async () => {
+      const BA = await box(); const BB = await box();
+      await mk("ZZPSEY", 4);
+      await load(BA, "ZZPSEY", 2); await load(BB, "ZZPSEY", 1); // 原单剩 1 箱
+      await pm.order.update({ where: { id: "zz_pse_o_ZZPSEY" }, data: { transportMode: "land" } });
+      await pm.shipment.updateMany({ where: { OR: [{ trackingNo: "ZZPSEY" }, { parentTrackingNo: "ZZPSEY" }] }, data: { transportMode: "land" } });
+      const kids = await pm.shipment.findMany({ where: { parentTrackingNo: "ZZPSEY" }, orderBy: { trackingNo: "asc" }, select: { id: true } });
+      await pm.shipment.update({ where: { id: kids[0].id }, data: { currentStatus: "inWarehouseTH" } });
+      await pm.shipment.update({ where: { id: kids[1].id }, data: { currentStatus: "deliveryBooked" } });
+      const r = await edit("ZZPSEY", 3);
+      assert.equal(r.status, 200, r.message);
+      const y = await ship("ZZPSEY");
+      assert.deepEqual([y.packageCount, y.currentStatus], [0, "inWarehouseTH"]);
+    });
+
     await check("3 真分柜：两张子单一张已发运、一张已装柜 → 改到原单 0 箱 → 跟最慢的那张（已装柜）", async () => {
       const BA = await box(); const BB = await box();
       await mk("ZZPSEH", 6);
@@ -383,7 +410,9 @@ async function main(): Promise<void> {
           let release!: () => void; let held!: () => void;
           const gate = new Promise<void>((r) => { release = r; });
           const isHeld = new Promise<void>((r) => { held = r; });
+          let holderPid = -1;
           const holder = side.$transaction(async (tx: any) => {
+            holderPid = Number((await tx.$queryRaw`SELECT pg_backend_pid() AS pid`)[0].pid);
             await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${parentId} FOR UPDATE`;
             held();
             await gate;
@@ -400,20 +429,32 @@ async function main(): Promise<void> {
               return call("POST /staff/loading-manifests/add-shipment", STAFF, { trackingNo: "ZZPSEL" }, { id: BB });
             })) : Promise.resolve(),
           ]);
-          // 放开之前：数据库里真看得到这几件事在等锁（最多等 20 秒），而且一件都没做完（Codex / dsh 第 2 轮：别靠固定睡一会儿碰运气）
+          // 放开之前：数据库里真看得到这几件事被「拿锁的那个连接」卡住（pg_blocking_pids 一路追上去能追到它；别的进程在等锁不算 —— Codex / dsh 第 3 轮），
+          // 而且一件都没做完。断言失败也一定放开锁、等它们收尾，免得拖到超时（Codex 第 3 轮建议）
           const expectWaiting = 1 + (next ? 1 : 0) + (unloadThisRound ? 1 : 0);
-          let waiting = 0;
-          for (let t = 0; t < 20000; t += 100) {
-            const rows = await side.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-            waiting = Number(rows[0].n);
-            if (waiting >= expectWaiting) break;
-            await new Promise((r) => setTimeout(r, 100));
+          try {
+            let waiting = 0;
+            for (let t = 0; t < 20000; t += 100) {
+              const rows: Array<{ pid: number; blockers: number[] }> = await side.$queryRaw`
+                SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+              const blockersOf = new Map(rows.map((r) => [Number(r.pid), (r.blockers ?? []).map(Number)]));
+              const reachesHolder = (pid: number, seen = new Set<number>()): boolean => {
+                if (seen.has(pid)) return false;
+                seen.add(pid);
+                const bs = blockersOf.get(pid) ?? [];
+                return bs.includes(holderPid) || bs.some((b) => blockersOf.has(b) && reachesHolder(b, seen));
+              };
+              waiting = rows.filter((r) => reachesHolder(Number(r.pid))).length;
+              if (waiting >= expectWaiting) break;
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            assert.ok(waiting >= expectWaiting, `第 ${round + 1} 轮：只看到 ${waiting} 个连接被拿锁那个连接（pid ${holderPid}）卡住（应至少 ${expectWaiting} 个）—— 没真排上队，这一轮等于没测`);
+            assert.deepEqual(Object.keys(settled), [], `第 ${round + 1} 轮：放开之前就做完了 ${JSON.stringify(Object.keys(settled))} —— 没卡在原单那把锁上`);
+          } finally {
+            release();
+            await Promise.allSettled([holder, ops]);
           }
-          assert.ok(waiting >= expectWaiting, `第 ${round + 1} 轮：只看到 ${waiting} 个连接在等锁（应至少 ${expectWaiting} 个）—— 没真排上队，这一轮等于没测`);
-          assert.deepEqual(Object.keys(settled), [], `第 ${round + 1} 轮：放开之前就做完了 ${JSON.stringify(Object.keys(settled))} —— 没卡在原单那把锁上`);
-          release();
-          await holder;
-          await ops;
           const p = await ship("ZZPSEL");
           const ks = await kidsStatus("ZZPSEL");
           if (p.packageCount === 0) assert.equal(p.currentStatus, pickSlowestStatus(ks, "sea"), `第 ${round + 1} 轮：原单 0 箱应 = 最慢子单 ${JSON.stringify(ks)}`);

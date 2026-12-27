@@ -32,8 +32,7 @@ export function pickSlowestStatus(
 ): string | null {
   if (statuses.length === 0) return null;
 
-  const flow: string[] =
-    transportMode === "land" ? SHIPMENT_STATUS_FLOW_LAND : SHIPMENT_STATUS_FLOW;
+  const flow: string[] = compareFlowOf(transportMode);
 
   const dead = new Set<string>(["returned", "cancelled"]);
   const alive = statuses.filter((s) => !dead.has(s));
@@ -59,6 +58,22 @@ export function pickSlowestStatus(
     }
   }
   return slowest;
+}
+
+/**
+ * 比快慢用的流程（2026-12-27 Codex 审查第 3 轮）。海运照 SHIPMENT_STATUS_FLOW（里面有「预约派送」）。
+ * 陆运的 SHIPMENT_STATUS_FLOW_LAND 里**没有「预约派送」**（陆运页面那条进度不画这一步），可尾端派送照样会把陆运货改成预约派送 ——
+ * 按陆运表查不到，原来会被当成「最慢」（原单跟着显示预约派送，其实还有子单在泰国仓），改箱数时也会被当成「没往前走过」不退回。
+ * 这里把它排在「已到泰国仓」和「派送中」之间（跟推柜子那边 LASTMILE_RANK 一个先后）。**只用来比快慢**，不改页面上画的流程。
+ * 线上陆运货预约派送的 0 张（12-27 只读查过）。
+ */
+const LAND_COMPARE_FLOW: string[] = (() => {
+  const flow = [...SHIPMENT_STATUS_FLOW_LAND] as string[];
+  if (!flow.includes("deliveryBooked")) flow.splice(flow.indexOf("outForDelivery"), 0, "deliveryBooked");
+  return flow;
+})();
+function compareFlowOf(transportMode: string | null | undefined): string[] {
+  return transportMode === "land" ? LAND_COMPARE_FLOW : (SHIPMENT_STATUS_FLOW as string[]);
 }
 
 /**
@@ -112,7 +127,7 @@ export async function syncParentStatusFromChildren(
 
   const parent = await tx.shipment.findFirst({
     where: { trackingNo: parentTrackingNo, companyId },
-    select: { id: true, currentStatus: true, transportMode: true, packageCount: true, order: { select: { transportMode: true } } },
+    select: { id: true, orderId: true, currentStatus: true, transportMode: true, packageCount: true },
   });
   if (!parent) return null;
 
@@ -148,10 +163,11 @@ export async function syncParentStatusFromChildren(
    * 被当成最慢的 —— 父单跟着显示异常，这正是想要的效果。
    */
   /* 原单没记海运陆运就看订单（2026-12-27 Codex / dsh 审查第 2 轮）：老陆运单原单这一格空着时，原来按海运流程比，
-     陆运才有的「过境越南」之类在海运表里查不到、被当成最慢，原单会被写成比最慢子单还靠前的状态。列表、轨迹、装柜都是这么兜底的。线上原单这一格 0 张空着 */
+     陆运才有的「过境越南」之类在海运表里查不到、被当成最慢，原单会被写成比最慢子单还靠前的状态。列表、轨迹、装柜都是这么兜底的。线上原单这一格 0 张空着。
+     订单只在原单没记时才去读（第 3 轮：推柜子一次几百张原单，别每张都多读一次） */
   const slowest = pickSlowestStatus(
     children.map((c: any) => c.currentStatus),
-    parent.transportMode ?? parent.order?.transportMode,
+    parent.transportMode ?? (await orderTransportMode(tx, parent.orderId)),
   );
   if (slowest === null) return null;
 
@@ -211,10 +227,11 @@ export async function resyncParentStatusAfterPieceEdit(
     WHERE tracking_no = ${parentTrackingNo} AND company_id = ${companyId}
     FOR UPDATE
   `;
-  if (args.afterPackageCount === undefined || args.afterPackageCount === null) return "none";
+  // 没传「改完剩几箱」= 这次没改箱数；传了 null 也照样往下（箱数以锁里读到的为准，null 按 0 —— dsh 审查第 3 轮）
+  if (args.afterPackageCount === undefined) return "none";
   const parent = await tx.shipment.findFirst({
     where: { trackingNo: parentTrackingNo, companyId, parentTrackingNo: null },
-    select: { id: true, orderId: true, currentStatus: true, transportMode: true, packageCount: true, order: { select: { transportMode: true } } },
+    select: { id: true, orderId: true, currentStatus: true, transportMode: true, packageCount: true },
   });
   if (!parent) return "none";
   const before = args.beforePackageCount ?? 0;
@@ -233,7 +250,7 @@ export async function resyncParentStatusAfterPieceEdit(
     await syncParentStatusFromChildren(tx, parentTrackingNo, companyId);
     return "synced";
   }
-  if (before === 0 && movedPastWarehouse(parent.currentStatus, parent.transportMode ?? parent.order?.transportMode)) {
+  if (before === 0 && movedPastWarehouse(parent.currentStatus, parent.transportMode ?? (await orderTransportMode(tx, parent.orderId)))) {
     await tx.shipment.update({
       where: { id: parent.id },
       data: { currentStatus: "inWarehouseCN", updatedAt: new Date() },
@@ -241,6 +258,12 @@ export async function resyncParentStatusAfterPieceEdit(
     return "reverted";
   }
   return "none";
+}
+
+/** 原单没记海运陆运时看订单的（列表、轨迹、装柜都是这么兜底的）；只在用得上时才读 */
+async function orderTransportMode(tx: any, orderId: string): Promise<string | null> {
+  const order = await tx.order.findFirst({ where: { id: orderId }, select: { transportMode: true } });
+  return order?.transportMode ?? null;
 }
 
 /** 两个方向都不碰的原单状态：异常（不把问题藏起来）、退回 / 取消（不把终止的单救活）、待入库、转出（这些单不该在这里被改状态） */
@@ -252,7 +275,7 @@ const RESYNC_UNTOUCHABLE = new Set<string>(["exception", "returned", "cancelled"
  */
 function movedPastWarehouse(status: string, transportMode: string | null | undefined): boolean {
   if ((PENDING_STATUSES as string[]).includes(status)) return false;
-  const flow: string[] = transportMode === "land" ? SHIPMENT_STATUS_FLOW_LAND : SHIPMENT_STATUS_FLOW;
+  const flow = compareFlowOf(transportMode); // 陆运也认「预约派送」（Codex 第 3 轮）
   const idx = flow.indexOf(status);
   return idx > flow.indexOf("inWarehouseCN");
 }
