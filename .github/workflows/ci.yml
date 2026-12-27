@@ -300,6 +300,11 @@ jobs:
       - name: Test child number display
         run: npm run test:child-no-display
 
+      # 改了原单「还剩几箱」以后原单状态跟着重算（2026-12-27 计划书 #1，老板「改吧，不推送」）：规矩表（改完 0 箱跟最慢的子单、0 → 有货退回已入库、
+      # 别的一律不动、陆运按陆运流程）、不写轨迹（不推送）、编辑运单 / 旧编辑框 / 预报单收货三处接线。不连库。
+      - name: Test parent status after piece edit
+        run: npm run test:parent-status-on-edit
+
       # 装柜管理「按客户导出派送单」（2026-12-14）：页面接线、下载函数（新接口、客户签收单模板、文件名不带柜号）、模板不印柜号。不连库。
       - name: Test container customer export
         run: npm run test:container-customer-export
@@ -1053,6 +1058,10 @@ jobs:
       # 真装柜真卸柜后显示号跟着变；挂错订单 / 同客户不同订单的脏子单、多级、旧柜号都照旧显示子单号，带不出别人的单
       - name: Test child number display (real DB)
         run: bash .github/scripts/run-db-test.sh test:child-no-display-db
+      # 同上连库那一半：真接口改箱数（编辑运单、旧编辑框、预报单收货）后原单状态、不写轨迹；没子单 / 原单本来有货 / 异常取消 / 原单上过派送单不动；
+      # 真分柜跟最慢的子单；合成一页那张客户看到的状态；一边改箱数一边推柜子、卸柜再装不报错不死锁
+      - name: Test parent status after piece edit (real DB)
+        run: bash .github/scripts/run-db-test.sh test:parent-status-on-edit-db
 
   # 安卓 app 外壳（mobile/，2026-10-05 Codex 复审：原来 CI 只读源码不编译，Java / 资源 / 清单写错了要到打包机上才知道）。
   # 只打测试包（不需要签名钥匙，钥匙在老板电脑上、GitHub 这边没有）+ 跑模板里的单元测试；

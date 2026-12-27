@@ -159,3 +159,71 @@ export async function syncParentStatusFromChildren(
   }
   return slowest;
 }
+
+/**
+ * 改了原单「还剩几箱」以后，原单状态跟着重算（2026-12-27，计划书 #1；老板「改吧，不推送」）。
+ *
+ * ## 来由
+ * 员工 / 管理员改整票箱数（编辑运单、旧编辑框、预报单收货）只改了原单剩几箱，没像装柜、卸柜那样重算原单状态：
+ *   - 4 箱整票装柜 → 卸下 1 箱（卸柜把原单退回「已入库」）→ 编辑把整票改成 3 箱：货全在柜里，原单却一直是「已入库」，
+ *     客户看到「已入库（部分已装柜）」；没分柜合成一页以后，连 -1 那一页的「已装柜」都看不到了（12-27 本机演练撞见）。
+ *   - 反过来 4 箱全装了、后来改成 5 箱：原单还有 1 箱在国内仓，状态却一直跟着子单是「已装柜」。
+ *
+ * ## 规矩（照装柜 / 卸柜现成的口径）
+ *   ① 这次改完原单 0 箱（原来不是 0）、名下有子单 → 跟着走得最慢的子单（syncParentStatusFromChildren，装柜那条路同一个函数）。
+ *   ② 这次原单从 0 箱变成有货、名下有子单 → 跟卸柜一样退回「已入库」：只退「货已经往前走过」的（流程上排在已入库后面的，
+ *      装柜、发运、到泰国仓、派送、签收这些）；已创建 / 已入库不用退；异常、退回、取消、转出、待入库不碰（不把问题藏起来、不把作废的单救活）。
+ *      **只改状态、不写轨迹、不推送**（老板 12-27「不推送」：这是员工改数字，货没真的动；推送、通知都是看轨迹记录发的，不写就不会发）。
+ *   ③ 别的情况一律不动：箱数没变、没有子单、原单本来就有货（那时状态是它自己那批货的，见上面 syncParentStatusFromChildren 的说明）、
+ *      **原单自己上过派送单**（跟卸柜一样碰到原单派送单就停手；9-17 老板说「不动」的那 10 票都是派送单开在原单上，也就碰不到）。
+ *
+ * ⚠️ 调用前同一个事务里必须已经锁住这张原单（三处调用方都先 lockShipmentsChildrenFirst / FOR UPDATE 锁过）；
+ *    这里跟 syncParentStatusFromChildren 一样只读子单、不给子单加锁，锁的先后不变。
+ * 返回做了什么（给测试用）。
+ */
+export async function resyncParentStatusAfterPieceEdit(
+  tx: any,
+  args: {
+    parentTrackingNo: string;
+    companyId: string;
+    /** 这次改之前原单剩几箱（锁里读的）；null 按 0 算，跟 syncParentStatusFromChildren 一样 */
+    beforePackageCount: number | null | undefined;
+    /** 这次写进去的原单剩几箱；没改箱数就是 undefined */
+    afterPackageCount: number | null | undefined;
+  },
+): Promise<"synced" | "reverted" | "none"> {
+  const { parentTrackingNo, companyId } = args;
+  if (args.afterPackageCount === undefined || args.afterPackageCount === null) return "none";
+  const before = args.beforePackageCount ?? 0;
+  const after = args.afterPackageCount;
+  if (before === after) return "none";
+  const parent = await tx.shipment.findFirst({
+    where: { trackingNo: parentTrackingNo, companyId, parentTrackingNo: null },
+    select: { id: true, currentStatus: true, transportMode: true },
+  });
+  if (!parent) return "none";
+  const childCount = await tx.shipment.count({ where: { parentTrackingNo, companyId } });
+  if (childCount === 0) return "none";
+  // 原单自己上过派送单（派送中、已签收都算）：不碰，跟卸柜碰到原单派送单就停手一个口径
+  const onLastmile = await tx.adminLastmileOrder.count({ where: { shipmentId: parent.id, companyId } });
+  if (onLastmile > 0) return "none";
+  if (after === 0) {
+    await syncParentStatusFromChildren(tx, parentTrackingNo, companyId);
+    return "synced";
+  }
+  if (before === 0 && movedPastWarehouse(parent.currentStatus, parent.transportMode)) {
+    await tx.shipment.update({
+      where: { id: parent.id },
+      data: { currentStatus: "inWarehouseCN", updatedAt: new Date() },
+    });
+    return "reverted";
+  }
+  return "none";
+}
+
+/** 「货已经往前走过」：在这票货自己那条流程（海运 / 陆运）上排在「已入库」后面。查不到的状态（异常、退回、取消、转出、待入库、串了流程的）一律不算 */
+function movedPastWarehouse(status: string, transportMode: string | null | undefined): boolean {
+  const flow: string[] = transportMode === "land" ? SHIPMENT_STATUS_FLOW_LAND : SHIPMENT_STATUS_FLOW;
+  const idx = flow.indexOf(status);
+  return idx > flow.indexOf("inWarehouseCN");
+}

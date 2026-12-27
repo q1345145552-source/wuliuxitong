@@ -1,0 +1,174 @@
+/**
+ * 改了原单「还剩几箱」以后，原单状态跟着重算（2026-12-27，计划书 #1；老板「改吧，不推送」）—— 不连库那一半。
+ *
+ *  1 规矩表：resyncParentStatusAfterPieceEdit 在假库上逐条跑（改完 0 箱跟子单、0 → 有货退回已入库、别的一律不动；陆运按陆运流程）
+ *  2 不推送：整个函数碰都不碰轨迹表（假库里压根没有 statusLog，碰了就报错）
+ *  3 三处接线：编辑运单、管理员旧编辑框、预报单收货 —— 都在「写完运单」之后、同一个事务里调；拿的是改之前 / 写进去的那两个箱数
+ *  4 CI：package.json 和 ci.yml 都挂上了这两个测试
+ * 连库那一半在 test-parent-status-on-edit-db.ts（真接口、并发）。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { resyncParentStatusAfterPieceEdit } from "../apps/api/src/modules/shipments/parent-status";
+
+const ROOT = path.resolve(__dirname, "..");
+const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const failures: string[] = [];
+let ran = 0;
+async function check(name: string, body: () => Promise<void> | void): Promise<void> {
+  ran += 1;
+  try { await body(); console.log(`  ✅ ${name}`); }
+  catch (e) { failures.push(name); console.log(`  ❌ ${name}\n     ${(e instanceof Error ? e.message : String(e)).split("\n").slice(0, 8).join("\n     ")}`); }
+}
+
+type Ship = { id: string; trackingNo: string; parentTrackingNo: string | null; companyId: string; currentStatus: string; packageCount: number | null; transportMode: string };
+/** 只够这个函数（和它里面调的 syncParentStatusFromChildren）用的假库；没有 statusLog —— 碰了就报错 */
+function fakeTx(ships: Ship[], lastmile: string[] = []) {
+  const writes: Array<{ id: string; currentStatus: string }> = [];
+  const match = (s: Ship, where: any) => Object.entries(where).every(([k, v]) => (s as any)[k] === v);
+  const tx: any = {
+    writes,
+    $queryRaw: async () => [{ id: "locked" }],
+    shipment: {
+      findFirst: async ({ where }: any) => ships.find((s) => match(s, where)) ?? null,
+      findMany: async ({ where }: any) => ships.filter((s) => match(s, where)),
+      count: async ({ where }: any) => ships.filter((s) => match(s, where)).length,
+      update: async ({ where, data }: any) => {
+        const s = ships.find((x) => x.id === where.id)!;
+        if (data.currentStatus) { s.currentStatus = data.currentStatus; writes.push({ id: s.id, currentStatus: data.currentStatus }); }
+        return s;
+      },
+    },
+    adminLastmileOrder: { count: async ({ where }: any) => lastmile.filter((id) => id === where.shipmentId).length },
+  };
+  return tx;
+}
+const fam = (parentStatus: string, parentPkg: number | null, kids: string[], mode = "sea"): Ship[] => [
+  { id: "p", trackingNo: "P", parentTrackingNo: null, companyId: "c", currentStatus: parentStatus, packageCount: parentPkg, transportMode: mode },
+  ...kids.map((st, i) => ({ id: `k${i}`, trackingNo: `P-${i + 1}`, parentTrackingNo: "P", companyId: "c", currentStatus: st, packageCount: 1, transportMode: mode })),
+];
+const run = (tx: any, before: number | null | undefined, after: number | null | undefined) =>
+  resyncParentStatusAfterPieceEdit(tx, { parentTrackingNo: "P", companyId: "c", beforePackageCount: before, afterPackageCount: after });
+
+async function main(): Promise<void> {
+  console.log("【1 规矩表】");
+  await check("1a 改完原单 0 箱（原来 1 箱）、有子单 → 跟最慢的子单（一张已发运、一张已装柜 → 已装柜）", async () => {
+    const ships = fam("inWarehouseCN", 0, ["departed", "loaded"]);
+    const tx = fakeTx(ships);
+    assert.equal(await run(tx, 1, 0), "synced");
+    assert.equal(ships[0].currentStatus, "loaded");
+  });
+  await check("1b 原单从 0 箱变成有货、货往前走过（已装柜 / 已发运 / 已到泰国仓 / 已签收）→ 退回已入库", async () => {
+    for (const st of ["loaded", "departed", "inWarehouseTH", "outForDelivery", "delivered", "holdLoading"]) {
+      const ships = fam(st, 1, ["loaded"]);
+      assert.equal(await run(fakeTx(ships), 0, 1), "reverted", st);
+      assert.equal(ships[0].currentStatus, "inWarehouseCN", st);
+    }
+  });
+  await check("1c 原单从 0 箱变成有货、但状态是 已创建 / 已入库 / 待入库 / 异常 / 退回 / 取消 / 转出 → 不动", async () => {
+    for (const st of ["created", "inWarehouseCN", "pendingInbound", "exception", "returned", "cancelled", "originTransferPending", "originTransferred"]) {
+      const ships = fam(st, 1, ["loaded"]);
+      const tx = fakeTx(ships);
+      assert.equal(await run(tx, 0, 1), "none", st);
+      assert.deepEqual(tx.writes, [], st);
+    }
+  });
+  await check("1d 陆运按陆运流程：「过境越南」算往前走过 → 退回；海运才有的「已发运」写在陆运单上（串了流程）→ 不动", async () => {
+    const a = fam("inVietnam", 1, ["inVietnam"], "land");
+    assert.equal(await run(fakeTx(a), 0, 1), "reverted");
+    const b = fam("departed", 1, ["departed"], "land");
+    assert.equal(await run(fakeTx(b), 0, 1), "none");
+  });
+  await check("1e 不动的几种：没改箱数（undefined）、箱数没变、没有子单、原单本来就有货（3 → 4）、原单件数 null → 0（null 按 0 算，等于没变）", async () => {
+    for (const [label, ships, before, after] of [
+      ["没改箱数", fam("loaded", 0, ["loaded"]), 0, undefined],
+      ["箱数没变", fam("inWarehouseCN", 0, ["loaded"]), 0, 0],
+      ["没有子单", fam("departed", 0, []), 3, 0],
+      ["原单本来就有货", fam("departed", 3, ["loaded"]), 3, 4],
+      ["null → 0", fam("inWarehouseCN", 0, ["loaded"]), null, 0],
+    ] as const) {
+      const tx = fakeTx(ships as Ship[]);
+      assert.equal(await run(tx, before as any, after as any), "none", label);
+      assert.deepEqual(tx.writes, [], label);
+    }
+  });
+  await check("1f 原单自己上过派送单（9-17 那 10 票的样子）→ 两个方向都不动", async () => {
+    for (const [before, after, st] of [[1, 0, "inWarehouseCN"], [0, 1, "delivered"]] as const) {
+      const ships = fam(st, after, ["inWarehouseTH"]);
+      const tx = fakeTx(ships, ["p"]);
+      assert.equal(await run(tx, before, after), "none");
+      assert.deepEqual(tx.writes, []);
+    }
+  });
+  await check("1g 找不到这张原单（或者它其实是子单）→ 不动", async () => {
+    const ships = fam("loaded", 1, ["loaded"]);
+    ships[0].parentTrackingNo = "X"; // 「原单」自己记着上级：不是原单
+    const tx = fakeTx(ships);
+    assert.equal(await run(tx, 0, 1), "none");
+  });
+
+  console.log("\n【2 不推送】");
+  await check("2 函数本身不写轨迹（推送、通知都是看轨迹发的）：源码里一个 statusLog 都没有", () => {
+    const src = read("apps/api/src/modules/shipments/parent-status.ts");
+    const body = src.slice(src.indexOf("export async function resyncParentStatusAfterPieceEdit"));
+    assert.ok(body.length > 100, "找不到函数");
+    assert.doesNotMatch(body, /statusLog/);
+  });
+
+  console.log("\n【3 三处接线】");
+  /** 截出一个接口的处理函数（从注册那一行到下一个 app.xxx(" 注册） */
+  const handler = (rel: string, route: string) => {
+    const src = read(rel);
+    const i = src.indexOf(`app.post("${route}"`);
+    assert.ok(i >= 0, `${rel} 里找不到 ${route}`);
+    const j = src.indexOf("\n  app.", i + 10);
+    return src.slice(i, j > 0 ? j : undefined);
+  };
+  await check("3a 编辑运单（/admin/orders/update）：写完原单（packageCount: parentPackageCount）之后调，拿锁里读的「改之前」箱数和写进去的剩余箱数", () => {
+    const h = handler("apps/api/src/modules/admin/routes.ts", "/admin/orders/update");
+    const write = h.indexOf("packageCount: parentPackageCount,");
+    const callAt = h.indexOf("resyncParentStatusAfterPieceEdit(tx,");
+    assert.ok(write > 0 && callAt > write, "要在写原单之后调");
+    assert.match(h.slice(callAt, callAt + 400), /beforePackageCount: p\.packageCount,\s*afterPackageCount: parentPackageCount/);
+    assert.match(h, /select: \{ id: true, trackingNo: true, packageCount: true,/, "锁里重读原单时要把箱数一起读出来");
+  });
+  await check("3b 管理员旧编辑框（patch-shipment-bundle）：写完运单之后调；只管原单（parentTrackingNo 为空）、名下有子单", () => {
+    const h = handler("apps/api/src/modules/orders/routes.ts", "/staff/orders/patch-shipment-bundle");
+    const write = h.indexOf("await tx.shipment.update({\n        where: { id: shipmentId },");
+    const callAt = h.indexOf("resyncParentStatusAfterPieceEdit(tx,");
+    assert.ok(write > 0 && callAt > write, "要在写运单之后调");
+    assert.match(h.slice(callAt - 200, callAt), /if \(!lockedShipment\.parentTrackingNo && loadedForOrder\._count > 0\)/);
+    assert.match(h.slice(callAt, callAt + 300), /beforePackageCount: lockedShipment\.packageCount,\s*afterPackageCount: packageCount/);
+  });
+  await check("3c 预报单收货（/staff/prealerts/receive）：写完运单和收货那条轨迹之后调；拆过柜的才调", () => {
+    const h = handler("apps/api/src/modules/orders/routes.ts", "/staff/prealerts/receive");
+    const write = h.indexOf("await tx.shipment.update({ where: { id: shipment.id }, data: sUpdate });");
+    const callAt = h.indexOf("resyncParentStatusAfterPieceEdit(tx,");
+    assert.ok(write > 0 && callAt > write, "要在写运单之后调");
+    assert.match(h.slice(callAt - 200, callAt), /if \(loadedChildren > 0 && lockedParentNo\)/);
+    assert.match(h.slice(callAt, callAt + 300), /beforePackageCount: lockedParentPkg,\s*afterPackageCount: sUpdate\.packageCount/);
+  });
+  await check("3d 三处都在事务里（拿的是 tx，不是 prisma）", () => {
+    for (const rel of ["apps/api/src/modules/admin/routes.ts", "apps/api/src/modules/orders/routes.ts"]) {
+      assert.doesNotMatch(read(rel), /resyncParentStatusAfterPieceEdit\(prisma/, rel);
+    }
+    const all = read("apps/api/src/modules/admin/routes.ts") + read("apps/api/src/modules/orders/routes.ts");
+    assert.equal((all.match(/resyncParentStatusAfterPieceEdit\(tx,/g) ?? []).length, 3, "正好三处");
+  });
+
+  console.log("\n【4 CI】");
+  await check("4 package.json、ci.yml 都挂上了（不连库的在构建组、连库的在 test-db 组）", () => {
+    const pkg = JSON.parse(read("package.json"));
+    assert.equal(pkg.scripts["test:parent-status-on-edit"], "tsx scripts/test-parent-status-on-edit.ts");
+    assert.equal(pkg.scripts["test:parent-status-on-edit-db"], "tsx scripts/test-parent-status-on-edit-db.ts");
+    const ci = read(".github/workflows/ci.yml");
+    assert.match(ci, /run: npm run test:parent-status-on-edit\n/);
+    assert.match(ci, /run: bash \.github\/scripts\/run-db-test\.sh test:parent-status-on-edit-db\n/);
+  });
+
+  console.log(`\n共 ${ran} 项，失败 ${failures.length} 项`);
+  if (failures.length) { console.log("失败：\n  " + failures.join("\n  ")); process.exitCode = 1; }
+}
+
+main().catch((e) => { console.error(e); process.exitCode = 1; });

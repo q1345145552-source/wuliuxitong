@@ -5,6 +5,7 @@ import { guardLoadedModeEdit } from "../containers/loading-mode";
 import { DECIMAL_10_2, DECIMAL_10_3, DECIMAL_12_2, requireDecimal } from "../core/decimal-guard";
 import { PG_INT_MAX, parseNumericStrict, requireNonNegativeInt, requirePositiveInt } from "../core/int-guard";
 import { ShipmentsNotFoundError, lockShipmentsChildrenFirst } from "../shipments/lock-shipments";
+import { resyncParentStatusAfterPieceEdit } from "../shipments/parent-status";
 import { validateProductRows, validateOrderLevelQuantity } from "./product-row-guard";
 import crypto from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -886,14 +887,20 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       let loadedChildren = 0;
       /** 提醒框上写的是哪一票（锁内重读的运单号） */
       let receiveLabel: string | undefined;
+      /** 锁内读的原单号、收货前原单剩几箱：收货写完以后重算原单状态用（2026-12-27，计划书 #1） */
+      let lockedParentNo: string | undefined;
+      let lockedParentPkg: number | null = null;
       if (shipment) {
         await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${shipment.id} FOR UPDATE`;
         const s2 = await tx.shipment.findUnique({
           where: { id: shipment.id },
-          select: { currentStatus: true, trackingNo: true, transportMode: true, order: { select: { transportMode: true } } },
+          // packageCount：收货写完以后重算原单状态要用「改之前」的箱数（2026-12-27，计划书 #1）
+          select: { currentStatus: true, trackingNo: true, transportMode: true, packageCount: true, order: { select: { transportMode: true } } },
         });
         freshShipmentStatus = s2?.currentStatus ?? shipment.currentStatus;
         receiveLabel = s2?.trackingNo ?? undefined;
+        lockedParentNo = s2?.trackingNo ?? undefined;
+        lockedParentPkg = s2?.packageCount ?? null;
         /* 2026-10-06「待入库」的单不从这里收货：它是到货通知转过来的、底稿在到货通知（审查抓到这是第四个能改它的口子）。
            用锁内重读的状态判断（CLAUDE.md 第 28 条）。 */
         if (isOriginTransferStatus(freshShipmentStatus)) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
@@ -1057,6 +1064,16 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
             changedAt: now,
           },
         });
+        /* 收货改了原单剩几箱（拆过柜的：实收 − 已装走）：原单状态照装柜 / 卸柜的规矩重算（2026-12-27，计划书 #1；
+           老板「改吧，不推送」—— 只改状态，不另写轨迹、不推送；上面那条「已入库」是收货本来就写的）。原单在上面已经锁住 */
+        if (loadedChildren > 0 && lockedParentNo) {
+          await resyncParentStatusAfterPieceEdit(tx, {
+            parentTrackingNo: lockedParentNo,
+            companyId: auth.companyId,
+            beforePackageCount: lockedParentPkg,
+            afterPackageCount: sUpdate.packageCount,
+          });
+        }
       }
     });
 
@@ -2310,7 +2327,8 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
       // trackingNo 可能已被并发编辑改掉，查子单合计要用锁内的值
       const lockedShipment = await tx.shipment.findFirst({
         where: { id: shipmentId, companyId: auth.companyId },
-        select: { currentStatus: true, trackingNo: true, transportMode: true, order: { select: { transportMode: true } } },
+        // packageCount、parentTrackingNo：写完以后重算原单状态要用「改之前」的箱数、要知道它是不是原单（2026-12-27，计划书 #1）
+        select: { currentStatus: true, trackingNo: true, transportMode: true, packageCount: true, parentTrackingNo: true, order: { select: { transportMode: true } } },
       });
       if (isOriginTransferStatus(lockedShipment?.currentStatus)) throw new BusinessError(TRANSFER_LOCKED_MESSAGE);
       if (!lockedShipment) {
@@ -2473,6 +2491,16 @@ export function registerOrderRoutes(app: MinimalHttpApp): void {
           remark: body.remark !== undefined ? body.remark?.trim() || null : undefined,
         },
       });
+      /* 改了原单剩几箱：原单状态照装柜 / 卸柜的规矩重算（2026-12-27，计划书 #1；老板「改吧，不推送」—— 只改状态，不写轨迹、不推送）。
+         只管原单（这个框能打开子单，子单的箱数不影响原单状态）；拆过柜的原单上面已经拦了改号，号就是锁里那个。原单在上面已经锁住 */
+      if (!lockedShipment.parentTrackingNo && loadedForOrder._count > 0) {
+        await resyncParentStatusAfterPieceEdit(tx, {
+          parentTrackingNo: lockedShipment.trackingNo,
+          companyId: auth.companyId,
+          beforePackageCount: lockedShipment.packageCount,
+          afterPackageCount: packageCount,
+        });
+      }
     });
     /* 到货通知转出来的单改了号：那条到货通知跟着改（F06，2026-10-08）。
        事务提交后单独一句、出错只记日志（不放进上面的事务：锁序会反，理由见 follow-tracking-no.ts） */
