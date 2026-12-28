@@ -98,15 +98,11 @@ export function convertedDraftIssue(d: ArrivalNoticeDraft): string | null {
   return null;
 }
 
-/** 国内单号比较用：空着和「货拉拉」是一回事（保存时空着也写「货拉拉」，见下面 buildAdminOrderPatch）。
-    打开时框里照写「货拉拉」（draft.ts convertedDraftOf，2026-12-28），员工把它删空再存，存进去还是「货拉拉」，不算改过、不发产品行 */
-const domesticKey = (s: string | undefined | null) => (t(s) === BLANK_DOMESTIC_PLACEHOLDER ? "" : t(s));
-
 /** 产品行比较用的样子（含原来的行号 id；空白的款不算） */
 function productsKey(d: ArrivalNoticeDraft): string {
   return JSON.stringify(filledProducts(d).map((p) => [
     p.orderProductId ?? null, t(p.itemName), t(p.packageCount), t(p.lengthCm), t(p.widthCm), t(p.heightCm),
-    t(p.productQuantity), t(p.weightKg), p.cargoType, domesticKey(p.domesticTrackingNo),
+    t(p.productQuantity), t(p.weightKg), p.cargoType, t(p.domesticTrackingNo),
   ]));
 }
 

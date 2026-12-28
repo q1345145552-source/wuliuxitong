@@ -181,7 +181,14 @@ async function main() {
   mount();
   assert.equal(input("国内快递单号").props.value, "");
   assert.equal(input("国内快递单号").props.placeholder, undefined, "新登记也不灰字提示");
-  console.log("✅ E5 没转的修改、新登记：国内快递单号空着就是空着（不补「货拉拉」、不灰字提示），填了「货拉拉」照原样存");
+  // 转待入库的（dsh 第 1 轮建议）：草稿是到货通知自己那份，跟没转的一样
+  hooks = []; effects = []; saved = false; submitted = null;
+  props = { ...props, editor: { mode: "edit", item: { id: "zz-inbound", clientId: null, trackingNo: "YW1", products: [product()], weightKg: 300, volumeM3: 0.065, images: [], notifiedAt: null, convertedTo: "inbound" } } };
+  flush();
+  assert.match(text(tree), /已经转成「待入库」运单/);
+  assert.equal(input("国内快递单号").props.value, "", "转待入库的：空着就是空着");
+  assert.equal(input("国内快递单号").props.placeholder, undefined, "转待入库的也不灰字提示");
+  console.log("✅ E5 没转的修改、新登记、转待入库：国内快递单号空着就是空着（不补「货拉拉」、不灰字提示），填了「货拉拉」照原样存");
   process.exit(0);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

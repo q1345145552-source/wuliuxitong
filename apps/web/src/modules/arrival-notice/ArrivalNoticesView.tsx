@@ -1076,7 +1076,9 @@ function NoticeEditor(props: {
                 </label>
                 <label className="an-prod-wide">
                   <span>国内快递单号</span>
-                  {/* 已转正式运单：空着存的就是「货拉拉」，框里删空时也灰字提示（同「运单管理」编辑框；打开时照写见 draft.ts convertedDraftOf）。
+                  {/* 已转正式运单（2026-12-28 老板发视频：填了「货拉拉」存完再点修改是空的，像没存上）：运单上没国内单号时存的就是「货拉拉」，
+                      后端 converted-detail 回给页面时当没填（空），所以空着时灰字提示「货拉拉」，跟「运单管理」编辑框、创建订单一样。
+                      只加提示、不往草稿里写值：写成真值的话，员工把一款的内容全清空想删掉它时，留下的「货拉拉」让这款不算空行，被拦「品名、件数不能空」（Codex 第 1 轮）。
                       没转的不提示：到货通知自己存的是填了什么就是什么，空着时卡片和给客户的文案里不写这一行，提示「货拉拉」会让人以为已经填了 */}
                   <input disabled={saving} value={p.domesticTrackingNo} onChange={(e) => setProduct(p.key, "domesticTrackingNo", e.target.value)} placeholder={converted ? BLANK_DOMESTIC_PLACEHOLDER : undefined} />
                 </label>
