@@ -14,7 +14,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import { buildAdminOrderPatch, convertedDraftIssue, convertedTotals, sameConvertedDraft } from "../apps/web/src/modules/arrival-notice/converted-edit";
-import { convertedDraftOf } from "../apps/web/src/modules/arrival-notice/draft";
+import { convertedDraftOf, draftOf } from "../apps/web/src/modules/arrival-notice/draft";
 
 let failures = 0;
 async function check(name: string, fn: () => void | Promise<void>): Promise<void> {
@@ -277,6 +277,46 @@ async function main(): Promise<void> {
     assert.equal(only.patch.expectedOrderUpdatedAt, undefined);
   });
 
+  /* F10～F12（2026-12-28 老板发视频：已转运单的在到货通知里填「货拉拉」，存完再点「修改」是空的，像没存上）：
+     运单上没国内单号时存的就是「货拉拉」，后端 converted-detail 把它当没填（null）回给页面 —— 现在打开时照写「货拉拉」（同「运单管理」编辑框），
+     比较 / 发请求时「货拉拉」和空着算一回事，存进去的结果跟原来一模一样 */
+  await check("F10 打开时国内单号空着的款照写「货拉拉」（同「运单管理」编辑框）；有真号的照写；整款都空的不补；没有产品行的老单那一款也补；没转的那份（draftOf）不补", () => {
+    const base = convertedDraftOf(makeDetail());
+    assert.deepEqual(base.products.map((p) => p.domesticTrackingNo), ["S665", "货拉拉"]);
+    const blankRow = { itemName: null, packageCount: null, lengthCm: null, widthCm: null, heightCm: null, weightKg: null, productQuantity: null, cargoType: "normal", domesticTrackingNo: null };
+    const withBlank = convertedDraftOf(makeDetail({}, [P1, blankRow], ["op1", "op3"]));
+    assert.deepEqual(withBlank.products.map((p) => p.domesticTrackingNo), ["S665", ""], "整款都空的不补（补了就不算空的了）");
+    assert.equal(convertedDraftIssue(withBlank), null, "空的那款照旧不查品名件数");
+    assert.equal(buildAdminOrderPatch("ship1", withBlank, withBlank).patch.products, undefined, "没动产品行就不发（总数跟夹具里两款的总数对不上会发总数，那是夹具的事）");
+    const legacy = convertedDraftOf(makeDetail({}, [{ ...P2 }], []));
+    assert.deepEqual(legacy.products.map((p) => [p.orderProductId ?? null, p.domesticTrackingNo]), [[null, "货拉拉"]]);
+    assert.deepEqual(draftOf(makeDetail().item).products.map((p) => p.domesticTrackingNo), ["S665", ""], "没转的（到货通知自己那份）空着就是空着");
+  });
+
+  await check("F11 「货拉拉」和空着算一回事：什么都没改不发；把「货拉拉」删空 / 带空格都不发产品行；填了真号才发（别的款照发「货拉拉」）；真号改成「货拉拉」或删空 → 发「货拉拉」", () => {
+    const base = convertedDraftOf(makeDetail());
+    const setNo = (i: number, v: string) => ({ ...base, products: base.products.map((p, j) => (j === i ? { ...p, domesticTrackingNo: v } : p)) });
+    assert.equal(buildAdminOrderPatch("ship1", base, base).changed, false);
+    for (const v of ["", "  ", " 货拉拉 "]) {
+      const r = buildAdminOrderPatch("ship1", base, setNo(1, v));
+      assert.equal(r.changed, false, `「货拉拉」改成「${v}」：${JSON.stringify(r.patch)}`);
+      assert.equal(r.patch.products, undefined);
+    }
+    const real = buildAdminOrderPatch("ship1", base, setNo(1, "SF999"));
+    assert.deepEqual(real.patch.products!.map((p) => [p.id, p.domesticTrackingNo]), [["op1", "S665"], ["op2", "SF999"]]);
+    for (const v of ["货拉拉", ""]) {
+      const back = buildAdminOrderPatch("ship1", base, setNo(0, v));
+      assert.deepEqual(back.patch.products!.map((p) => [p.id, p.domesticTrackingNo]), [["op1", "货拉拉"], ["op2", "货拉拉"]], `真号改成「${v}」`);
+    }
+  });
+
+  await check("F12 「有没有人改过」：打开时那份和保存前重读的那份都照写「货拉拉」，算一样（不误报「刚刚被别人改过」）；运单上空号是空串也一样；别人填了真号算改过", () => {
+    const a = convertedDraftOf(makeDetail());
+    assert.equal(sameConvertedDraft(a, convertedDraftOf(makeDetail())), true);
+    assert.equal(sameConvertedDraft(a, convertedDraftOf(makeDetail({}, [P1, { ...P2, domesticTrackingNo: "" }]))), true);
+    assert.equal(sameConvertedDraft(a, convertedDraftOf(makeDetail({}, [P1, { ...P2, domesticTrackingNo: "YT1" }]))), false);
+  });
+
   /* ───────────── 二、弹窗 ───────────── */
   await check("B1 打开：写明改的是运单；照片只读（没有删除 / 加照片）；总数框不只读、没有「按产品行算的」", () => {
     mountConverted(makeDetail());
@@ -385,6 +425,27 @@ async function main(): Promise<void> {
     assert.match(savedMessage ?? "", /运单已经改好了，但到货通知这张卡片没刷新成新的/);
     assert.equal(await run(null, true), "wh_yiwu_01", "刷新失败、没改仓：还是原来的仓");
     assert.equal(await run("wh_guangzhou_01", false), "wh_yiwu_01", "刷新成功：按后端回来的那份（桩回的是义乌）");
+  });
+
+  await check("B15 修改框（2026-12-28）：运单上没国内单号的款框里照写「货拉拉」、删空时灰字提示「货拉拉」（同「运单管理」）；删空再存不碰运单；填真号才发；新加一款空着也灰字提示", async () => {
+    const boxes = () => nodes((n) => n.type === "label" && text(n).startsWith("国内快递单号")).map((l) => nodes((n) => n.type === "input", l)[0]);
+    mountConverted(makeDetail());
+    assert.deepEqual(boxes().map((i) => i.props.value), ["S665", "货拉拉"]);
+    assert.ok(boxes().every((i) => i.props.placeholder === "货拉拉"), "已转正式运单：灰字提示「货拉拉」");
+    boxes()[1].props.onChange({ target: { value: "" } }); flush();
+    assert.equal(boxes()[1].props.value, "");
+    await save();
+    assert.deepEqual(calls, ["fetch", "refresh"], `删空再存：存进去还是「货拉拉」，不调改单（${calls.join(",")}）`);
+    assert.equal(errorText(), "");
+    assert.match(savedMessage ?? "", /已保存/);
+    mountConverted(makeDetail());
+    boxes()[1].props.onChange({ target: { value: "SF999" } }); flush();
+    await save();
+    assert.deepEqual(calls, ["fetch", "update", "refresh"], calls.join(","));
+    assert.deepEqual(patches[0].products.map((p: any) => [p.id, p.domesticTrackingNo]), [["op1", "S665"], ["op2", "SF999"]]);
+    mountConverted(makeDetail());
+    nodes((n) => n.type === "button" && text(n) === "＋ 加一款")[0].props.onClick(); flush();
+    assert.deepEqual(boxes().map((i) => [i.props.value, i.props.placeholder]), [["S665", "货拉拉"], ["货拉拉", "货拉拉"], ["", "货拉拉"]]);
   });
 
   await check("B7 必填项清空了：当场拦，一个接口都不调", async () => {

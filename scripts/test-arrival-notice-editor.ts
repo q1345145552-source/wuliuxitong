@@ -167,6 +167,21 @@ async function main() {
   pickMark("ZZNOPE");
   assert.deepEqual(warns(), ["系统里没有这个唛头，要选下拉里已有的"]);
   console.log("✅ E4 封禁的唛头：换成它提示存不上、原来就是它没转提示转不了、已经转了不提示；带空格的按「没有这个唛头」（跟后端一致）；原来那个留在下拉里；真没有的照旧说没有（客户全被封了也一样）");
+
+  // E5（2026-12-28）：只有「已转正式运单」那种修改才把空着的国内单号照写「货拉拉」、灰字提示「货拉拉」（test-arrival-notice-converted-edit F10 / B15）。
+  // 没转的修改、新登记不动：到货通知自己存的那份填什么是什么，空着就是空着（空着时卡片和给客户的文案不写这一行），填了「货拉拉」照原样存
+  mount([product(), product({ itemName: "鞋", domesticTrackingNo: "货拉拉" })]);
+  const domesticInputs = () => nodes((n) => n.type === "label" && text(n).startsWith("国内快递单号")).map((l) => nodes((n) => n.type === "input", l)[0]);
+  assert.deepEqual(domesticInputs().map((i) => i.props.value), ["", "货拉拉"], "没转的：空着的不补，填了「货拉拉」的照写");
+  assert.ok(domesticInputs().every((i) => i.props.placeholder === undefined), "没转的不灰字提示「货拉拉」");
+  domesticInputs()[0].props.onChange({ target: { value: "货拉拉" } }); flush();
+  await nodes((n) => n.type === "button" && text(n) === "保存")[0].props.onClick(); await settleSave();
+  assert.equal(saved, true, text(tree));
+  assert.deepEqual(submitted.products.map((p: any) => p.domesticTrackingNo), ["货拉拉", "货拉拉"], "到货通知自己的保存：填「货拉拉」就存「货拉拉」");
+  mount();
+  assert.equal(input("国内快递单号").props.value, "");
+  assert.equal(input("国内快递单号").props.placeholder, undefined, "新登记也不灰字提示");
+  console.log("✅ E5 没转的修改、新登记：国内快递单号空着就是空着（不补「货拉拉」、不灰字提示），填了「货拉拉」照原样存");
   process.exit(0);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

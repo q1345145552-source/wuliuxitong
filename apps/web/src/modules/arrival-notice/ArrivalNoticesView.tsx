@@ -45,7 +45,7 @@ import {
   type ConvertedNoticeDetail,
   type PrealertMatch,
 } from "../../services/arrival-notice-api";
-import { buildAdminOrderPatch, convertedDraftIssue, convertedTotals, remarkChanged, sameConvertedDraft } from "./converted-edit";
+import { BLANK_DOMESTIC_PLACEHOLDER, buildAdminOrderPatch, convertedDraftIssue, convertedTotals, remarkChanged, sameConvertedDraft } from "./converted-edit";
 import { cargoTypeOf, convertedDraftOf, draftOf, emptyProduct } from "./draft";
 import { buildArrivalNoticeText } from "./notice-text";
 import { missingForFormal } from "./missing";
@@ -1076,7 +1076,9 @@ function NoticeEditor(props: {
                 </label>
                 <label className="an-prod-wide">
                   <span>国内快递单号</span>
-                  <input disabled={saving} value={p.domesticTrackingNo} onChange={(e) => setProduct(p.key, "domesticTrackingNo", e.target.value)} />
+                  {/* 已转正式运单：空着存的就是「货拉拉」，框里删空时也灰字提示（同「运单管理」编辑框；打开时照写见 draft.ts convertedDraftOf）。
+                      没转的不提示：到货通知自己存的是填了什么就是什么，空着时卡片和给客户的文案里不写这一行，提示「货拉拉」会让人以为已经填了 */}
+                  <input disabled={saving} value={p.domesticTrackingNo} onChange={(e) => setProduct(p.key, "domesticTrackingNo", e.target.value)} placeholder={converted ? BLANK_DOMESTIC_PLACEHOLDER : undefined} />
                 </label>
               </div>
               <div className="an-prod-extra">
