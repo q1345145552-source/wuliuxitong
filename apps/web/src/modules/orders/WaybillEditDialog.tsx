@@ -9,7 +9,7 @@
  *
  * 行为跟搬之前一样（这些都是前面多轮审查定下的）：
  * - 打开那一刻记下表单、产品行和订单版本（orderUpdatedAt）；保存只发改过的项，每次都带版本，后端锁里核对，别人先存了就 409；
- * - 存完不关，「打开时的样子」换成刚存的这一份 + 返回的新版本；
+ * - 存完不关，结果写在保存按钮旁，「打开时的样子」换成刚存的这一份 + 返回的新版本；
  * - 第几次打开 / 关上由页面管（sessionRef：打开、取消、点 ✕、离开那一页都 +1）；存的过程中关了 / 换了别的单，
  *   报错不写进弹窗、走提示条「之前那张单没存上」，成功也说「之前那张单：」；
  * - 页面切到别的栏目时弹窗不挂（visible=false 时不画），但这个组件还在，填的内容留着，回来照样在。
@@ -76,13 +76,19 @@ export default function WaybillEditDialog(props: {
   const [products, setProducts] = useState<WaybillEditProduct[]>(opened.products);
   const [snapshot, setSnapshot] = useState<WaybillEditSnapshot | null>(opened.snapshot);
   const [message, setMessage] = useState("");
+  // busy 是整个页面共用的，不能拿它判断这张单是否正在保存。
+  const [submitting, setSubmitting] = useState(false);
+  const [receipt, setReceipt] = useState<{
+    form: WaybillEditForm; products: WaybillEditProduct[]; detail: string;
+  } | null>(null);
   /* 编辑弹窗里实时提示「总重量/总体积保存时听谁的」（2026-08-31，排查报告第22条）。
      跟保存用的是同一个 decideEditTotals，界面上说的和实际存的不会两张皮。 */
   const totalsPreview = useMemo(() => decideEditTotals(products, form.weightKg, form.volumeM3), [products, form.weightKg, form.volumeM3]);
 
   /** 保存（原 admin/page.tsx 的 submitOrderEdit） */
   const submit = async () => {
-    if (busy) return;
+    if (busy || submitting) return;
+    setReceipt(null);
     const saveOrderId = initial.orderId ?? initial.id;
     if (!saveOrderId) {
       setMessage("请先选择要编辑的订单。");
@@ -121,6 +127,7 @@ export default function WaybillEditDialog(props: {
     // （2026-08-31，排查报告第22条：原来任何一行填了尺寸就静默扔掉手填值）
     const { finalVolume, finalWeight, notes: totalsNotes } = decideEditTotals(activeProducts, form.weightKg, form.volumeM3);
 
+    setSubmitting(true);
     const sessionAtSubmit = sessionRef.current;
 
     setBusy(true);
@@ -193,13 +200,19 @@ export default function WaybillEditDialog(props: {
          别人这期间改的同一字段被盖回去；产品行也一直算「改过」、每次整组发。
          只在还是同一个弹窗时换（存的过程中关掉又开了别的单，那边已经有自己的基线） */
       setSnapshot((prev) => (prev && prev === snapAtSubmit ? { form: submittedForm, productsJson: submittedProductsJson, orderUpdatedAt: saved.updatedAt } : prev));
-      // 手填值和自动计算冲突时明说哪边生效了，不再静默（排查报告第22条）
-      // 存的过程中已经关了 / 换了别的单：提示里写明是之前那张（Codex 第 3、4 轮）
-      const whose = sessionRef.current === sessionAtSubmit ? "" : "之前那张单：";
-      const savedText = `${whose}${totalsNotes.length > 0 ? `订单信息已更新。${totalsNotes.join("；")}` : "订单信息已更新"}`;
-      onToast(savedText);
-      // 已经存上了：接着刷新列表失败不能落进下面的「保存失败」（dsh 第 5 轮）；10 秒后会自动再刷。合计听谁的那句照样留着（dsh 第 6 轮）
-      await reloadList().catch(() => onToast(`${savedText}（列表这次没刷新上，稍后会自动刷新）`));
+      // 页面提示条会被全屏弹窗盖住。结果只在原弹窗中显示；若已离开，才交回页面提示。
+      const reportSaved = (warning = "") => {
+        const detail = (totalsNotes.length ? `。${totalsNotes.join("；")}` : "") + warning;
+        if (sessionRef.current === sessionAtSubmit) setReceipt({ form, products, detail });
+        else onToast(`之前那张单：订单信息已更新${detail}`);
+      };
+      reportSaved();
+      // 列表刷新失败不是保存失败；此时也可能已经切换了单子，重新判断提示去向。
+      try {
+        await reloadList();
+      } catch {
+        reportSaved("（列表这次没刷新上，稍后会自动刷新）");
+      }
     } catch (error) {
       const text = error instanceof Error ? error.message : "保存失败";
       // 还是同一次打开的弹窗才写进弹窗；已经关了 / 换了别的单，用提示条说「之前那张没存上」（Codex 第 3、4 轮）
@@ -208,11 +221,16 @@ export default function WaybillEditDialog(props: {
       // 被别人抢先存了：顺手把列表刷新，关掉重开就是最新的（不等 10 秒那次自动刷新）
       if (/刚刚被别人改过/.test(text)) reloadList().catch(() => {});
     } finally {
+      setSubmitting(false);
       setBusy(false);
     }
   };
 
   if (!visible) return null;
+  // 所有编辑（含增删产品、选择唛头）都会生成新的表单对象或产品数组。
+  // 对照点保存时的引用，避免把请求途中或成功后接着填的内容也标成已保存。
+  const editedSinceSubmit = receipt && (receipt.form !== form || receipt.products !== products);
+  const saving = submitting && !receipt;
   const setProduct = (i: number, key: keyof WaybillEditProduct, value: string) => {
     const n = [...products];
     n[i] = { ...n[i], [key]: value };
@@ -304,14 +322,27 @@ export default function WaybillEditDialog(props: {
           <input value={form.remark} onChange={(e) => setForm((v) => ({ ...v, remark: e.target.value }))} placeholder="备注（可选）" style={{ ...field, width: "100%", fontSize: 13 }} />
         </div>
 
-        {/* 保存失败 / 没填全的提示原来只写在页面最底下，被这个全屏弹窗挡住，点保存像没反应。
-            拆过柜的单填了比已装走还少的数会被后端拒绝（2026-09-28 审查修复 #1），那句话必须让人看见 */}
-        {message ? (
-          <p role="alert" style={{ margin: "0 0 8px", color: "var(--c-red-deep)" /* 这里只会是没填全 / 保存失败（成功走提示条），一律红字；原来只认「失败」，「请填写运单号。」成了绿字（dsh 第 9 轮） */ }}>{message}</p>
-        ) : null}
-        <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" onClick={() => void submit()} disabled={busy} style={{ border: "none", borderRadius: 6, padding: "9px 18px", color: "var(--white)", background: "var(--c-navy)", cursor: "pointer", fontWeight: 600 }}>保存</button>
-          <button type="button" onClick={onClose} style={{ border: "1px solid #d8d6d1", borderRadius: 6, padding: "9px 18px", background: "var(--white)", cursor: "pointer", color: "#14171D" }}>取消</button>
+        {/* 产品表格可能比屏幕宽。提示按弹窗宽度换行，留出 detail-body 两侧各 24px。 */}
+        <div style={{ maxWidth: "calc(100vw - 48px)" }}>
+          {/* 拆过柜的单填了比已装走还少的数会被后端拒绝；校验和保存错误都在框内用红字提示，与成功回执分开。 */}
+          {message ? (
+            <p role="alert" style={{ margin: "0 0 8px", color: "var(--c-red-deep)" }}>{message}</p>
+          ) : null}
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
+            <button
+              type="button" onClick={() => void submit()} disabled={busy || submitting} aria-busy={saving}
+              style={{ minWidth: "calc(4em + 36px)", border: "none", borderRadius: 6, padding: "9px 18px", color: "var(--white)", background: "var(--c-navy)", cursor: saving ? "wait" : "pointer", fontWeight: 600 }}
+            >
+              {saving ? "保存中…" : "保存"}
+            </button>
+            <button type="button" onClick={onClose} style={{ border: "1px solid #d8d6d1", borderRadius: 6, padding: "9px 18px", background: "var(--white)", cursor: "pointer", color: "#14171D" }}>取消</button>
+            <span
+              role="status" aria-atomic="true"
+              style={{ flex: "1 1 5em", minWidth: 0, paddingTop: 9, fontSize: 14, lineHeight: 1.4, fontWeight: 600, color: editedSinceSubmit ? "var(--c-amber-deep)" : "var(--c-green-deep)" }}
+            >
+              {receipt && (editedSinceSubmit ? "上次提交已保存，后续修改请再保存" : "保存成功") + receipt.detail}
+            </span>
+          </div>
         </div>
       </div>
     </DetailModal>

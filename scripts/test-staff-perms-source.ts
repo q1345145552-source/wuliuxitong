@@ -276,6 +276,69 @@ async function main(): Promise<void> {
     assert.equal(remark().props.value, "填到一半");
   });
 
+  await check("E2b 共用编辑框：进度、成功和失败在弹窗里，保存期间和之后继续改都不能误报已保存", async () => {
+    const calls: Array<{ payload: Row; resolve: (v: Row) => void; reject: (e: Error) => void }> = [];
+    const Dlg = load("apps/web/src/modules/orders/WaybillEditDialog.tsx", {
+      "../layout/DetailModal": DetailModalStub,
+      "../layout/MarkPicker": { __esModule: true, default: () => null },
+      "../../services/business-api": {
+        updateAdminOrder: (payload: Row) => new Promise<Row>((resolve, reject) => calls.push({ payload, resolve, reject })),
+      },
+    });
+    const order = { id: "s1", orderId: "o1", trackingNo: "ZZ-1", orderUpdatedAt: "V0", products: [{ id: "p1", itemName: "鞋", packageCount: 1 }] };
+    const st = { hooks: [] as any[], effects: [] as Array<() => unknown> };
+    const props = {
+      initial: order, current: order, visible: true, clientList: [], sessionRef: { current: 1 },
+      busy: false, setBusy(b: boolean) { props.busy = b; }, onToast() {}, reloadList: async () => {},
+    };
+    const draw = () => renderModal({ type: Dlg.default, props }, st);
+    const save = () => nodes(n => n.type === "button" && text(n).startsWith("保存"), draw())[0];
+    const status = () => nodes(n => n.props.role === "status", draw()).map(text).join("");
+    const edit = (label: string, value: string) => nodes(n => n.props["aria-label"] === label, draw())[0].props.onChange({ target: { value } });
+    const tick = () => new Promise<void>(r => setImmediate(r));
+
+    props.busy = true;
+    assert.equal(text(save()), "保存", "页面忙不等于正在保存这张运单");
+    props.busy = false;
+    edit("第1行 品名", "鞋子");
+    save().props.onClick();
+    assert.equal(text(save()), "保存中…");
+    assert.equal(save().props.disabled, true);
+    save().props.onClick();
+    assert.equal(calls.length, 1, "重复点击发了第二次请求");
+    calls[0].resolve({ updatedAt: "V1" });
+    await tick();
+    assert.match(status(), /^保存成功/);
+    assert.equal(save().props.disabled, false);
+    edit("第1行 品名", "帽子");
+    assert.doesNotMatch(status(), /保存成功/);
+    save().props.onClick();
+    edit("运单号", "ZZ-2");
+    calls[1].resolve({ updatedAt: "V2" });
+    await tick();
+    assert.doesNotMatch(status(), /保存成功/);
+    assert.match(status(), /请.*保存/);
+    save().props.onClick();
+    assert.equal(calls[2].payload.expectedOrderUpdatedAt, "V2");
+    assert.equal(calls[2].payload.trackingNo, "ZZ-2");
+    calls[2].reject(new Error("模拟保存失败"));
+    await tick();
+    assert.equal(status(), "");
+    assert.match(text(draw()), /保存失败：模拟保存失败/);
+    assert.equal(save().props.disabled, false);
+    props.reloadList = async () => { throw new Error("断网"); };
+    save().props.onClick();
+    calls[3].resolve({ updatedAt: "V3" });
+    await tick();
+    assert.match(status(), /^保存成功.*列表这次没刷新上/);
+    assert.doesNotMatch(text(draw()), /保存失败/);
+    edit("第1行 箱数", "0");
+    save().props.onClick();
+    assert.match(text(draw()), /箱数必须填正整数/);
+    assert.equal(status(), "");
+    assert.equal(calls.length, 4);
+  });
+
   await check("E3 员工页：「运单详情」给「编辑运单」（有订单、不是待入库、不在转出中）→ 关详情、开编辑框；开 / 关 / ✕ / 离开运单管理都 +1（真跑）；编辑框拿员工页那份客户名单和忙 / 提示条 / 刷新", () => {
     const staffFile = "apps/web/src/app/staff/page.tsx";
     const src = read(staffFile);

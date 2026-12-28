@@ -234,7 +234,7 @@ check("S7 超管「运单管理」改单：打开时记订单版本；每次保�
   assert.match(src, /\}, \[editingOrderId, orderList, editingOrderMeta\]\);/, "editingOrderRow 要跟着 orderList 变（别人改了这张，标题 / 产品图跟着变）");
   assert.match(src, /\{ label: "编辑", onClick: \(id\) => \{ const o = pagedOrders\.find\(\(x\) => x\.id === id\); if \(!o\) return; if \(editingOrderId === \(o\.orderId \?\? o\.id\)\) closeEditOrder\(\); else startEditOrder\(o\); \} \}/, "手机「编辑」要跟电脑一样：点正在改的那张 = 关");
   // 存上之后刷新列表失败，不能落进「保存失败」（dsh 第 5 轮；S7b 真跑）
-  assert.match(dlg, /await reloadList\(\)\.catch\(\(\) => onToast\(`\$\{savedText\}（列表这次没刷新上，稍后会自动刷新）`\)\);/);
+  assert.match(dlg, /reportSaved\(\);\s*try \{\s*await reloadList\(\);\s*\} catch \{\s*reportSaved\("（列表这次没刷新上，稍后会自动刷新）"\);/);
   assert.match(src, /sessionRef=\{editSessionRef\}\s*busy=\{loading\}\s*setBusy=\{setLoading\}\s*onClose=\{closeEditOrder\}\s*confirmClose=\{beginCloseEditOrder\}\s*onToast=\{setToast\}\s*reloadList=\{loadOrders\}/, "超管页给编辑框的第几次 / 忙 / 提示条 / 刷新要接对");
   assert.match(dlg, /const sessionAtSubmit = sessionRef\.current;\s*setBusy\(true\);\s*setMessage\(""\);\s*try \{/, "保存前（try 外面）要记下是第几次打开");
   // 后端报的那句跟这里认的一样
@@ -400,6 +400,7 @@ async function main(): Promise<void> {
     const sent: Row[] = [];
     const store: Row = {};
     let duringSave: ((payload: Row) => void) | null = null;
+    let duringReload: (() => void) | undefined;
     let loadFails = false;
     const session = { current: 0 };
     const closeRequested = { current: false };
@@ -408,11 +409,13 @@ async function main(): Promise<void> {
     const save = async (form: Row, products: Row[]) => {
       store.message = "";
       store.toast = "";
+      store.receipt = null;
       await evalTs("module.exports=" + handler + ";", {
         sessionRef: session,
         // 沙箱自带一份 Error，假后端抛的是外面这份：handler 里 `error instanceof Error` 认不出、报错文字被吞成「保存失败」——换成同一份
         Error,
         ...editTotals, ...guard, busy: false, initial: { id: "s1", orderId: "o1" }, form, products, snapshot: store.snapshot,
+        submitting: false, setSubmitting() {}, setReceipt(v: Row | null) { store.receipt = v; },
         setBusy() {}, setMessage(m: string) { store.message = m; }, onToast(t: string) { store.toast = t; },
         setSnapshot(v: any) { store.snapshot = typeof v === "function" ? v(store.snapshot) : v; },
         updateAdminOrder: async (payload: Row) => {
@@ -425,11 +428,12 @@ async function main(): Promise<void> {
           server.version += 1;
           return { orderId: "o1", updatedAt: `V${server.version}` };
         },
-        reloadList: async () => { if (loadFails) throw new Error("列表接口断网了"); return "applied"; },
+        reloadList: async () => { duringReload?.(); if (loadFails) throw new Error("列表接口断网了"); return "applied"; },
       })();
       return sent[sent.length - 1];
     };
     const last = () => sent[sent.length - 1];
+    const lastReceipt = (): Row | null => store.receipt;
 
     // ① 同时改备注和一行产品：带打开时的版本 V0；存完基线 = 这次提交的那份
     open();
@@ -467,6 +471,7 @@ async function main(): Promise<void> {
     const reopened = () => store.snapshot;
     await save({ ...F0, remark: "R9" }, P0.map((p) => ({ ...p })));
     assert.notEqual(reopened().form.remark, "R9", "存的过程中重开了弹窗，新弹窗的基线被这次保存盖了");
+    assert.equal(lastReceipt(), null, "旧请求不能在新弹窗里显示保存成功");
     assert.match(store.toast ?? "", /^之前那张单：订单信息已更新/, "存的过程中换了弹窗，成功提示要写明是之前那张");
 
     // ⑤ 保存还没回来就关了、打开了别的单，这次又被拦下（Codex 第 3 轮）：报错不能写进新弹窗，改用提示条说「之前那张没存上」
@@ -481,10 +486,11 @@ async function main(): Promise<void> {
     server.version += 1;
     await save({ ...F0, remark: "R11" }, P0.map((p) => ({ ...p })));
     assert.match(store.message ?? "", /保存失败：.*刚刚被别人改过/);
-    // 同一个弹窗里存成功：提示照旧
+    // 同一个弹窗里存成功：只在编辑框内显示（具体文字、连续编辑见 staff-perms-source E2b）
     open();
     await save({ ...F0, remark: "R12" }, P0.map((p) => ({ ...p })));
-    assert.match(store.toast ?? "", /^订单信息已更新/);
+    assert.equal(lastReceipt()?.form.remark, "R12");
+    assert.equal(store.toast, "");
     // ⑥ 保存还没回来就点「取消」关了、没打开别的单（第 4 轮两家必须修）：用页面里真的 closeEditOrder 关；被拦的报错走提示条，不写进关掉的弹窗
     const closeEditOrder = evalTs("module.exports=" + sourceNode("apps/web/src/app/admin/page.tsx", (n) => ts.isArrowFunction(n) && ts.isVariableDeclaration(n.parent) && n.parent.name.getText() === "closeEditOrder") + ";", {
       editSessionRef: session, editCloseRequestedRef: closeRequested, setEditingOrderId() {},
@@ -516,13 +522,18 @@ async function main(): Promise<void> {
     loadFails = true;
     await save({ ...F0, remark: "R16" }, P0.map((p) => ({ ...p })));
     assert.equal(store.message, "", `存上了却显示：${store.message}`);
-    assert.equal(store.toast, "订单信息已更新（列表这次没刷新上，稍后会自动刷新）");
+    assert.equal(lastReceipt()?.detail, "（列表这次没刷新上，稍后会自动刷新）");
     assert.equal(store.snapshot.form.remark, "R16", "存上了基线要换成刚存的");
     // 「合计听谁的」那句也得留着（dsh 第 6、7 轮）：产品行尺寸填齐了、又手填了总体积 → 有一句说明
     open();
     await save({ ...F0, remark: "R17", volumeM3: "0.1" }, P0.map((p) => ({ ...p, lengthCm: "10", widthCm: "10", heightCm: "10" })));
-    loadFails = false;
-    assert.match(store.toast ?? "", /^订单信息已更新。产品行尺寸已填齐：总体积按尺寸自动算为 0\.002 m³，手填的 0\.1 不生效（列表这次没刷新上，稍后会自动刷新）$/, `合计说明丢了：${store.toast}`);
+    assert.equal(lastReceipt()?.detail, "。产品行尺寸已填齐：总体积按尺寸自动算为 0.002 m³，手填的 0.1 不生效（列表这次没刷新上，稍后会自动刷新）");
+    // 保存先成功，刷新还没回来就换了弹窗：不能把稍后到的刷新失败提示盖到新单上。
+    open();
+    duringReload = () => { open(); store.receipt = null; };
+    await save({ ...F0, remark: "R18" }, P0.map((p) => ({ ...p })));
+    assert.equal(lastReceipt(), null);
+    assert.equal(store.toast, "之前那张单：订单信息已更新（列表这次没刷新上，稍后会自动刷新）");
   });
 
   await checkAsync("S10 超管列表 / 导出筛选的「国内单号」也认产品行上的号（导出带了，筛选得跟上）；员工那份照旧认", async () => {
