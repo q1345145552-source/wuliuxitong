@@ -29,7 +29,7 @@
 
 ## 改了什么（只改页面一处）
 
-- `apps/web/src/modules/arrival-notice/ArrivalNoticesView.tsx`：国内快递单号框加 `placeholder={converted ? "货拉拉" : undefined}`。
+- `apps/web/src/modules/arrival-notice/ArrivalNoticesView.tsx`：国内快递单号框加 `placeholder={converted ? BLANK_DOMESTIC_PLACEHOLDER : undefined}`（常量就是「货拉拉」）。
   - 只是提示，草稿、比较、保存一个字没动。
   - 常量用 converted-edit.ts 里已有的 BLANK_DOMESTIC_PLACEHOLDER。
 
@@ -48,7 +48,18 @@
     - Codex 那条：把一款全清空照旧当空行、存得上。
   - test:arrival-notice-editor 加了 E5：没转的、新登记、转待入库都不提示，填「货拉拉」照原样存。
   - 改坏 4 种都红：`.audit/2026-12-28/notice-converted-hll/mutate.py`。其中一种就是第 0 版「写进草稿」的做法。
-- 第 0 版时本机跑过构建组 158/158、演练 13/13。最终版重跑结果见下面进度。
+- 第 0 版时本机跑过构建组 158/158、演练 13/13。
+- 最终版：
+  - 构建组本机全跑 158/158。
+  - 本机演练 13/13（临时库 + 临时前后台 + 无头浏览器真点，`drill/drill-final.log`）：
+    - 已转运单的框：真号照写，空号灰字「货拉拉」。
+    - 视频那一下（填「货拉拉」、保存、再打开）现在框里是灰字「货拉拉」，库里是「货拉拉」。
+    - 什么都不改就存：库里号和订单更新时间都不变。
+    - 真号删空存进去「货拉拉」；填真号照存，卡片照旧不写「货拉拉」。
+    - Codex 那条（一款全清空）照旧当空行删掉，存得上。
+    - 没转的、待入库、新登记不提示。
+    - 页面 0 报错。
+  - 临时系统已关掉、删掉。
 - 材料：`主仓库 .audit/2026-12-28/notice-converted-hll/`（drill/、ci/、review-prompt-r*.md、codex-r*、dsh-r*）。
 
 ## 进度
@@ -57,4 +68,9 @@
 - 第 1 轮审查：
   - Codex 1 条必须改（上面那条），照改：退回只加提示。
   - dsh 没有必须改的。他的建议照着补了测试：E5 加转待入库。「货拉拉」常量挪到共用的地方、F12 反方向那两条，退回以后用不上了。
+- 第 2 轮审查（看最终整体改动）：
+  - dsh 没有必须改的，判断可以上线。
+  - 照他的建议改了 E5 那段测试注释：原来还写着第 0 版「照写货拉拉」的说法，会误导后人改回去。
+  - Codex 没有必须改的，判断可以上线。照他的建议把 E5 里「新登记」那段改用页面真用的 mode: "new"。原来的 mount() 传的是不存在的 "create"，靠组件兜底才算新登记；老测试那个夹具没动。
+  - 第 2 轮改完只动了测试和文档，两个测试文件重跑都过。
 - 没推，没上线。

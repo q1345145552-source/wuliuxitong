@@ -168,8 +168,8 @@ async function main() {
   assert.deepEqual(warns(), ["系统里没有这个唛头，要选下拉里已有的"]);
   console.log("✅ E4 封禁的唛头：换成它提示存不上、原来就是它没转提示转不了、已经转了不提示；带空格的按「没有这个唛头」（跟后端一致）；原来那个留在下拉里；真没有的照旧说没有（客户全被封了也一样）");
 
-  // E5（2026-12-28）：只有「已转正式运单」那种修改才把空着的国内单号照写「货拉拉」、灰字提示「货拉拉」（test-arrival-notice-converted-edit F10 / B15）。
-  // 没转的修改、新登记不动：到货通知自己存的那份填什么是什么，空着就是空着（空着时卡片和给客户的文案不写这一行），填了「货拉拉」照原样存
+  // E5（2026-12-28）：国内快递单号框的灰字提示「货拉拉」只给「已转正式运单」那种修改（那种保存时空号写「货拉拉」，见 test-arrival-notice-converted-edit B15），只是提示、不往草稿里写值。
+  // 没转的修改、新登记、转待入库不提示：到货通知自己存的那份填什么是什么，空着就是空着（空着时卡片和给客户的文案不写这一行），填了「货拉拉」照原样存
   mount([product(), product({ itemName: "鞋", domesticTrackingNo: "货拉拉" })]);
   const domesticInputs = () => nodes((n) => n.type === "label" && text(n).startsWith("国内快递单号")).map((l) => nodes((n) => n.type === "input", l)[0]);
   assert.deepEqual(domesticInputs().map((i) => i.props.value), ["", "货拉拉"], "没转的：空着的不补，填了「货拉拉」的照写");
@@ -178,7 +178,11 @@ async function main() {
   await nodes((n) => n.type === "button" && text(n) === "保存")[0].props.onClick(); await settleSave();
   assert.equal(saved, true, text(tree));
   assert.deepEqual(submitted.products.map((p: any) => p.domesticTrackingNo), ["货拉拉", "货拉拉"], "到货通知自己的保存：填「货拉拉」就存「货拉拉」");
-  mount();
+  // 新登记用页面真用的 mode: "new"（Codex 第 2 轮：上面老的 mount() 传的是不存在的 "create"，靠组件兜底才算新登记）
+  hooks = []; effects = []; saved = false; submitted = null;
+  props = { ...props, editor: { mode: "new", seq: 1 } };
+  flush();
+  assert.equal(nodes((n) => n.props?.title === "登记到货").length, 1, "是新登记的弹窗（标题在弹窗外壳的 title 上）");
   assert.equal(input("国内快递单号").props.value, "");
   assert.equal(input("国内快递单号").props.placeholder, undefined, "新登记也不灰字提示");
   // 转待入库的（dsh 第 1 轮建议）：草稿是到货通知自己那份，跟没转的一样
