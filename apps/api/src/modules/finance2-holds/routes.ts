@@ -3,7 +3,8 @@ import type { MinimalHttpApp } from "../../server";
 import { fail, ok, requireRole } from "../core/http-utils";
 import { checkHold } from "./client";
 import { finance2HoldsConfig } from "./config";
-import { evaluateRelease, flushHoldLogs, formatListTime, listLabel, loadCandidates, motherOf } from "./gate";
+import { evaluateRelease, flushHoldLogs, formatListTime, heldDisplayNos, listLabel, loadCandidates, motherOf } from "./gate";
+import { displayNosForMessage } from "../shipments/display-tracking-no";
 import { readHoldState, writeHoldLogs } from "./store";
 import { isSyncRunning, syncHoldList } from "./sync";
 
@@ -55,13 +56,16 @@ export function registerFinance2HoldRoutes(app: MinimalHttpApp): void {
     });
     const seen = new Map<string, { entry: string | null; at: Date; observed: boolean }>();
     for (const l of logs) if (l.trackingNo && !seen.has(l.trackingNo)) seen.set(l.trackingNo, { entry: l.entry, at: l.createdAt, observed: l.kind === "observe" });
-    let recent: Array<{ trackingNo: string; motherTrackingNo: string; customerMark: string; entry: string | null; at: string; observed: boolean }> = [];
+    let recent: Array<{ trackingNo: string; displayTrackingNo: string; motherTrackingNo: string; customerMark: string; entry: string | null; at: string; observed: boolean }> = [];
     if (seen.size > 0) {
       const ships = await prisma.shipment.findMany({ where: { trackingNo: { in: [...seen.keys()] }, companyId: auth.companyId }, select: { id: true } });
       const verdict = await evaluateRelease(prisma, await loadCandidates(prisma, ships.map((s) => s.id)), now);
+      /* 每一票带上对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：面板上写它，跟装柜管理、尾端派送页面上一样；
+         「重新核对」照旧拿真号去问（trackingNo），日志表里存的也是真号 */
+      const shown = await heldDisplayNos(prisma, auth.companyId, verdict.held);
       recent = verdict.held.map((h) => {
         const s = seen.get(h.trackingNo)!;
-        return { ...h, entry: s.entry, at: s.at.toISOString(), observed: s.observed };
+        return { ...h, displayTrackingNo: shown.get(h.trackingNo) ?? h.trackingNo, entry: s.entry, at: s.at.toISOString(), observed: s.observed };
       });
     }
     ok(res, {
@@ -109,6 +113,8 @@ export function registerFinance2HoldRoutes(app: MinimalHttpApp): void {
     const [cand] = await loadCandidates(prisma, [ship.id]);
     const mark = cand.customerMark;
     const mother = motherOf(cand);
+    /* 这一票对外显示的号（2026-12-30 没分柜不显示 -1 第二批，Codex / dsh 第 2 轮）：员工照旧清单手输 X-1 核对，结果那一行也写页面上的号；查不出来照旧写输的号 */
+    const shownNo = (await displayNosForMessage(prisma, auth.companyId, [cand])).get(cand.trackingNo) ?? trackingNo;
     const answer = async (asked: string | null, unreachable: boolean) => {
       const v = await evaluateRelease(prisma, [cand]);
       const label = v.listGeneratedAt ? listLabel(v.listGeneratedAt) : "现在没有扣货名单";
@@ -125,7 +131,11 @@ export function registerFinance2HoldRoutes(app: MinimalHttpApp): void {
       } else {
         message = `财务系统说 ${mark} 还在扣货（刚刚核对的），不能放。请联系财务。`;
       }
-      ok(res, { trackingNo, blocked, ...(unreachable ? { unreachable: true } : {}), message, listLabel: v.listGeneratedAt ? listLabel(v.listGeneratedAt) : null });
+      /* motherTrackingNo（2026-12-30 没分柜不显示 -1 第二批，Codex 审查第 1 轮）：这次按哪张母单问的。页面上同一张母单先后核对过好几次
+         （点那一行的子单号、又手输原单号），只显示最新那一次的结论，免得同一票既写「不能放」又写「可以放」 */
+      /* customerMark + motherTrackingNo（2026-12-30 第二批，Codex 第 1、2 轮）：后台按「唛头 + 母单」判断扣不扣，页面上同一唛头同一母单
+         先后核对好几次只显示最新那次；只认母单会把挂错订单的脏子单（别的客户的母单号）的结论串过来 */
+      ok(res, { trackingNo, displayTrackingNo: shownNo, motherTrackingNo: mother, customerMark: mark, blocked, ...(unreachable ? { unreachable: true } : {}), message, listLabel: v.listGeneratedAt ? listLabel(v.listGeneratedAt) : null });
     };
     if (!mark) {
       await answer(null, false);
@@ -186,14 +196,21 @@ export function registerFinance2HoldRoutes(app: MinimalHttpApp): void {
       select: { id: true, customerMark: true, waybillNo: true, trackingNo: true, entry: true, listGeneratedAt: true, createdAt: true },
     });
     const truncated = logs.length > OBSERVE_LOG_LIMIT;
+    const kept = logs.slice(0, OBSERVE_LOG_LIMIT);
+    /* 对外显示的号（2026-12-30 第二批）：没分柜的子单写原单号，「（母单 X）」也就不用再写。母单就是原单号，拿来查家底；
+       子单后来被卸掉了就查不到，照旧写记日志那时的号 */
+    const shown = await displayNosForMessage(prisma, auth.companyId, kept.flatMap((l) => (l.trackingNo
+      ? [{ trackingNo: l.trackingNo, parentTrackingNo: l.waybillNo && l.waybillNo !== l.trackingNo ? l.waybillNo : null }]
+      : [])));
     ok(res, {
       mode: cfg.mode,
       days: OBSERVE_LOG_DAYS,
       truncated,
-      rows: logs.slice(0, OBSERVE_LOG_LIMIT).map((l) => ({
+      rows: kept.map((l) => ({
         id: l.id,
         customerMark: l.customerMark,
         trackingNo: l.trackingNo,
+        displayTrackingNo: l.trackingNo ? shown.get(l.trackingNo) ?? l.trackingNo : null,
         waybillNo: l.waybillNo,
         entry: l.entry,
         at: l.createdAt.toISOString(),

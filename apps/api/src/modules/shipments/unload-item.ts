@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { BusinessError } from "../core/business-error";
 import { lockShipmentsChildrenFirst } from "./lock-shipments";
+import { displayNoOr, displayNosForMessage } from "./display-tracking-no";
 
 /**
  * 把**一条柜内记录**整个卸下来：件数/方数/重量还给父单，然后删掉子单。
@@ -56,7 +57,9 @@ const SIGNED_DELETE_NOTE = "（已签收的那行删掉后签收图也跟着没�
  * 现在 unloadItemFully 自己先锁；删柜子那条路另外在最前面按「子单 → 父单、各自按 id」把整柜的运单一次锁齐，
  * 跟建派送单同一个顺序，不会互相卡死。这里本身只读。
  */
-export async function assertNotInLastmile(tx: any, shipmentId: string, companyId: string, trackingNo?: string | null): Promise<void> {
+export async function assertNotInLastmile(
+  tx: any, shipmentId: string, companyId: string, trackingNo?: string | null, parentTrackingNo?: string | null,
+): Promise<void> {
   const rows: Array<{ deliveryNo: string; status: string }> = await tx.adminLastmileOrder.findMany({
     where: { shipmentId, companyId },
     select: { deliveryNo: true, status: true },
@@ -64,7 +67,10 @@ export async function assertNotInLastmile(tx: any, shipmentId: string, companyId
   });
   if (rows.length === 0) return;
   const { list, signed, many } = describeLastmileRows(rows);
-  const who = trackingNo ? `运单 ${trackingNo} ` : "这票货";
+  /* 话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：员工要拿这个号去尾端派送找，那边写的也是显示号。
+     接下来就是报错回滚，在事务里多查一句没关系；查不出来照旧写子单号 */
+  const shown = trackingNo ? await displayNosForMessage(tx, companyId, [{ trackingNo, parentTrackingNo }]) : new Map<string, string>();
+  const who = trackingNo ? `运单 ${displayNoOr(shown, trackingNo)} ` : "这票货";
   throw new BusinessError(
     `${who}已经在尾端派送单 ${list}上，不能卸柜（卸了会把派送记录${signed ? "和签收图" : ""}一起删掉）。` +
       `确实要卸的话，请先在「尾端派送」把它从${many ? "这几张" : "这张"}派送单里删掉${signed ? SIGNED_DELETE_NOTE : ""}，再回来卸柜。`,
@@ -89,6 +95,20 @@ export async function assertParentNotInLastmile(tx: any, parentTrackingNo: strin
   });
   if (rows.length === 0) return;
   const { list, signed, many } = describeLastmileRows(rows);
+  /* 没分柜的（这张子单对外就显示原单号，2026-12-30 第二批）：不能写成「运单 X 的父运单 X」，直接说原单 X 在派送单上
+     （线上就是 9-17 不动的那几票：派送单开在原单上）。接下来就是报错回滚，在事务里多查一句没关系 */
+  if (childTrackingNo) {
+    const shown = await displayNosForMessage(tx, companyId, [{ trackingNo: childTrackingNo, parentTrackingNo }]);
+    if (displayNoOr(shown, childTrackingNo) === parentTrackingNo) {
+      throw new BusinessError(
+        `运单 ${parentTrackingNo} 已经在尾端派送单 ${list}上（派送单开在原单上），不能卸柜` +
+          `（卸下来会把它退回「国内仓」，跟派送单对不上）。确实要卸的话，请先在「尾端派送」把它从${many ? "这几张" : "这张"}派送单里删掉` +
+          `${signed ? SIGNED_DELETE_NOTE : ""}，再回来卸柜。`,
+        409,
+        "VALIDATION_ERROR",
+      );
+    }
+  }
   const whose = childTrackingNo ? `运单 ${childTrackingNo} 的` : "这票货的";
   throw new BusinessError(
     `${whose}父运单 ${parentTrackingNo} 已经在尾端派送单 ${list}上，不能卸柜` +
@@ -151,7 +171,7 @@ export async function unloadItemFully(
   // 已经排了尾端派送的货不许卸（2026-09-29）：「删柜子」也走这里，一并挡住。
   // 先锁这票货再查（见 assertNotInLastmile 的说明）；调用方已经锁过的话，同一事务再锁一次不花钱。
   await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${item.shipment.id} AND company_id = ${companyId} FOR UPDATE`;
-  await assertNotInLastmile(tx, item.shipment.id, companyId, item.shipment.trackingNo);
+  await assertNotInLastmile(tx, item.shipment.id, companyId, item.shipment.trackingNo, item.shipment.parentTrackingNo);
   if (item.shipment.parentTrackingNo) {
     // 父运单自己在派送单上也不许卸（见 assertParentNotInLastmile）。锁序【子单 → 父运单】不变，同一事务重复锁不花钱
     await tx.$queryRaw`SELECT id FROM shipments WHERE tracking_no = ${item.shipment.parentTrackingNo} AND company_id = ${companyId} FOR UPDATE`;

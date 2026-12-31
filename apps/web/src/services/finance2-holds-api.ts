@@ -4,6 +4,8 @@ import { apiBaseUrl, apiRequest } from "./core-api";
 
 export interface Finance2HoldRecent {
   trackingNo: string;
+  /** 给人看的号（2026-12-30 没分柜不显示 -1 第二批）：没分柜的子单是原单号。只给人看；「重新核对」照旧传 trackingNo。老后端不下发 */
+  displayTrackingNo?: string;
   motherTrackingNo: string;
   /** 唛头（只显示唛头，不显示客户名字） */
   customerMark: string;
@@ -29,6 +31,11 @@ export type Finance2HoldStatus =
 
 export interface Finance2RecheckResult {
   trackingNo: string;
+  /** 这次按哪张母单、哪个唛头问的（2026-12-30 第二批）：页面上同一唛头同一母单核对过好几次只显示最新那次。老后端不下发 */
+  motherTrackingNo?: string;
+  customerMark?: string | null;
+  /** 给人看的号（同上）：手输子单号核对时，结果那一行写页面上的号。老后端不下发 */
+  displayTrackingNo?: string;
   blocked: boolean;
   unreachable?: boolean;
   message: string;
@@ -59,6 +66,8 @@ export interface Finance2ObserveRow {
   id: string;
   customerMark: string | null;
   trackingNo: string | null;
+  /** 给人看的号（同上第二批），老后端不下发 */
+  displayTrackingNo?: string | null;
   waybillNo: string | null;
   entry: string | null;
   at: string;

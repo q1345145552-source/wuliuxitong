@@ -31,7 +31,8 @@ import {
 } from "../containers/status-flow";
 import { STATUS_FLOW as SHIP_FLOW, STATUS_FLOW_LAND as SHIP_FLOW_LAND } from "../shipments/status-flow";
 import { DEFAULT_STATUS_LABELS } from "../ai/ai-config-store";
-import { loadDisplayTrackingNos } from "../shipments/display-tracking-no";
+import { displayNoFrom, displayNoOr, displayNosForMessage, loadDisplayFamilies, loadDisplayTrackingNos } from "../shipments/display-tracking-no";
+import { readSnapshot } from "../shipments/read-snapshot";
 
 /** 改运输方式被拦时给员工看的货状态中文名（名单唯一来源在 ai-config-store） */
 const SHIPMENT_STATUS_ZH: Record<string, string> = Object.fromEntries(DEFAULT_STATUS_LABELS.map((i) => [i.status, i.labelZh]));
@@ -93,8 +94,9 @@ const NO_CLIENT_MARK = "未关联客户";
 /**
  * 整柜派送清单、按客户导出派送单共用。只认本公司的柜，客户导出时只取该客户的装柜明细。
  */
-async function loadContainerForExport(id: string, companyId: string, clientId?: string) {
-  return prisma.container.findFirst({
+/** `db`：放进只读快照里读时传快照的 tx（装柜记录和家底同一个时刻，见 read-snapshot.ts） */
+async function loadContainerForExport(id: string, companyId: string, clientId?: string, db: Prisma.TransactionClient = prisma) {
+  return db.container.findFirst({
     where: { id, companyId },
     include: {
       items: {
@@ -956,7 +958,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       };
       // 旧柜补标海运不切换流程，但同样要锁柜并核对实际货物。
       if (!fresh.transportMode && mode === "sea") {
-        assertCargoMode(await loadCargoModes(tx, auth.companyId, container.id), mode);
+        await assertCargoMode(tx, auth.companyId, await loadCargoModes(tx, auth.companyId, container.id), mode);
         return saveMode();
       }
       if (blocked.includes(fresh.currentStatus)) {
@@ -1022,13 +1024,15 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       const stuck = cargo.map(it => it.shipment)
         .filter(sp => otherShipFlow.includes(sp.currentStatus) && !targetShipFlow.includes(sp.currentStatus));
       if (stuck.length > 0) {
-        const sample = stuck.slice(0, 3).map((sp: { trackingNo: string; currentStatus: string }) => `${sp.trackingNo}「${SHIPMENT_STATUS_ZH[sp.currentStatus] ?? sp.currentStatus}」`).join("、");
+        // 话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批），跟装柜管理页面上一样；接下来就是报错回滚
+        const shown = await displayNosForMessage(tx, auth.companyId, stuck.slice(0, 3));
+        const sample = stuck.slice(0, 3).map((sp: { trackingNo: string; currentStatus: string }) => `${displayNoOr(shown, sp.trackingNo)}「${SHIPMENT_STATUS_ZH[sp.currentStatus] ?? sp.currentStatus}」`).join("、");
         throw new BusinessError(
           `柜里 ${stuck.length} 票货现在的状态是${mode === "land" ? "海运" : "陆运"}才有的（${sample}${stuck.length > 3 ? " 等" : ""}），` +
             `改成${mode === "land" ? "陆运" : "海运"}以后柜子和货对不上，运输方式没有改。`,
         );
       }
-      assertCargoMode(cargo, mode);
+      await assertCargoMode(tx, auth.companyId, cargo, mode);
       return saveMode();
     });
     ok(res, { id: container.id, containerNo: container.containerNo, transportMode: mode });
@@ -1046,30 +1050,46 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     /* 2026-10-14 全系统审查：装柜一律切出子单，这里的键全是子单 id；页面「可选运单」只有父单，
        原来按父单 id 对不上，「已装柜(柜号)」和父单下面那行已装子单从来不显示。现在把子单号、属于哪张父单、几件一起给，
        页面按父单号归拢。 */
-    const rows = await prisma.shipmentContainerItem.findMany({
-      where: { container: { companyId: auth.companyId } },
-      select: {
-        shipmentId: true,
-        container: { select: { containerNo: true, createdAt: true } },
-        shipment: { select: { trackingNo: true, parentTrackingNo: true, packageCount: true } },
-      },
-    });
-    type MapRow = { manifestNo: string; createdAt: number; trackingNo: string; parentTrackingNo: string | null; packageCount: number | null };
-    const oldest = new Map<string, MapRow>();
-    for (const r of rows) {
-      const at = r.container.createdAt.getTime();
-      const cur = oldest.get(r.shipmentId);
-      if (!cur || at < cur.createdAt) {
-        oldest.set(r.shipmentId, {
-          manifestNo: r.container.containerNo, createdAt: at,
-          trackingNo: r.shipment.trackingNo, parentTrackingNo: r.shipment.parentTrackingNo, packageCount: r.shipment.packageCount,
-        });
+    /* 装柜记录和家底在同一个时刻读（只读快照，2026-12-30 第二批 Codex 审查第 3 轮）：分两次读、中间正好有人卸了重装，会拿新子单的家底换老记录的号 */
+    const { oldest, families } = await readSnapshot(async (tx) => {
+      const rows = await tx.shipmentContainerItem.findMany({
+        where: { container: { companyId: auth.companyId } },
+        select: {
+          shipmentId: true,
+          container: { select: { containerNo: true, createdAt: true } },
+          shipment: { select: { trackingNo: true, parentTrackingNo: true, packageCount: true, orderId: true } },
+        },
+      });
+      type MapRow = { manifestNo: string; createdAt: number; trackingNo: string; parentTrackingNo: string | null; packageCount: number | null; orderId: string | null };
+      const oldest = new Map<string, MapRow>();
+      for (const r of rows) {
+        const at = r.container.createdAt.getTime();
+        const cur = oldest.get(r.shipmentId);
+        if (!cur || at < cur.createdAt) {
+          oldest.set(r.shipmentId, {
+            manifestNo: r.container.containerNo, createdAt: at,
+            trackingNo: r.shipment.trackingNo, parentTrackingNo: r.shipment.parentTrackingNo, packageCount: r.shipment.packageCount,
+            orderId: r.shipment.orderId,
+          });
+        }
       }
-    }
+      /* 没分柜不显示 -1（2026-12-30 第二批）：每条带
+         ① displayTrackingNo 对外显示的号 —— 页面「可选运单」原单下面那行，没分柜的写「整票已装」，真分柜的照旧写子单号；
+         ② familyParentTrackingNo 核过的原单号 —— 跟原单同一张订单才给（Codex 审查第 1 轮：页面按它把子单归到原单下面、按子单号搜原单，
+            挂错订单的脏子单不能被归到别人的原单下面）。parentTrackingNo 照旧原样给。
+         只给人看、只用来搜；页面认柜子、认「已在本柜」照旧按 shipmentId */
+      const families = await loadDisplayFamilies(tx, auth.companyId, [...oldest.values()].map((v) => v.parentTrackingNo));
+      return { oldest, families };
+    });
     ok(res, {
-      items: [...oldest].map(([shipmentId, v]) => ({
-        shipmentId, manifestNo: v.manifestNo, trackingNo: v.trackingNo, parentTrackingNo: v.parentTrackingNo, packageCount: v.packageCount,
-      })),
+      items: [...oldest].map(([shipmentId, v]) => {
+        const family = v.parentTrackingNo ? families.get(v.parentTrackingNo) : undefined;
+        return {
+          shipmentId, manifestNo: v.manifestNo, trackingNo: v.trackingNo, parentTrackingNo: v.parentTrackingNo, packageCount: v.packageCount,
+          displayTrackingNo: displayNoFrom(families, v),
+          familyParentTrackingNo: v.parentTrackingNo && family?.parentOrderId && family.parentOrderId === v.orderId ? v.parentTrackingNo : null,
+        };
+      }),
     });
   });
 
@@ -1079,29 +1099,34 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     if (!auth) return;
     const id = req.query.id?.trim();
     if (!id) { fail(res, 400, "BAD_REQUEST", "id is required"); return; }
-    const container = await prisma.container.findFirst({
-      where: { id, companyId: auth.companyId },
-      include: {
-        items: {
-          orderBy: { createdAt: "asc" },
-          include: {
-            shipment: {
-              select: {
-                id: true, trackingNo: true, batchNo: true, currentStatus: true, parentTrackingNo: true,
-                weightKg: true, volumeM3: true, packageCount: true, packageUnit: true,
-                transportMode: true, domesticTrackingNo: true,
-                order: {
-                  select: {
-                    itemName: true, clientId: true, productQuantity: true, cargoType: true, transportMode: true,
-                    // 柜内货物那一行的品名要把全部产品名带出来（2026-09-10 老板点的）；order.itemName 只存了第一个
-                    products: { orderBy: { sortOrder: "asc" }, select: { itemName: true, sortOrder: true } },
+    /* 柜里的装柜记录和家底在同一个时刻读（只读快照，2026-12-30 第二批 Codex 审查第 3 轮）：家底见下面 familyParentOf 那一段的说明 */
+    const { container, families } = await readSnapshot(async (tx) => {
+      const container = await tx.container.findFirst({
+        where: { id, companyId: auth.companyId },
+        include: {
+          items: {
+            orderBy: { createdAt: "asc" },
+            include: {
+              shipment: {
+                select: {
+                  id: true, trackingNo: true, batchNo: true, currentStatus: true, parentTrackingNo: true, orderId: true,
+                  weightKg: true, volumeM3: true, packageCount: true, packageUnit: true,
+                  transportMode: true, domesticTrackingNo: true,
+                  order: {
+                    select: {
+                      itemName: true, clientId: true, productQuantity: true, cargoType: true, transportMode: true,
+                      // 柜内货物那一行的品名要把全部产品名带出来（2026-09-10 老板点的）；order.itemName 只存了第一个
+                      products: { orderBy: { sortOrder: "asc" }, select: { itemName: true, sortOrder: true } },
+                    },
                   },
                 },
               },
             },
           },
         },
-      },
+      });
+      const families = container ? await loadDisplayFamilies(tx, auth.companyId, container.items.map((item) => item.shipment?.parentTrackingNo)) : new Map();
+      return { container, families };
     });
     if (!container) { fail(res, 404, "NOT_FOUND", "装柜任务不存在"); return; }
     /* 当前这一步是什么时候推的（2026-10-14）：推下一步时员工可以改时间，填得比这一步还早，客户轨迹会倒着排
@@ -1112,6 +1137,13 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
       const at = dates[container.currentStatus ?? ""];
       statusChangedAt = typeof at === "string" && !Number.isNaN(Date.parse(at)) ? new Date(at).toISOString() : null;
     } catch { statusChangedAt = null; }
+    /* 没分柜不显示 -1（2026-12-30 第二批）：柜里每票带对外显示的号（没分柜的子单是原单号，跟箱子标签一样），
+       和核过的原单号 familyParentTrackingNo（跟原单同一张订单才给，页面「← 原单号」只写它，Codex 审查第 1 轮）。
+       只给人看：卸柜认 itemId、「已在本柜」认 shipmentId，都不靠单号 */
+    const familyParentOf = (shipment: { parentTrackingNo: string | null; orderId: string | null }) => {
+      const family = shipment.parentTrackingNo ? families.get(shipment.parentTrackingNo) : undefined;
+      return shipment.parentTrackingNo && family?.parentOrderId && family.parentOrderId === shipment.orderId ? shipment.parentTrackingNo : null;
+    };
     ok(res, {
       id: container.id,
       manifestNo: container.containerNo,
@@ -1129,6 +1161,8 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
         id: item.id,
         shipmentId: item.shipmentId,
         trackingNo: item.shipment?.trackingNo ?? null,
+        displayTrackingNo: item.shipment ? displayNoFrom(families, item.shipment) : null,
+        familyParentTrackingNo: item.shipment ? familyParentOf(item.shipment) : null,
         batchNo: item.shipment?.batchNo ?? null,
         itemName: productNamesLabel(item.shipment?.order?.products, item.shipment?.order?.itemName) || null,
         clientId: item.shipment?.order?.clientId ?? null,
@@ -1157,11 +1191,29 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     const id = req.query.id?.trim();
     if (!id) { fail(res, 400, "BAD_REQUEST", "id is required"); return; }
 
-    const container = await loadContainerForExport(id, auth.companyId);
+    /* 柜里的装柜记录和家底在同一个时刻读（只读快照，2026-12-30 第二批 Codex 审查第 3 轮）：这张清单要打印出去交给拆柜仓，
+       分两次读、中间正好有人卸了重装，只装了一部分的那票会被印成整票的原单号 */
+    const { container, displayNos } = await readSnapshot(async (tx) => {
+      const container = await loadContainerForExport(id, auth.companyId, undefined, tx);
+      const displayNos = container ? await loadDisplayTrackingNos(tx, auth.companyId, container.items.map((item) => item.shipment)) : new Map<string, string>();
+      return { container, displayNos };
+    });
     if (!container) { fail(res, 404, "NOT_FOUND", "装柜任务不存在"); return; }
     if (container.items.length === 0) { fail(res, 400, "VALIDATION_ERROR", "空柜没有可导出的货物"); return; }
 
-    ok(res, buildContainerExportPayload(container, container.items));
+    /* 清单「运单号」那一格写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：没分柜的子单写原单号，跟箱子标签对得上。
+       合并格子、去重、算「总票数」照旧认 trackingNo（前端 exportDispatchWorkbooks.ts）。拆派仓那边收到的号不动 */
+    const base = buildContainerExportPayload(container, container.items);
+    ok(res, {
+      ...base,
+      customers: base.customers.map((customer) => ({
+        ...customer,
+        shipments: customer.shipments.map((shipment) => ({
+          ...shipment,
+          displayTrackingNo: displayNos.get(String(shipment.trackingNo)) ?? shipment.trackingNo,
+        })),
+      })),
+    });
   });
 
   /**
@@ -1185,16 +1237,20 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
     if (!id || !clientId) { fail(res, 400, "BAD_REQUEST", "id 和 clientId 为必填"); return; }
     if (clientId === NO_CLIENT_MARK) { fail(res, 400, "VALIDATION_ERROR", "这些货没有唛头，不能按客户导出"); return; }
 
-    const container = await loadContainerForExport(id, auth.companyId, clientId);
+    /* 柜里的装柜记录和家底在同一个时刻读（只读快照，2026-12-30 第二批 Codex 审查第 3 轮）：签收单要交到客户手上，原因同整柜派送清单 */
+    const { container, items, displayNos } = await readSnapshot(async (tx) => {
+      const container = await loadContainerForExport(id, auth.companyId, clientId, tx);
+      // 关联查询可能分多次读取。按返回的订单再核一次，避免其间改唛头后发错客户。
+      const items = container ? container.items.filter((item) => item.shipment.order?.clientId === clientId) : [];
+      const displayNos = items.length > 0 ? await loadDisplayTrackingNos(tx, auth.companyId, items.map((item) => item.shipment)) : new Map<string, string>();
+      return { container, items, displayNos };
+    });
     if (!container) { fail(res, 404, "NOT_FOUND", "装柜任务不存在"); return; }
-    // 关联查询可能分多次读取。按返回的订单再核一次，避免其间改唛头后发错客户。
-    const items = container.items.filter((item) => item.shipment.order?.clientId === clientId);
     if (items.length === 0) { fail(res, 404, "NOT_FOUND", "这个柜里没有这个客户的货"); return; }
 
     const base = buildContainerExportPayload(container, items, "customer");
     const maskContainerNos = await companyContainerNosForMasking(auth.companyId, [clientId], [container.containerNo]);
-    // 签收单「单号」那一格写对外显示的号（2026-12-26）：没分柜的子单写原单号，跟箱子标签、客户手上的号一样
-    const displayNos = await loadDisplayTrackingNos(prisma, auth.companyId, items.map((item) => item.shipment));
+    // 签收单「单号」那一格写对外显示的号（2026-12-26）：没分柜的子单写原单号，跟箱子标签、客户手上的号一样（上面快照里算好的）
     const customers = base.customers.map((customer) => ({
       ...customer,
       shipments: customer.shipments.map((shipment) => ({
@@ -1257,7 +1313,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
           `这个柜现在是「${CONTAINER_STATUS_LABEL[fresh.currentStatus] ?? fresh.currentStatus}」，只有装柜中的柜子能封柜，本次操作没有执行`,
         );
       }
-      if (!fresh.isFcl) assertCargoMode(await loadCargoModes(tx, auth.companyId, id), fresh.transportMode);
+      if (!fresh.isFcl) await assertCargoMode(tx, auth.companyId, await loadCargoModes(tx, auth.companyId, id), fresh.transportMode);
       return tx.container.update({
         where: { id },
         data: { currentStatus: "SEALED", sealedAt: new Date() },
@@ -1413,7 +1469,7 @@ export function registerLoadingManifestRoutes(app: MinimalHttpApp): void {
 
       /* 已经排了尾端派送（派送中 / 已签收）的货不许卸，整票和部分都挡（2026-09-29 老板选 A，
          原因和做法见 shipments/unload-item.ts 的 assertNotInLastmile）。运单锁上面已经拿了。 */
-      await assertNotInLastmile(tx, item.shipment.id, auth.companyId, item.shipment.trackingNo);
+      await assertNotInLastmile(tx, item.shipment.id, auth.companyId, item.shipment.trackingNo, item.shipment.parentTrackingNo);
       /* 父运单自己排进了派送单也不许卸（部分卸、整票卸都会把件数还给它、把它退回国内仓，跟派送单对不上；
          Codex 第二轮复核）。父运单的锁上面已经拿了。 */
       if (item.shipment.parentTrackingNo) {

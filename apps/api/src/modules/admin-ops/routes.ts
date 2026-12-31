@@ -1,5 +1,5 @@
 // B-7: 已从 node:sqlite 迁移到 Prisma + PostgreSQL（2026-05-20）
-import { assertReleasable, toCandidate } from "../finance2-holds/gate";
+import { HoldBlockedError, assertReleasable, toCandidate } from "../finance2-holds/gate";
 import { finance2HoldsConfig } from "../finance2-holds/config";
 import { ShipmentsNotFoundError, lockAndSyncParents, lockShipmentsChildrenFirst } from "../shipments/lock-shipments";
 import { Prisma } from "@prisma/client";
@@ -16,20 +16,29 @@ import { EXCLUDE_FCL_SHIPMENT, ONLY_FCL_SHIPMENT } from "../core/fcl-scope";
 import { nextSequenceValue } from "../core/number-sequence";
 import { PENDING_INBOUND } from "../arrival-notices/rules";
 import { LASTMILE_DISPATCHABLE_STATUSES } from "../../../../../packages/shared-types/shipment-status";
-import { BusinessError } from "../core/business-error";
+import { BusinessError, isBusinessError } from "../core/business-error";
 import { UPLOAD_IMAGE_MAX_BASE64, uploadTooLargeMessage } from "../core/upload-limit";
 import { sniffImageBase64 } from "../core/image-sniff";
 import {
   MAX_SIGN_PHOTOS, SignPhotoRuleError, addSignPhoto, checkSignImageBase64, dropExtrasSameAsMain, parseSignPhotoRef,
   readSignPhoto, signPhotoCountsFor, signPhotoRefsFor, voidSignPhoto,
 } from "./sign-photos";
-import { loadDisplayTrackingNos } from "../shipments/display-tracking-no";
+import { displayNoFrom, displayNoOr, displayNosForMessage, loadDisplayFamilies, loadDisplayTrackingNos } from "../shipments/display-tracking-no";
+import { readSnapshot } from "../shipments/read-snapshot";
 
-/** 同一票货重复进派送单时抛这个，调用方转成 400 而不是 500 */
+/**
+ * 同一票货重复进派送单时抛这个，调用方转成 400 而不是 500。
+ * reason：给前端认的原因（建派送单那条路放进回话 data.reason，2026-12-30 没分柜不显示 -1 第二批，Codex 审查第 3 轮）——
+ * DELIVERING 还在别的派送单派送中（前端弹改派确认）；PASTE_PICK_CHANGED 粘贴勾上的那张变了（前端重拉列表、撤掉、请员工重新确认）；
+ * 别的都是 CONFLICT。原来前端只看话里有没有「派送中」三个字，单号里正好带这三个字就会误弹改派
+ */
+type ConflictReason = "DELIVERING" | "PASTE_PICK_CHANGED" | "HOLD" | "CONFLICT";
 class LastmileConflictError extends Error {
-  constructor(message: string) {
+  readonly reason: ConflictReason;
+  constructor(message: string, reason: ConflictReason = "CONFLICT") {
     super(message);
     this.name = "LastmileConflictError";
+    this.reason = reason;
   }
 }
 
@@ -207,48 +216,55 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
     const fclFilter = scope === "fcl"
       ? { shipment: ONLY_FCL_SHIPMENT }
       : { shipment: EXCLUDE_FCL_SHIPMENT };
-    const rows = await prisma.adminLastmileOrder.findMany({
-      where: { companyId: auth.companyId, ...fclFilter },
-      orderBy: { updatedAt: "desc" },
-      select: {
-        id: true,
-        deliveryNo: true,
-        shipmentId: true,
-        deliveryDate: true,
-        carrierName: true,
-        externalTrackingNo: true,
-        driverName: true,
-        licensePlate: true,
-        phoneNumber: true,
-        status: true,
-        updatedAt: true,
-        // signImageBase64（数据库列 sign_product_image_base64）故意不查 —— 见上面那段
-        shipment: {
-          select: {
-            trackingNo: true,
-            itemName: true,
-            packageCount: true,
-            packageUnit: true,
-            order: {
-              select: {
-                clientId: true,
-                receiverNameTh: true,
-                receiverPhoneTh: true,
-                receiverAddressTh: true,
-                // 卡片上的品名要把全部产品名带出来（2026-09-10，老板反馈「品类不全」）；
-                // shipment.itemName 只存了第一个产品名，见 packages/shared-types/product-names.ts
-                products: { orderBy: { sortOrder: "asc" }, select: { itemName: true, sortOrder: true } },
-                client: {
-                  select: {
-                    name: true,
-                    phone: true,
-                    addresses: {
-                      orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
-                      take: 1,
-                      select: {
-                        contactName: true,
-                        contactPhone: true,
-                        addressDetail: true,
+    /* 派送单和家底在同一个时刻读（只读快照，2026-12-30 第二批 Codex 审查第 3 轮）。
+       每票对外显示的号（规矩见 packages/shared-types/display-tracking-no.ts）：没分柜的子单写原单号，跟箱子标签一样。
+       只给人看 —— 签收、补传、撤销、删除、看凭证照旧认派送单 id，搜索两样号都认 */
+    const { rows, displayNos } = await readSnapshot(async (tx) => {
+      const rows = await tx.adminLastmileOrder.findMany({
+        where: { companyId: auth.companyId, ...fclFilter },
+        orderBy: { updatedAt: "desc" },
+        select: {
+          id: true,
+          deliveryNo: true,
+          shipmentId: true,
+          deliveryDate: true,
+          carrierName: true,
+          externalTrackingNo: true,
+          driverName: true,
+          licensePlate: true,
+          phoneNumber: true,
+          status: true,
+          updatedAt: true,
+          // signImageBase64（数据库列 sign_product_image_base64）故意不查 —— 见上面那段
+          shipment: {
+            select: {
+              trackingNo: true,
+              // 算显示号要用（2026-12-30 没分柜不显示 -1 第二批）
+              parentTrackingNo: true,
+              itemName: true,
+              packageCount: true,
+              packageUnit: true,
+              order: {
+                select: {
+                  clientId: true,
+                  receiverNameTh: true,
+                  receiverPhoneTh: true,
+                  receiverAddressTh: true,
+                  // 卡片上的品名要把全部产品名带出来（2026-09-10，老板反馈「品类不全」）；
+                  // shipment.itemName 只存了第一个产品名，见 packages/shared-types/product-names.ts
+                  products: { orderBy: { sortOrder: "asc" }, select: { itemName: true, sortOrder: true } },
+                  client: {
+                    select: {
+                      name: true,
+                      phone: true,
+                      addresses: {
+                        orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+                        take: 1,
+                        select: {
+                          contactName: true,
+                          contactPhone: true,
+                          addressDetail: true,
+                        },
                       },
                     },
                   },
@@ -257,7 +273,13 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
             },
           },
         },
-      },
+      });
+      const displayNos = await loadDisplayTrackingNos(
+        tx,
+        auth.companyId,
+        rows.flatMap((r) => (r.shipment ? [{ trackingNo: r.shipment.trackingNo, parentTrackingNo: r.shipment.parentTrackingNo }] : [])),
+      );
+      return { rows, displayNos };
     });
 
     // 「这条有没有签收图」单独用一次轻量查询算出来：只取 id，不碰图片内容。
@@ -282,6 +304,7 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
           deliveryNo: item.deliveryNo,
           shipmentId: item.shipmentId,
           trackingNo: item.shipment?.trackingNo ?? item.shipmentId,
+          displayTrackingNo: item.shipment ? displayNos.get(item.shipment.trackingNo) ?? item.shipment.trackingNo : item.shipmentId,
           clientId: order?.clientId ?? null,
           clientName: order?.client?.name ?? null,
           // 收货人没填就留空（页面显示「收货人未填写」），不拿客户名字顶上：名字只给内部看、不是收货人（2026-09-19）
@@ -323,76 +346,83 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       return;
     }
 
-    const rows = await prisma.adminLastmileOrder.findMany({
-      where: { companyId: auth.companyId, deliveryNo },
-      orderBy: { updatedAt: "asc" },
-      select: {
-        id: true,
-        carrierName: true,
-        driverName: true,
-        licensePlate: true,
-        phoneNumber: true,
-        deliveryDate: true,
-        status: true,
-        shipment: {
-          select: {
-            trackingNo: true,
-            parentTrackingNo: true,
-            itemName: true,
-            packageCount: true,
-            packageUnit: true,
-            weightKg: true,
-            volumeM3: true,
-            remark: true,
-            // 只用来抹备注里的柜号（2026-09-28 审查修复 #2 同类）：签收单是给客户签字的，员工手写在备注里的柜号不能印上去
-            containerItems: { select: { container: { select: { containerNo: true } } } },
-            order: {
-              select: {
-                clientId: true,
-                itemName: true,
-                packageCount: true,
-                packageUnit: true,
-                weightKg: true,
-                volumeM3: true,
-                receiverNameTh: true,
-                receiverPhoneTh: true,
-                receiverAddressTh: true,
-                client: {
-                  select: {
-                    phone: true,
-                    addresses: {
-                      orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
-                      take: 1,
-                      select: { contactName: true, contactPhone: true, addressDetail: true, label: true },
+    /* 派送单和家底在同一个时刻读（只读快照，2026-12-30 第二批 Codex 审查第 3 轮）：签收单要交到客户手上。
+       签收单「单号」那一格写对外显示的号（2026-12-26）：没分柜的子单写原单号，跟箱子标签、客户手上的号一样 */
+    const { rows, displayNos } = await readSnapshot(async (tx) => {
+      const rows = await tx.adminLastmileOrder.findMany({
+        where: { companyId: auth.companyId, deliveryNo },
+        orderBy: { updatedAt: "asc" },
+        select: {
+          id: true,
+          carrierName: true,
+          driverName: true,
+          licensePlate: true,
+          phoneNumber: true,
+          deliveryDate: true,
+          status: true,
+          shipment: {
+            select: {
+              trackingNo: true,
+              parentTrackingNo: true,
+              itemName: true,
+              packageCount: true,
+              packageUnit: true,
+              weightKg: true,
+              volumeM3: true,
+              remark: true,
+              // 只用来抹备注里的柜号（2026-09-28 审查修复 #2 同类）：签收单是给客户签字的，员工手写在备注里的柜号不能印上去
+              containerItems: { select: { container: { select: { containerNo: true } } } },
+              order: {
+                select: {
+                  clientId: true,
+                  itemName: true,
+                  packageCount: true,
+                  packageUnit: true,
+                  weightKg: true,
+                  volumeM3: true,
+                  receiverNameTh: true,
+                  receiverPhoneTh: true,
+                  receiverAddressTh: true,
+                  client: {
+                    select: {
+                      phone: true,
+                      addresses: {
+                        orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+                        take: 1,
+                        select: { contactName: true, contactPhone: true, addressDetail: true, label: true },
+                      },
                     },
                   },
-                },
-                products: {
-                  orderBy: { sortOrder: "asc" },
-                  select: {
-                    itemName: true,
-                    packageCount: true,
-                    lengthCm: true,
-                    widthCm: true,
-                    heightCm: true,
-                    weightKg: true,
+                  products: {
+                    orderBy: { sortOrder: "asc" },
+                    select: {
+                      itemName: true,
+                      packageCount: true,
+                      lengthCm: true,
+                      widthCm: true,
+                      heightCm: true,
+                      weightKg: true,
+                    },
                   },
-                },
-                // 取订单完整父子家族；不能只看当前 WD，子单可能在其它 WD。
-                shipments: {
-                  select: {
-                    trackingNo: true,
-                    parentTrackingNo: true,
-                    packageCount: true,
-                    weightKg: true,
-                    volumeM3: true,
+                  // 取订单完整父子家族；不能只看当前 WD，子单可能在其它 WD。
+                  shipments: {
+                    select: {
+                      trackingNo: true,
+                      parentTrackingNo: true,
+                      packageCount: true,
+                      weightKg: true,
+                      volumeM3: true,
+                    },
                   },
                 },
               },
             },
           },
         },
-      },
+      });
+      const picked = rows.filter((row) => row.shipment.order?.clientId === clientId);
+      const displayNos = picked.length > 0 ? await loadDisplayTrackingNos(tx, auth.companyId, picked.map((row) => row.shipment)) : new Map<string, string>();
+      return { rows, displayNos };
     });
     if (rows.length === 0) {
       fail(res, 404, "NOT_FOUND", "派送单不存在");
@@ -434,8 +464,6 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       [clientId],
       selectedRows.flatMap((row) => row.shipment.containerItems.map((it) => it.container.containerNo)),
     );
-    // 签收单「单号」那一格写对外显示的号（2026-12-26）：没分柜的子单写原单号，跟箱子标签、客户手上的号一样
-    const displayNos = await loadDisplayTrackingNos(prisma, auth.companyId, selectedRows.map((row) => row.shipment));
     const shipments = selectedRows.map((row) => {
       const shipment = row.shipment;
       const order = shipment.order;
@@ -676,6 +704,25 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       return;
     }
     const shipmentIds = [...new Set((body.shipmentIds ?? []).map(s => s.trim()).filter(Boolean))];
+    /* 被粘贴勾上的那几张（2026-12-30 没分柜不显示 -1 第二批，Codex 审查第 2、3 轮；见下面事务里那一段）：
+       [{ shipmentId, trackingNo: 粘的号, how }]，how：shown 粘的原单号、没分柜那张（还得是整票）；own 粘的就是它自己的号（号没改、原单还没拆出子单）。
+       只能是这一车里的票、一张一条（重复的 400）；单号去掉首尾空白不能是空的（中间的空格照留，线上有带空格的号）。
+       新页面才带，老页面不带照旧；员工自己勾的页面不交 */
+    type PastePickIn = { shipmentId: string; trackingNo: string; how: "own" | "shown" };
+    const rawPicks = (req.body as { pastePicks?: unknown } | undefined)?.pastePicks;
+    const pickOk = (p: unknown): p is PastePickIn => {
+      if (!p || typeof p !== "object") return false;
+      const { shipmentId, trackingNo, how } = p as Record<string, unknown>;
+      return typeof shipmentId === "string" && shipmentIds.includes(shipmentId.trim())
+        && typeof trackingNo === "string" && trackingNo.trim().length > 0 && trackingNo.length <= 128
+        && (how === "own" || how === "shown");
+    };
+    if (rawPicks !== undefined && (!Array.isArray(rawPicks) || !rawPicks.every(pickOk)
+      || new Set((rawPicks as PastePickIn[]).map((p) => p.shipmentId.trim())).size !== rawPicks.length)) {
+      fail(res, 400, "VALIDATION_ERROR", "粘贴核对的格式不对");
+      return;
+    }
+    const pastePicks = ((rawPicks ?? []) as PastePickIn[]).map((p) => ({ shipmentId: p.shipmentId.trim(), trackingNo: p.trackingNo, how: p.how }));
     const moveFromDelivering = body.moveFromDelivering === true;
     if (body.moveFromDelivering !== undefined && typeof body.moveFromDelivering !== "boolean") {
       fail(res, 400, "VALIDATION_ERROR", "改派标志必须是布尔值");
@@ -785,12 +832,15 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
         if (!moveFromDelivering && conflicts.length > 0) {
           const shipments = await tx.shipment.findMany({
             where: { id: { in: shipmentIds }, companyId: auth.companyId },
-            select: { id: true, trackingNo: true },
+            select: { id: true, trackingNo: true, parentTrackingNo: true },
           });
-          const numbers = new Map(shipments.map((row) => [row.id, row.trackingNo]));
+          /* 话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：页面把这句原样放进改派确认框，跟列表上看到的号要一样。
+             接下来就是报错回滚，在事务里多查一句没关系；⚠️「派送中」三个字不能动 */
+          const shown = await displayNosForMessage(tx, auth.companyId, shipments);
+          const numbers = new Map(shipments.map((row) => [row.id, displayNoOr(shown, row.trackingNo)]));
           throw new LastmileConflictError("下面运单还在别的派送单里派送中：\n" +
             conflicts.map((row) => `${numbers.get(row.shipmentId) ?? row.shipmentId}（${row.deliveryNo}）`).join("\n") +
-            "\n请确认改派后重试，未送达的货不要点签收。");
+            "\n请确认改派后重试，未送达的货不要点签收。", "DELIVERING");
         }
         // 与签收/删除一致：旧派送单（id 有序）先于运单；锁后重读，保留已签收历史。
         const oldIds = moveFromDelivering ? conflicts.map((row) => row.id) : [];
@@ -846,6 +896,100 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
         const lockedIds = await lockShipmentsChildrenFirst(tx, [...new Set([...shipmentIds, ...ancestors.map((row) => row.id)])], auth.companyId);
         const selectedIds = new Set(shipmentIds);
         const orderedIds = lockedIds.filter((id) => selectedIds.has(id)); // 祖先只锁不派。
+        /* 被粘贴勾上的那几张（2026-12-30 没分柜不显示 -1 第二批，Codex 审查第 2、3 轮）：子单和原单都锁住了，这时再核一次 ——
+           shown（粘的箱子上的原单号、要的是整票）：还是那票没分柜的子单、显示号还是那个原单号；
+           own（粘的就是它自己的号）：号没改；是原单的，名下还没拆出子单（拆子单要改原单件数，得等这把原单的锁）。
+           页面刷新和点创建之间别人卸了一部分、又拆出一张、卸了重装换成另一张、改了号、从原单拆走一部分货，就整车不建，
+           请员工刷新后重新确认 —— 不悄悄只派其中一部分、也不悄悄换成另一张。回话带 reason（前端重拉列表）；话里没有「派送中」三个字 */
+        if (pastePicks.length > 0) {
+          const pickRows = await tx.shipment.findMany({
+            where: { id: { in: pastePicks.map((p) => p.shipmentId) }, companyId: auth.companyId },
+            select: { id: true, trackingNo: true, parentTrackingNo: true },
+          });
+          const families = await loadDisplayFamilies(tx, auth.companyId, pickRows.map((row) => row.parentTrackingNo));
+          const rowOf = new Map(pickRows.map((row) => [row.id, row]));
+          const ownParentNos = pastePicks.flatMap((p) => {
+            const row = rowOf.get(p.shipmentId);
+            return p.how === "own" && row && !row.parentTrackingNo ? [row.trackingNo] : [];
+          });
+          const withKids = new Set(ownParentNos.length === 0 ? [] : (await tx.shipment.findMany({
+            where: { companyId: auth.companyId, parentTrackingNo: { in: ownParentNos } },
+            select: { parentTrackingNo: true },
+            distinct: ["parentTrackingNo"],
+          })).map((row) => row.parentTrackingNo));
+          const changed = pastePicks.filter((p) => {
+            const row = rowOf.get(p.shipmentId);
+            if (!row) return true;
+            if (p.how === "shown") return row.parentTrackingNo !== p.trackingNo || displayNoFrom(families, row) !== p.trackingNo;
+            return row.trackingNo !== p.trackingNo || (!row.parentTrackingNo && withKids.has(row.trackingNo));
+          });
+          if (changed.length > 0) {
+            const whole = [...new Set(changed.filter((p) => p.how === "shown").map((p) => p.trackingNo))];
+            const own = [...new Set(changed.filter((p) => p.how === "own").map((p) => p.trackingNo))];
+            throw new LastmileConflictError(
+              [
+                whole.length > 0 ? `运单 ${whole.join("、")} 已经不是整票在泰国仓了（刚被卸了一部分、又拆出了一张，或者换了一张）` : "",
+                own.length > 0 ? `运单 ${own.join("、")} 刚刚变了（拆出了一部分货、改了号，或者换了一张）` : "",
+              ].filter(Boolean).join("；") + "，这一车都没有建。请刷新页面后重新确认要派哪几张。",
+              "PASTE_PICK_CHANGED",
+            );
+          }
+        }
+        /* 原单是 0 件、原单上却开着派送单的子单不许再派（2026-12-31 老板「1，补一道拦」；上线前总检查 Codex 第 1 条）。
+           线上 7-10～8-31 有一批派送单开在了 0 件的原单上（8d62e40 以后被下面「已分柜、货都在子单上」那道堵住了）：货是跟着原单那张派送单送出去的，
+           子单却还停在泰国仓、照样在可派送列表里。第二批以后列表上它写原单号、粘原单号会自动勾上它，很容易再派一趟；
+           新派的那张再一删，原单还会从「已签收」退回泰国仓。那几票的数据不动（9-17 定的「不改线上数据」），这里挡住：
+           这一车里只要有一张这样的子单，整车不建，话里写清是哪张、原单在哪张派送单上，请员工先核对。
+           只挡原单 0 件（件数为空也算 0，跟下面那道同一口径）的 —— 原单自己还有货（真分柜、原单剩货单独派）不挡；
+           已经在这张派送单里的（下面会跳过、不写）不查。子单和原单上面都锁了，件数、派送单都是锁后读的。
+           ⚠️ 话里不能有「派送中」三个字：老页面见到 409 + 这三个字会当成改派、弹确认框重发 */
+        {
+          const kids = await tx.shipment.findMany({
+            where: { id: { in: orderedIds }, companyId: auth.companyId, parentTrackingNo: { not: null } },
+            select: { id: true, trackingNo: true, parentTrackingNo: true },
+            orderBy: { trackingNo: "asc" }, // 话里按单号排，每次一样
+          });
+          const emptyParents = kids.length === 0 ? [] : await tx.shipment.findMany({
+            where: {
+              companyId: auth.companyId,
+              trackingNo: { in: [...new Set(kids.map((row) => row.parentTrackingNo as string))] },
+              OR: [{ packageCount: 0 }, { packageCount: null }],
+            },
+            select: { id: true, trackingNo: true },
+          });
+          const parentRows = emptyParents.length === 0 ? [] : await tx.adminLastmileOrder.findMany({
+            where: { shipmentId: { in: emptyParents.map((row) => row.id) }, companyId: auth.companyId },
+            select: { shipmentId: true, deliveryNo: true, status: true },
+            orderBy: { deliveryNo: "asc" },
+          });
+          if (parentRows.length > 0) {
+            const parentNoOf = new Map(emptyParents.map((row) => [row.id, row.trackingNo]));
+            const wdsOf = new Map<string, string[]>(); // 原单号 → 「WD000058 已签收」
+            for (const row of parentRows) {
+              const no = parentNoOf.get(row.shipmentId) as string;
+              wdsOf.set(no, [...(wdsOf.get(no) ?? []), `${row.deliveryNo} ${row.status === "SIGNED" ? "已签收" : "还在派送"}`]);
+            }
+            const here = new Set((await tx.adminLastmileOrder.findMany({
+              where: { shipmentId: { in: kids.map((row) => row.id) }, companyId: auth.companyId, deliveryNo },
+              select: { shipmentId: true },
+            })).map((row) => row.shipmentId));
+            const blocked = kids.filter((row) => !here.has(row.id) && wdsOf.has(row.parentTrackingNo as string));
+            if (blocked.length > 0) {
+              // 话里写对外显示的号（跟列表上一样）；没分柜的那张显示号就是原单号，不写成「运单 X 的原单 X」。接下来就是报错回滚
+              const shown = await displayNosForMessage(tx, auth.companyId, blocked);
+              throw new LastmileConflictError(
+                `${blocked.length > 1 ? `这 ${blocked.length} 票` : "这票货"}的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：` +
+                blocked.map((row) => {
+                  const no = displayNoOr(shown, row.trackingNo);
+                  const parentNo = row.parentTrackingNo as string;
+                  const wds = (wdsOf.get(parentNo) as string[]).join("、");
+                  return no === parentNo ? `${no}（派送单 ${wds}，开在原单上）` : `${no}（原单 ${parentNo}：派送单 ${wds}）`;
+                }).join("；") +
+                "。请先核对货是不是已经送到了：送到了的别再派，从这一车里去掉后再建。",
+              );
+            }
+          }
+        }
         /** 父单留到最后统一同步，别夹在子单锁中间（见上面 ②） */
         const parentNosToSync = new Set<string>();
         /* 财务系统2 扣货名单（2026-11-19 第 9 期）：出车 = 往外放货。锁后按这一车要新放出去的票查名单，
@@ -862,7 +1006,7 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
             select: { shipmentId: true },
           })).map((row) => row.shipmentId));
           const releasing = preRows.filter((row) => row.currentStatus !== "outForDelivery" && !alreadyHere.has(row.id));
-          holdNotice = (await assertReleasable(tx, releasing.map(toCandidate), { entry: "尾端派送出车", operatorId: auth.userId })).notice;
+          holdNotice = (await assertReleasable(tx, releasing.map(toCandidate), { entry: "尾端派送出车", operatorId: auth.userId, companyId: auth.companyId })).notice;
         }
         for (const sid of orderedIds) {
           /**
@@ -895,7 +1039,9 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
           /* 2026-10-06「待入库」（到货通知转过来、资料没补全，货还在国内仓）不能派送。
              页面候选列表本来就选不到它，这里挡直接调接口的（审查抓到）；用锁后重读的状态判断。 */
           if (ownShipment.currentStatus === PENDING_INBOUND) {
-            throw new LastmileConflictError(`运单 ${ownShipment.trackingNo} 还是「待入库」（货在国内仓、资料没补全），不能派送`);
+            // 话里写对外显示的号（2026-12-30 第二批，dsh 审查第 1 轮建议）；接下来就是报错回滚
+            const shown = await displayNosForMessage(tx, auth.companyId, [ownShipment]);
+            throw new LastmileConflictError(`运单 ${displayNoOr(shown, ownShipment.trackingNo)} 还是「待入库」（货在国内仓、资料没补全），不能派送`);
           }
           /* 2026-09-24：整柜现在有自己的尾端入口了（「整柜管理 → 尾端派送」页签），
              所以这里**不再拦**整柜 —— 建单、签收、撤销、导客户签收单全走这一套。
@@ -907,9 +1053,16 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
           if (ownShipment.parentTrackingNo == null && (ownShipment.packageCount ?? 0) === 0) {
             const child = await tx.shipment.findFirst({
               where: { parentTrackingNo: ownShipment.trackingNo, companyId: auth.companyId },
-              select: { id: true },
+              select: { id: true, trackingNo: true },
             });
-            if (child) throw new LastmileConflictError(`运单 ${ownShipment.trackingNo} 已分柜、货都在子单上，请勾选它的子单`);
+            if (child) {
+              /* 没分柜的（整票装进一个柜、只拆出一张子单）不能说「已分柜」（2026-12-30 没分柜不显示 -1 第二批）：
+                 列表上那张子单现在就写原单号，叫员工刷新后重新勾列表里的那一行。接下来就是报错回滚，在事务里多查一句没关系 */
+              const shown = await displayNosForMessage(tx, auth.companyId, [{ trackingNo: child.trackingNo, parentTrackingNo: ownShipment.trackingNo }]);
+              throw new LastmileConflictError(displayNoOr(shown, child.trackingNo) === ownShipment.trackingNo
+                ? `运单 ${ownShipment.trackingNo} 的货已经整票装柜，换到装柜时拆出的那一张上了，请刷新页面后重新勾选列表里的 ${ownShipment.trackingNo}`
+                : `运单 ${ownShipment.trackingNo} 已分柜、货都在子单上，请勾选它的子单`);
+            }
           }
           const inTarget = await tx.adminLastmileOrder.findFirst({
             where: { shipmentId: sid, companyId: auth.companyId, deliveryNo },
@@ -923,7 +1076,9 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
              卸了柜，残留的勾选照样提交，这里就把还在路上、甚至还在国内仓的货改成「派送中」，客户轨迹也写上。
              用锁后重读的状态判断；已经在这张派送单里的（上面 skipped）不管。 */
           if (!(LASTMILE_DISPATCHABLE_STATUSES as string[]).includes(ownShipment.currentStatus)) {
-            throw new LastmileConflictError(`运单 ${ownShipment.trackingNo} 现在不在泰国仓（可能柜子状态刚被撤回，或者刚卸柜），不能派送，这一车都没有建。请刷新页面重新勾选。`);
+            // 话里写对外显示的号（2026-12-30 第二批），跟尾端派送列表上一样；接下来就是报错回滚
+            const shown = await displayNosForMessage(tx, auth.companyId, [ownShipment]);
+            throw new LastmileConflictError(`运单 ${displayNoOr(shown, ownShipment.trackingNo)} 现在不在泰国仓（可能柜子状态刚被撤回，或者刚卸柜），不能派送，这一车都没有建。请刷新页面重新勾选。`);
           }
           const toMove = movableRows.filter((row) => row.shipmentId === sid);
           const busy = await tx.adminLastmileOrder.findFirst({
@@ -935,8 +1090,11 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
           });
           if (busy) {
             // 新出现的冲突行没有预先锁定；此时不倒过来拿派送单锁，整车回滚后重新确认。
+            // 话里写对外显示的号（2026-12-30 第二批）；⚠️「派送中」三个字不能动：前端见到 409 + 这三个字才弹改派确认框
+            const shown = await displayNosForMessage(tx, auth.companyId, [ownShipment]);
             throw new LastmileConflictError(
-              `运单 ${ownShipment.trackingNo} 正在 ${busy.deliveryNo} 派送中，派送信息已变化，请重新确认改派。`,
+              `运单 ${displayNoOr(shown, ownShipment.trackingNo)} 正在 ${busy.deliveryNo} 派送中，派送信息已变化，请重新确认改派。`,
+              "DELIVERING",
             );
           }
           for (const old of toMove) {
@@ -1004,11 +1162,17 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       // NOT_FOUND/VALIDATION_ERROR/INTERNAL_ERROR），别顺手写 "CONFLICT" ——
       // 项目里已经有两处那么写、常年挂在 tsc 基线错误里了，不要再添一处
       if (e instanceof LastmileConflictError) {
-        fail(res, 409, "VALIDATION_ERROR", e.message);
+        fail(res, 409, "VALIDATION_ERROR", e.message, { reason: e.reason });
         return;
       }
       if (e?.code === "P2002") {
-        fail(res, 409, "VALIDATION_ERROR", "选中的运单里有已经在这张派送单里的，请去掉后重试");
+        fail(res, 409, "VALIDATION_ERROR", "选中的运单里有已经在这张派送单里的，请去掉后重试", { reason: "CONFLICT" });
+        return;
+      }
+      /* 别的 409 也带原因码（两家审查第 4 轮）：扣货名单拦下的是 HOLD，别的（多级分柜…）是 CONFLICT —— 新页面只认 DELIVERING 才弹改派，
+         不再看话里有没有「派送中」，唛头、单号里正好带这三个字也不会误弹。自己带 data 的照旧（走最外层） */
+      if (isBusinessError(e) && e.httpStatus === 409 && e.data === undefined) {
+        fail(res, 409, e.code, e.message, { reason: e instanceof HoldBlockedError ? "HOLD" : "CONFLICT" });
         return;
       }
       throw e;
@@ -1188,7 +1352,7 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
     if (!id) { fail(res, 400, "BAD_REQUEST", "id required"); return; }
 
     const now = new Date();
-    let result: { deliveryNo: string; trackingNo: string } | null = null;
+    let result: { deliveryNo: string; trackingNo: string; parentTrackingNo: string | null } | null = null;
     try {
       result = await prisma.$transaction(async (tx) => {
         const own = await tx.adminLastmileOrder.findFirst({
@@ -1221,8 +1385,10 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
          * 那种得走数据清理，不能让人在这儿点一下就把货凭空改成「派送中」。
          */
         if (shipment.currentStatus !== "delivered") {
+          // 话里写对外显示的号（2026-12-30 第二批）；接下来就是报错回滚
+          const shown = await displayNosForMessage(tx, auth.companyId, [shipment]);
           throw new LastmileConflictError(
-            `运单 ${shipment.trackingNo} 现在的状态是「${shipment.currentStatus}」，不是已签收，` +
+            `运单 ${displayNoOr(shown, shipment.trackingNo)} 现在的状态是「${shipment.currentStatus}」，不是已签收，` +
             "这张单的签收撤不了（这票货可能已经退回仓库或被别的派送单接走了）。",
           );
         }
@@ -1266,7 +1432,7 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
         if (shipment.parentTrackingNo) {
           await syncParentStatusFromChildren(tx, shipment.parentTrackingNo, auth.companyId);
         }
-        return { deliveryNo: fresh.deliveryNo, trackingNo: shipment.trackingNo };
+        return { deliveryNo: fresh.deliveryNo, trackingNo: shipment.trackingNo, parentTrackingNo: shipment.parentTrackingNo };
       });
     } catch (e) {
       if (e instanceof LastmileConflictError) { fail(res, 409, "VALIDATION_ERROR", e.message); return; }
@@ -1275,10 +1441,12 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
     }
 
     if (!result) { fail(res, 404, "NOT_FOUND", "派送单不存在"); return; }
+    // 话里写对外显示的号（2026-12-30 第二批），跟尾端派送页面上一样；事务已经提交，查不出来照旧写子单号
+    const shownUnsign = await displayNosForMessage(prisma, auth.companyId, [{ trackingNo: result.trackingNo, parentTrackingNo: result.parentTrackingNo }]);
     ok(res, {
       deliveryNo: result.deliveryNo,
       trackingNo: result.trackingNo,
-      message: `已撤销 ${result.deliveryNo} 里 ${result.trackingNo} 的签收，这票货回到「派送中」。客户轨迹里记了一条「撤销误签收」。`,
+      message: `已撤销 ${result.deliveryNo} 里 ${displayNoOr(shownUnsign, result.trackingNo)} 的签收，这票货回到「派送中」。客户轨迹里记了一条「撤销误签收」。`,
     });
   });
 

@@ -11,8 +11,8 @@
  *  C 推送：正文写显示号、点开地址照旧；查显示号出错照样发
  *  D 轨迹弹窗：没分柜合成一页、派送信息搬过来、不出现 -1、件数还在；真分柜和老后端照旧分页签
  *  E 手机端详情：没分柜的原单页带上派送信息（状态时间同一张）、不列「子运单」；打开没分柜的子单换到原单页（真组件：从原单点进来的退回去，别的换页）
- *  F 签收单：中文页单号印显示号；柜子派送清单（第二批）照旧印子单号
- *  G 客户网页「运单号」框、导出筛选：输 -1 也能找到原单那一行；员工端（第二批）照旧
+ *  F 签收单：中文页单号印显示号；柜子派送清单 12-30 第二批起也印显示号
+ *  G 客户网页「运单号」框、导出筛选：输 -1 也能找到原单那一行；员工 / 管理员端 12-30 第二批起也一样
  *  H 几个接口确实下发了显示号 / 子单号；客服对话选运单照字面搜、子单找到的原单排最前（连库真跑见 test-child-no-display-db.ts）
  */
 process.env.DATABASE_URL = "postgresql://blocked:blocked@127.0.0.1:1/never?connect_timeout=1";
@@ -76,7 +76,8 @@ function fakeDb(rows: ShipRow[]) {
       const sql = strings.join("?");
       calls.push({ sql, values });
       const companyId = values[0] as string;
-      const parents: string[] = values[1]?.values ?? [];
+      // 原单号整批一个数组参数（2026-12-30 第二批改成 = ANY(数组)；以前是 IN (…) 展开）
+      const parents: string[] = Array.isArray(values[1]) ? values[1] : values[1]?.values ?? [];
       const out: Array<Record<string, unknown>> = [];
       for (const p of rows.filter((r) => co(r) === companyId && r.parentTrackingNo === null && parents.includes(r.trackingNo))) {
         const base = { parent_tracking_no: p.trackingNo, parent_package_count: p.packageCount, parent_order_id: orderOf(p),
@@ -240,13 +241,15 @@ async function main(): Promise<void> {
     assert.equal(db.calls.length, 1, "家底必须一句查完");
     const { sql, values } = db.calls[0];
     assert.equal(values[0], "co");
-    assert.match(sql, /WHERE p\.company_id = \?\s+AND p\.parent_tracking_no IS NULL\s+AND p\.tracking_no IN \(\?\)/);
+    // 原单号整批一个数组参数（2026-12-30 第二批 Codex 第 1 轮：IN (…) 一个号一个参数，全公司几千个号迟早碰到 65535 的上限）
+    assert.match(sql, /WHERE p\.company_id = \?\s+AND p\.parent_tracking_no IS NULL\s+AND p\.tracking_no = ANY\(\?::text\[\]\)/);
     assert.match(sql, /LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id/);
     assert.match(sql, /g\.parent_tracking_no = c\.tracking_no AND g\.company_id = c\.company_id/);
     assert.match(sql, /p\.order_id AS parent_order_id/);
     assert.match(sql, /c\.order_id AS child_order_id/);
     // 原单号去重：W 出现两次也只问一次
-    assert.deepEqual([...values[1].values].sort(), ["C", "D", "JL-3053", "K", "L", "M", "M-1", "N", "S", "W"]);
+    assert.ok(Array.isArray(values[1]), "原单号要整批作为一个数组参数");
+    assert.deepEqual([...values[1]].sort(), ["C", "D", "JL-3053", "K", "L", "M", "M-1", "N", "S", "W"]);
     // 原单在柜里：装柜记录，或者旧的「柜号」那一格填了（柜号只拿来判断填没填，不拿回来）
     assert.match(sql, /\(NULLIF\(btrim\(p\.container_no\), ''\) IS NOT NULL\s+OR EXISTS \(SELECT 1 FROM shipment_container_items AS i WHERE i\.shipment_id = p\.id\)\) AS parent_in_container/);
     assert.equal((sql.match(/container_no/g) ?? []).length, 1, "柜号只出现在判断里");
@@ -731,8 +734,11 @@ async function main(): Promise<void> {
     assert.equal(await cellOf(exportData("customer"), "apps/web/public/templates/lastmile/customer-receipt-template.xlsx", "sheet1", "C6"), "YW0001500-1");
     assert.equal(await cellOf(exportData("customer", { displayTrackingNo: "YW0001500-1" }), "apps/web/public/templates/lastmile/customer-receipt-template.xlsx", "sheet1", "C6"), "YW0001500-1");
   });
-  await check("F3 柜子派送清单（员工内部，第二批再改）：就算带了显示号也照旧印子单号", async () => {
-    assert.equal(await cellOf(exportData("container", { displayTrackingNo: "YW0001500" }), "apps/web/public/templates/lastmile/internal-dispatch-template.xlsx", "sheet1", "B10"), "YW0001500-1");
+  await check("F3 柜子派送清单（12-30 第二批起）：「运单号」印显示号（没分柜 = 原单号）；老接口不下发照旧印子单号", async () => {
+    const internal = "apps/web/public/templates/lastmile/internal-dispatch-template.xlsx";
+    assert.equal(await cellOf(exportData("container", { displayTrackingNo: "YW0001500" }), internal, "sheet1", "B10"), "YW0001500");
+    assert.equal(await cellOf(exportData("container"), internal, "sheet1", "B10"), "YW0001500-1");
+    assert.equal(await cellOf(exportData("container", { displayTrackingNo: "YW0001500-1" }), internal, "sheet1", "B10"), "YW0001500-1");
   });
   await check("F4 展开成行：displayTrackingNo 跟着走，没给就用 trackingNo；合并、去重、序号照旧认 trackingNo", () => {
     const [line] = expandTemplateLines(exportData("customer", { displayTrackingNo: "YW0001500" }));
@@ -741,7 +747,7 @@ async function main(): Promise<void> {
     assert.equal(expandTemplateLines(exportData("customer"))[0].displayTrackingNo, "YW0001500-1");
     const src = read("apps/web/src/modules/lastmile/exportDispatchWorkbooks.ts");
     assert.match(src, /setTextCell\(xml, `C\$\{row\}`, line\.displayTrackingNo, strings\)/);
-    assert.match(src, /setTextCell\(xml, `B\$\{row\}`, line\.trackingNo, strings\)/, "派送清单 B 列照旧");
+    assert.match(src, /setTextCell\(xml, `B\$\{row\}`, line\.displayTrackingNo, strings\)/, "派送清单 B 列印显示号（12-30 第二批）");
     assert.match(src, /new Set\(lines\.map\(\(line\) => line\.trackingNo\)\)\.size/, "总票数照旧按内部号数");
   });
 
@@ -761,14 +767,17 @@ async function main(): Promise<void> {
     assert.equal(match({ trackingNo: null, childTrackingNos: [] }, "Y"), false);
     assert.match(src, /\.filter\(\(item\) => !search\.batchNo \|\| orderTrackingNoMatches\(item, search\.batchNo\)\)/);
   });
-  await check("G2 导出筛选：客户那一行输 -1 也能筛出原单；员工那一行（第二批）照旧只比原单号", () => {
-    const { EMPTY_SHIPMENT_FILTER, clientOrderFilterRow, matchesShipmentFilter, staffShipmentFilterRow } = loadModule("apps/web/src/modules/shipment/export-filter.ts");
+  await check("G2 导出筛选：客户那一行输 -1 也能筛出原单；员工 / 管理员那两行（12-30 第二批起）带了子单号也一样，老后端不带照旧只比原单号", () => {
+    const { EMPTY_SHIPMENT_FILTER, adminOrderFilterRow, clientOrderFilterRow, matchesShipmentFilter, staffShipmentFilterRow } = loadModule("apps/web/src/modules/shipment/export-filter.ts");
     const filter = { ...EMPTY_SHIPMENT_FILTER, trackingNo: " YW0001500-1 " };
     assert.equal(matchesShipmentFilter(clientOrderFilterRow({ trackingNo: "YW0001500", childTrackingNos: ["YW0001500-1"] }), filter), true);
     assert.equal(matchesShipmentFilter(clientOrderFilterRow({ trackingNo: "YW0001500", childTrackingNos: [] }), filter), false);
     assert.equal(matchesShipmentFilter(clientOrderFilterRow({ trackingNo: "YW0001500" }), filter), false);
     assert.equal(matchesShipmentFilter(clientOrderFilterRow({ trackingNo: "YW0001500", childTrackingNos: ["YW0001500-1"] }), { ...EMPTY_SHIPMENT_FILTER, trackingNo: "YW0001500" }), true);
     assert.equal(matchesShipmentFilter(staffShipmentFilterRow({ trackingNo: "YW0001500" } as any), filter), false);
+    assert.equal(matchesShipmentFilter(staffShipmentFilterRow({ trackingNo: "YW0001500", childTrackingNos: ["YW0001500-1"] } as any), filter), true);
+    assert.equal(matchesShipmentFilter(adminOrderFilterRow({ trackingNo: "YW0001500" } as any), filter), false);
+    assert.equal(matchesShipmentFilter(adminOrderFilterRow({ trackingNo: "YW0001500", childTrackingNos: ["YW0001500-1"] } as any), filter), true);
   });
 
   /* ─────────── H 接口下发（源码；连库真跑见 test-child-no-display-db.ts） ─────────── */
@@ -784,8 +793,9 @@ async function main(): Promise<void> {
   });
   await check("H2 通知、两个签收单接口、客户订单列表：一页一起查，不在循环里查", () => {
     assert.match(read("apps/api/src/modules/client-notifications/routes.ts"), /const displayNos = await loadDisplayTrackingNos\(prisma, auth\.companyId, logs\.map\(\(log\) => log\.shipment\)\);/);
-    assert.match(read("apps/api/src/modules/admin-ops/routes.ts"), /const displayNos = await loadDisplayTrackingNos\(prisma, auth\.companyId, selectedRows\.map\(\(row\) => row\.shipment\)\);/);
-    assert.match(read("apps/api/src/modules/loading-manifests/routes.ts"), /const displayNos = await loadDisplayTrackingNos\(prisma, auth\.companyId, items\.map\(\(item\) => item\.shipment\)\);/);
+    // 两个签收单接口 12-30 第二批起放进只读快照里读（派送单 / 装柜记录和家底同一个时刻，Codex 审查第 3 轮），还是一页一句
+    assert.match(read("apps/api/src/modules/admin-ops/routes.ts"), /const displayNos = picked\.length > 0 \? await loadDisplayTrackingNos\(tx, auth\.companyId, picked\.map\(\(row\) => row\.shipment\)\) : new Map<string, string>\(\);/);
+    assert.match(read("apps/api/src/modules/loading-manifests/routes.ts"), /const displayNos = items\.length > 0 \? await loadDisplayTrackingNos\(tx, auth\.companyId, items\.map\(\(item\) => item\.shipment\)\) : new Map<string, string>\(\);/);
     const orders = read("apps/api/src/modules/orders/routes.ts");
     assert.match(orders, /where: \{ companyId: auth\.companyId, parentTrackingNo: \{ in: pageParentNos \}, order: \{ clientId: auth\.userId \} \}/, "子单号也要按「是自己的单」过滤");
   });

@@ -17,6 +17,7 @@ const SHIPMENT_STATUS_ZH: Record<string, string> = Object.fromEntries(DEFAULT_ST
 import { loadOrderTotalMetrics } from "./total-metrics";
 import { countShipmentOverview } from "./overview-counts";
 import { loadPartialAhead } from "./partial-status";
+import { displayNoFrom, loadDisplayFamilies } from "./display-tracking-no";
 import { CHAIPAI_LOG_MESSAGE, CONTAINER_PUSH_LOG_MESSAGE, CURRENT_STATUS_LOG_MESSAGE, deleteBlockedReasonOf, MANAGED_LASTMILE_LOG_MESSAGE } from "./managed-lastmile-log";
 import { findDeletedLogAudits } from "./deleted-log-audits";
 import { BusinessError } from "../core/business-error";
@@ -668,15 +669,22 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
     const parentIds = items.filter(i => !i.parentTrackingNo).map(i => i.trackingNo);
     // 本页父单里哪些已经分过柜（有子单）——尾端候选用它把「自己 0 件」的汇总父单筛掉（2026-09-10）
     const parentsWithChildren = new Set<string>();
+    /* 每张原单名下的子单号（2026-12-30 没分柜不显示 -1 第二批）：只用来搜 —— 员工照柜子派送清单、轨迹里看到的 -1 来搜，要能找到原单那一行。
+       跟客户端 /client/orders 同一个口径：跟原单同一张订单的才算（挂错订单的脏子单不带）。复用这一句子单查询，不另查（Codex 审查第 1 轮） */
+    const childNosByParent = new Map<string, string[]>();
     if (parentIds.length > 0) {
       const childRows = await prisma.shipment.findMany({
         where: { parentTrackingNo: { in: parentIds }, companyId: auth.companyId },
-        select: { parentTrackingNo: true, packageCount: true },
+        select: { parentTrackingNo: true, packageCount: true, trackingNo: true, orderId: true },
+        orderBy: { trackingNo: "asc" },
       });
       const childSum = new Map<string, number>();
+      const parentOrderOf = new Map(items.filter((item) => !item.parentTrackingNo).map((item) => [item.trackingNo, item.orderId ?? null]));
       for (const c of childRows) {
         parentsWithChildren.add(c.parentTrackingNo!);
         childSum.set(c.parentTrackingNo!, (childSum.get(c.parentTrackingNo!) ?? 0) + (c.packageCount ?? 0));
+        const parentOrderId = parentOrderOf.get(c.parentTrackingNo!);
+        if (parentOrderId && c.orderId === parentOrderId) childNosByParent.set(c.parentTrackingNo!, [...(childNosByParent.get(c.parentTrackingNo!) ?? []), c.trackingNo]);
       }
       for (const item of items) {
         if (!item.parentTrackingNo) {
@@ -692,14 +700,32 @@ export function registerShipmentRoutes(app: MinimalHttpApp): void {
     // 尾端候选需要区分汇总父单；普通列表保持原有查询和响应。
     // hasChildren 直接复用上面「补父单总件数」那次子单查询的结果，不再多查一次。
     if (includeChildren) {
+      /* 尾端候选（原单子单混着）每张子单带（2026-12-30 没分柜不显示 -1 第二批，规矩见 packages/shared-types/display-tracking-no.ts）：
+         ① displayTrackingNo 显示号 —— 只给人看，勾选、建派送单照旧认 id；
+         ② familyParentTrackingNo 核过的原单号 —— 跟原单同一张订单才给（Codex 审查第 1 轮：挂错订单的脏子单不能让粘原单号时
+            提示成「别人的原单分成了这几张」）。parentTrackingNo 照旧原样给。尾端不用子单号搜原单，这里不带 childTrackingNos */
+      const families = await loadDisplayFamilies(prisma, auth.companyId, items.map((item) => item.parentTrackingNo));
       ok(res, {
-        items: items.map((item) => ({ ...item, hasChildren: !item.parentTrackingNo && parentsWithChildren.has(item.trackingNo) })),
+        items: items.map((item) => {
+          const family = item.parentTrackingNo ? families.get(item.parentTrackingNo) : undefined;
+          return {
+            ...item,
+            displayTrackingNo: displayNoFrom(families, item),
+            ...(item.parentTrackingNo
+              ? { familyParentTrackingNo: family?.parentOrderId && family.parentOrderId === item.orderId ? item.parentTrackingNo : null }
+              : {}),
+            hasChildren: !item.parentTrackingNo && parentsWithChildren.has(item.trackingNo),
+          };
+        }),
         page, pageSize, total,
         ...orderMeta,
       });
       return;
     }
-    ok(res, { items, page, pageSize, total, ...orderMeta });
+    ok(res, {
+      items: items.map((item) => (item.parentTrackingNo ? item : { ...item, childTrackingNos: childNosByParent.get(item.trackingNo) ?? [] })),
+      page, pageSize, total, ...orderMeta,
+    });
   });
 
   // 按需加载单个订单的产品图

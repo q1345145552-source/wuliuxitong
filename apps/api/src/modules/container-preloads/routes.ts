@@ -27,6 +27,7 @@ import { ok, requireRole } from "../core/http-utils";
 import { requirePositiveInt } from "../core/int-guard";
 import { hideOperatorIdentity } from "../core/operator-visibility";
 import { carryCustomsToContainer } from "../customs-sheets/carry-over";
+import { displayNoOr, displayNosForMessage } from "../shipments/display-tracking-no";
 import { LOADING_TERMINAL_ZH } from "../loading-manifests/loading-rules";
 import {
   createLoadingContainer, isDbConflict, isPrismaError, isUniqueClash, loadShipmentIntoContainer, manifestDateKey,
@@ -528,7 +529,17 @@ export function registerContainerPreloadRoutes(app: MinimalHttpApp): void {
         });
         return { containerId: box.id, containerNo: box.containerNo, bills: items.length, partial, customs };
       }, CONFIRM_TX);
-      ok(res, { message: `已确认装柜：柜号 ${result.containerNo}，装了 ${result.bills} 票`, ...result });
+      /* 「这几票请到柜子的报关资料里核对」写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：整票装进来的子单写原单号，
+         跟柜子报关资料页面上每票的标题一样。事务已经提交，在外面查；查不出来照旧写子单号。存进库的修改记录照旧是真号 */
+      const resetRows = result.customs.reset.length > 0
+        ? await prisma.shipment.findMany({
+          where: { companyId: auth.companyId, trackingNo: { in: result.customs.reset } },
+          select: { trackingNo: true, parentTrackingNo: true },
+        }).catch(() => [])
+        : [];
+      const resetShown = await displayNosForMessage(prisma, auth.companyId, resetRows);
+      const customs = { ...result.customs, reset: result.customs.reset.map((no) => displayNoOr(resetShown, no)) };
+      ok(res, { message: `已确认装柜：柜号 ${result.containerNo}，装了 ${result.bills} 票`, ...result, customs });
     } catch (e) {
       if (e instanceof BusinessError) throw e;
       if (isUniqueClash(e)) {

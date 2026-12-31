@@ -4,6 +4,7 @@ import { logger } from "../core/logger";
 import { prisma } from "../../db/prisma";
 import { finance2HoldsConfig, type HoldMode } from "./config";
 import { STALE_AFTER_MS, writeHoldLogs, type HoldLogInput } from "./store";
+import { displayNosForMessage } from "../shipments/display-tracking-no";
 
 /**
  * 放货前查扣货名单（约定 5.3 第 2、5 条）。只管「判断」，各个放货入口自己决定拦了以后怎么办：
@@ -149,11 +150,16 @@ export async function evaluateRelease(db: Db, candidates: ReleaseCandidate[], no
 /** 前端认这个开头，弹出「扣货名单」那一块（重新核对按钮在那里） */
 export const HOLD_MESSAGE_MARK = "【扣货】";
 
-export function heldMessage(held: HeldItem[], generatedAt: Date, verb = "不能放货"): string {
+/**
+ * 被扣的票写成一句话。`shown`：单号 → 对外显示的号（2026-12-30 没分柜不显示 -1 第二批，见 heldDisplayNos）——
+ * 没分柜的子单写原单号，跟装柜管理、尾端派送页面上看到的一样；不传或查不到照旧写子单号。只换话里的号，日志照旧记真号。
+ */
+export function heldMessage(held: HeldItem[], generatedAt: Date, verb = "不能放货", shown?: ReadonlyMap<string, string>): string {
   const byMark = new Map<string, string[]>();
   for (const h of held) {
     const list = byMark.get(h.customerMark) ?? [];
-    if (!list.includes(h.trackingNo)) list.push(h.trackingNo);
+    const no = shown?.get(h.trackingNo) ?? h.trackingNo;
+    if (!list.includes(no)) list.push(no);
     byMark.set(h.customerMark, list);
   }
   const who = [...byMark].map(([mark, nos]) => `${mark}（${nos.join("、")}）`).join("；");
@@ -162,9 +168,21 @@ export function heldMessage(held: HeldItem[], generatedAt: Date, verb = "不能�
 }
 
 export class HoldBlockedError extends BusinessError {
-  constructor(public readonly result: GateResult) {
-    super(heldMessage(result.held, result.listGeneratedAt!), 409);
+  constructor(public readonly result: GateResult, shown?: ReadonlyMap<string, string>) {
+    super(heldMessage(result.held, result.listGeneratedAt!, "不能放货", shown), 409);
   }
+}
+
+/**
+ * 被扣的票对外显示的号（2026-12-30 没分柜不显示 -1 第二批），给 heldMessage / HoldBlockedError 用。
+ * 母单就是原单号（motherOf 只认 parentTrackingNo 字段），拿来查家底；查不出来返回空表、照旧写子单号。
+ * ⚠️ 在事务里只能用在「接下来就要报错回滚」的路上（见 displayNosForMessage）；成功路上的提示先提交再换号。
+ */
+export async function heldDisplayNos(db: Db, companyId: string, held: HeldItem[]): Promise<Map<string, string>> {
+  return displayNosForMessage(db, companyId, held.map((h) => ({
+    trackingNo: h.trackingNo,
+    parentTrackingNo: h.motherTrackingNo !== h.trackingNo ? h.motherTrackingNo : null,
+  })));
 }
 
 /** 日志不跟事务走、不等它写完（写不上只打日志）；测试用 flushHoldLogs 等它写完 */
@@ -202,12 +220,17 @@ export function logHeldAfterCommit(result: GateResult, ctx: { entry: string; ope
  * 单票入口用：判断，被扣的就抛 HoldBlockedError（整个操作不做，事务一起撤）。
  * observe 模式只记日志不拦。返回判断结果（调用方可以把 notice 带给前端）。
  */
-export async function assertReleasable(db: Db, candidates: ReleaseCandidate[], ctx: { entry: string; operatorId?: string | null }): Promise<GateResult> {
+export async function assertReleasable(
+  db: Db,
+  candidates: ReleaseCandidate[],
+  ctx: { entry: string; operatorId?: string | null; companyId?: string },
+): Promise<GateResult> {
   const result = await evaluateRelease(db, candidates);
   if (result.held.length === 0) return result;
   if (result.enforce) {
     logHeld(result, ctx, "block", "拦了");
-    throw new HoldBlockedError(result);
+    // 报错的话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）；接下来就是报错回滚，在事务里多查一句没关系。日志照旧记真号（上一行）
+    throw new HoldBlockedError(result, ctx.companyId ? await heldDisplayNos(db, ctx.companyId, result.held) : undefined);
   }
   logHeld(result, ctx, "observe", "试运行：本来会拦，没拦");
   return result;

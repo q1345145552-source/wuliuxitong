@@ -164,6 +164,8 @@ export const LOADING_ZH = {
   clAlreadyIn: "已在本柜",
   clLoadedIn: "已装柜({no})",
   clChildLoaded: "{no}: {n}件 → {container}",
+  // 没分柜（整票装进一个柜、只拆出一张子单）：那张子单对外就写原单号，跟这一行同一个号，不再重复写号（2026-12-30 第二批）
+  clWholeLoaded: "整票已装: {n}件 → {container}",
   clDeleteHeading: "删除柜子 {no}",
   clUnloadHeading: "卸柜 · {no}",
   clUnloadCount: "卸柜件数（本柜已装 {n} 件）",
@@ -337,6 +339,7 @@ export const LOADING_TH: Record<keyof typeof LOADING_ZH, string> = {
   clAlreadyIn: "อยู่ในตู้นี้แล้ว",
   clLoadedIn: "โหลดแล้ว ({no})",
   clChildLoaded: "{no}: {n} ชิ้น → {container}",
+  clWholeLoaded: "โหลดทั้งใบแล้ว: {n} ชิ้น → {container}",
   clDeleteHeading: "ลบตู้ {no}",
   clUnloadHeading: "นำออกจากตู้ · {no}",
   clUnloadCount: "จำนวนชิ้นที่นำออก (ตู้นี้โหลดไว้ {n} ชิ้น)",

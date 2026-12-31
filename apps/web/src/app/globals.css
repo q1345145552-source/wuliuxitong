@@ -2607,6 +2607,13 @@ body.detail-modal-open {
   color: var(--bad);
 }
 
+/* 粘的是真分柜的原单号：不是错，是请员工自己挑（2026-12-30 没分柜不显示 -1 第二批） */
+.a3-shell .lastmile-alert--note {
+  border: 1px solid rgba(180, 83, 9, 0.25);
+  background: #fff7ed;
+  color: var(--warn);
+}
+
 .a3-shell .lastmile-quick-clients {
   display: flex;
   gap: 5px;

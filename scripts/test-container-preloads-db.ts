@@ -512,6 +512,24 @@ async function main(): Promise<void> {
       assert.equal((await pm.containerPreload.findUnique({ where: { id: pre.id } })).status, "open");
     });
 
+    await test("C6c 整票装进柜、货跟清单上存的不一样：回话里「请到柜子的报关资料里核对」那几票写显示号（原单号，跟柜子报关资料页上一样）；柜子那边存的修改记录照旧是真号（2026-12-30 没分柜不显示 -1 第二批，审查第 1 轮）", async () => {
+      const whole = await seed({ pieces: 4, products: [{ boxes: 4, name: "碗" }] });
+      const same = await seed({ pieces: 2 });
+      const pre = await newPreload();
+      await put(pre.id, [{ trackingNo: whole.trackingNo }, { trackingNo: same.trackingNo }]);
+      const sheet = await must("GET /staff/customs-sheets", STAFF, undefined, { preload: pre.id });
+      await must("POST /staff/customs-sheets/save", STAFF, { form: sheet.form, note: "预排", baseVersion: 0, sourceHash: sheet.sourceHash, reviewed: false }, { preload: pre.id });
+      // 存完版本，那票的产品名被改了：带不过去
+      await pm.orderProduct.updateMany({ where: { orderId: whole.orderId }, data: { itemName: "碗（改过）" } });
+      const r = await must("POST /staff/container-preloads/confirm", STAFF, { containerNo: uniq("BOX") }, { id: pre.id });
+      assert.equal(r.customs.carried, true);
+      assert.deepEqual(r.customs.reset, [whole.trackingNo], "整票装进去的那张子单对外就是原单号");
+      const v1 = await must("GET /staff/customs-sheets", STAFF, undefined, { id: r.containerId, version: "1" });
+      assert.deepEqual(v1.omitted, [`${whole.trackingNo}-1`], "存进库的缺票名单照旧是真号");
+      // 两票都是整票装进去的：带过来的那张显示时现换成原单号；缺的那张只存了号、证明不了还是现在柜里同号那张货，照写真号（dsh 第 2 轮）
+      assert.deepEqual(v1.shownNos, { [`${same.trackingNo}-1`]: same.trackingNo }, "带过来的那票显示时现换，缺票名单不换");
+      assert.match(v1.history[0].note, new RegExp(`${whole.trackingNo}-1`), "修改记录备注照旧是真号");
+    });
     await test("C6b 缺票的那一版：缺的票后来不在柜里了（卸走），柜里的货跟这一版一模一样 → 当「当前资料」就是完整的、不再标缺票、能导出；当历史版本看照旧标缺票（dsh 第 3 轮）", async () => {
       const multi = await seed({ pieces: 10, products: [{ boxes: 6, name: "杯子" }, { boxes: 4, name: "盘子" }] });
       const single = await seed({ pieces: 3 });

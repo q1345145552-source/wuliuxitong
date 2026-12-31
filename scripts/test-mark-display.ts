@@ -132,7 +132,8 @@ const WEB_ALLOW: Allow[] = [
   // 报关资料（2026-12-16 Codex 建、12-20 Claude 接手）：这几处的 name 是「产品名称」（CustomsProduct.name / 申报行 name），不是客户名字；
   // 报关清单上客户那一格写的是唛头（mark = clientId）
   { file: "apps/web/src/modules/customs-sheets/BillRows.tsx", re: exactLine('{cell("name", p.name)}'), why: "报关资料：产品名称" },
-  { file: "apps/web/src/modules/customs-sheets/Editor.tsx", re: exactLine("&& (!query || [bill.reference, base.mark, base.shipmentNo, ...bill.lines.map(l => l.name)].some(x => x.toLowerCase().includes(query))));"), why: "报关资料搜索：申报产品名称" },
+  // 2026-12-30 没分柜不显示 -1 第二批：搜索也认给人看的号（shownOf），搜的还是这几样
+  { file: "apps/web/src/modules/customs-sheets/Editor.tsx", re: exactLine("&& (!query || [bill.reference, base.mark, base.shipmentNo, shownOf(base.shipmentNo), ...bill.lines.map(l => l.name)].some(x => x.toLowerCase().includes(query))));"), why: "报关资料搜索：申报产品名称" },
   { file: "apps/web/src/modules/customs-sheets/workbook.ts", re: exactLine("while (j < lines.length && product.name === lines[j].name && product.photo === lines[j].photo"), why: "报关清单导出：同名产品合并" },
   { file: "apps/web/src/modules/customs-sheets/workbook.ts", re: /^Object\.assign\(values, \{ A: detail\.mark, B: detail\.reference, D: l\.name, E: t\.count, F: num\(l\.pcs\),$/, why: "报关清单导出：D 列产品名称（A 列是唛头）" },
   // ── 搜索：按名字也能搜，但不显示 ──

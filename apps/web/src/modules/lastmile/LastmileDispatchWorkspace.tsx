@@ -10,6 +10,11 @@ import SearchingState from "../layout/SearchingState";
 import { MAX_SIGN_PHOTOS, signPhotoCountOf, signRoomOf } from "../../../../../packages/shared-types/sign-photos";
 import { downloadLastmileCustomerWorkbook } from "./exportDispatchWorkbooks";
 import type { LastmileOrderItem, LastmileShipmentOption, LastmileWdGroup } from "./types";
+import { shownNo, trackNoOf } from "./display-no";
+import {
+  initialPaste, pasteChecks, pasteClear, pasteConfirm, pasteDropMany, pasteEdited, pasteListChanged, pasteNeedsFresh, pasteNotes, pasteSelectMany, pasteToggle,
+  type ListStatus, type PasteNotes, type PasteSession,
+} from "./paste-session";
 import {
   buildLastmileWdGroups,
   filterLastmileWdGroups,
@@ -53,20 +58,39 @@ function addressLabel(order: LastmileOrderItem): string {
   return order.receiverAddress?.trim() || "收货地址未填写";
 }
 
+/** 老后台（不带原因码）回的「还在别的派送单派送中、要不要改派」就这两句（apps/api/src/modules/admin-ops/routes.ts）；
+    别的话里正好有「派送中」三个字（唛头、单号里带着）也不算（Codex 第 5、6 轮建议） */
+const isDeliveringConflictText = (message: string): boolean =>
+  message.startsWith("下面运单还在别的派送单里派送中：") || /正在 \S+ 派送中，派送信息已变化，请重新确认改派。$/.test(message);
+
+/** 粘贴那几句里「还没办好」的：原来对上的那张变了、分成了几张（连同分成的是哪几张单：id + 写的号）、说不清、先没勾、已经取消勾选 ——
+    点建时、改派重发前跟手上那份一比，变了就不建（勾的单一样、原单号却分成了两张这种，Codex 审查第 7 轮第 8、10 条；
+    分成两张变成三张也算，第 8 轮第 7 条；同号换了一张（卸了重装）也算，第 9 轮第 5 条） */
+const openIssues = (n: PasteNotes): string => JSON.stringify([n.changed, n.splitKeys, n.ambiguous, n.held, n.revoked]);
+
+/** 两份粘贴勾选勾的是不是同几张 */
+const sameSelected = (a: PasteSession, b: PasteSession): boolean => a.selected.size === b.selected.size && [...a.selected].every((id) => b.selected.has(id));
+
+/** 带空格那几段还在等可派送运单拉全了再核：不建时说的话 */
+const heldToSay = (segments: string[]): string =>
+  `带空格的 ${segments.join("、")} 还没核（可派送运单这次可能不全或不是最新的），这次没建。请等列表拉全（或点「重新加载可派送运单」），或者用逗号、换行分开再匹配，再建`;
+
 export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspaceProps) {
   const [activeView, setActiveView] = useState<"tasks" | "create">("tasks");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  /* 批量粘贴勾选的整套状态（勾着哪几张、每张是哪个号勾上的、员工自己勾的 / 取消过的、自动撤掉过的号、等列表拉完再比的那段字、几句提示），
+     放在一个对象里，每个动作一个纯函数算下一份（paste-session.ts）—— 2026-12-30 没分柜不显示 -1 第二批，Codex 审查第 3 轮：
+     原来十来个状态、三个 effect 互相抢着改，等加载 / 自动重比 / 员工取消 / 同号换单交叉起来就勾错、勾多、只派一部分。
+     老规矩照旧在里面：粘贴的单号等可派送运单拉完再比（2026-12-25 老板：搜运单时先显示「查询中」，别先说没搜到）；
+     列表根本没拉下来时不说「没找到」；手上那份不全时对不上的号只说「没能确认」（2026-12-25 Codex 审查第 1、3 轮） */
+  const [paste, setPaste] = useState(initialPaste);
+  const selected = paste.selected;
+  /** 光标在不在粘贴框里：列表拉完那一刻员工还在框里打字，等着的那段先不比（不拿半截号去比），离开框再比（Codex 审查第 3 轮第 3 条） */
+  const batchFocused = useRef(false);
+  /** 建单请求在路上时读「现在」的勾选（回 409 要重发前核一下勾选变没变，Codex 审查第 4 轮第 6 条） */
+  const pasteRef = useRef<PasteSession>(paste);
+  pasteRef.current = paste;
   const [shipmentSearch, setShipmentSearch] = useState("");
   const [batchInput, setBatchInput] = useState("");
-  const [batchMissing, setBatchMissing] = useState<string[]>([]);
-  /* 粘贴的单号等可派送运单拉完再比（2026-12-25 老板：搜运单时先显示「查询中」，别先说没搜到）：
-     刚进这一栏、点了搜索框（会重拉）时列表还在路上，拿手上这份（空的 / 旧的）比，会把还没拉到的号说成「没找到，未加入」 */
-  const [batchPending, setBatchPending] = useState(false);
-  /** 列表根本没拉下来时不说「没找到」，说这一句 */
-  const [batchNote, setBatchNote] = useState("");
-  /** 比的时候手上那份可派送运单不全（"cut"：超过上限没拿全 / 刷新没成功；"stale"：悄悄重拉没成功、可能是旧的）：
-      对不上的号只说「没能确认」，不说「没找到」（2026-12-25 Codex 审查第 1、3 轮） */
-  const [batchUnsure, setBatchUnsure] = useState<false | "cut" | "stale">(false);
   const [driverName, setDriverName] = useState("");
   const [licensePlate, setLicensePlate] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
@@ -90,6 +114,12 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   const signFileRef = useRef<HTMLInputElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const dispatchPending = useRef(false);
+  /** 建单请求在路上（busy 签收、撤销签收那几个也用，这个只管建单）：勾选不动、列表变了记在影子里（Codex 审查第 5、6 轮第 6、9 条） */
+  const [dispatching, setDispatching] = useState(false);
+  /** 建单请求在路上时的影子：列表每变一次都在它上面核一遍（中间那份看到的「说不清」也记下），勾选不动；没建成 / 回 409 要重发时用它 */
+  const shadowRef = useRef<PasteSession | null>(null);
+  /** 点建那一刻的列表和样子：请求在路上时页面上那几句话按它算（不然列表一变就冒出「建单会失败」，可这次请求其实建成了，Codex 第 6 轮建议 14） */
+  const submitListRef = useRef<{ list: typeof props.lmShipments; status: ListStatus } | null>(null);
 
   const allGroups = useMemo(() => buildLastmileWdGroups(props.lmOrderList), [props.lmOrderList]);
   const summary = useMemo(() => lastmileSummaryOf(allGroups), [allGroups]);
@@ -121,6 +151,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     if (!query) return props.lmShipments;
     return props.lmShipments.filter((shipment) => [
       shipment.trackingNo,
+      // 列表上写的显示号（没分柜的是原单号，2026-12-30 第二批）也要搜得到；真号照旧认（旧清单印的是 -1）
+      shipment.displayTrackingNo,
       shipment.clientId,
       shipment.itemName,
       shipment.receiverName,
@@ -140,13 +172,9 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   }, [page, totalPages]);
 
   const resetCreateDraft = () => {
-    setSelected(new Set());
+    setPaste(initialPaste());
     setShipmentSearch("");
     setBatchInput("");
-    setBatchMissing([]);
-    setBatchPending(false);
-    setBatchNote("");
-    setBatchUnsure(false);
     setDriverName("");
     setLicensePlate("");
     setPhoneNumber("");
@@ -159,18 +187,23 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       一张都没拉到又报了错的，走「没加载出来」那条，不在这里 */
   const shipmentsIncomplete: false | "cut" | "stale" = props.shipmentsError ? (props.lmShipments.length > 0 ? "cut" : false) : props.shipmentsStale ? "stale" : false;
 
-  /** 上一轮粘贴比出来的结果作废（2026-12-25 Codex 审查第 5 轮）：员工改了框里的号、或者点了「清空已选」，
-      原来还按上一轮「没找到」的号等着列表一变就自动勾上 —— 员工删掉的号会被后台刷新勾回来、带进 WD。在等着的（batchPending）照旧，按框里最新的比 */
-  const dropBatchResult = () => {
-    setBatchMissing([]);
-    setBatchUnsure(false);
-    setBatchNote("");
-  };
+  /** 可派送运单现在的样子，交给粘贴那一套（paste-session.ts） */
+  const listStatus = { loading: props.shipmentsLoading === true, error: props.shipmentsError ?? "", stale: props.shipmentsStale === true };
+  /** 最新的列表和它的样子：建单请求在路上时勾选不动，回 409 要重发前拿它补核（Codex 审查第 5 轮第 6 条） */
+  const listNowRef = useRef<{ list: typeof props.lmShipments; status: ListStatus }>({ list: props.lmShipments, status: listStatus });
+  listNowRef.current = { list: props.lmShipments, status: listStatus };
+  /** 粘贴那块要说的几句（按现在的勾选算：员工已经勾上的不再说「已经取消勾选」「没再勾上」） */
+  const notes = useMemo(
+    () => (dispatching && submitListRef.current
+      ? pasteNotes(paste, submitListRef.current.list, submitListRef.current.status)
+      : pasteNotes(paste, props.lmShipments, { loading: props.shipmentsLoading === true, error: props.shipmentsError ?? "", stale: props.shipmentsStale === true })),
+    [paste, props.lmShipments, props.shipmentsLoading, props.shipmentsError, props.shipmentsStale, dispatching],
+  );
 
   /** 重拉可派送运单的按钮（2026-12-25 dsh 审查第 1、2 轮）：列表报错 / 可能是旧的时一直在 —— 管理员端没有右上角「刷新数据」，
       原来点了「重新加载」又失败，状态从「可能是旧的」变成「报错」，按钮就没了、没地方再试。拉的时候灰着、写「加载中…」 */
   /** 粘贴那块已经带着一个重拉按钮（「没加载出来」/ 对不上的号说「没能确认」）：下面列表里那几句就不再各出一个（dsh 第 3 轮） */
-  const batchShowsReload = !!batchNote || (batchMissing.length > 0 && batchUnsure !== false);
+  const batchShowsReload = notes.noList || (notes.missing.length > 0 && notes.unsure !== false) || notes.held.length > 0;
   const reloadShipmentsButton = (label: string) => (
     <button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)", marginLeft: 8 }}
       disabled={props.shipmentsLoading} onClick={() => void props.onLoadShipments()}>
@@ -178,95 +211,82 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     </button>
   );
 
-  const matchBatchInput = () => {
-    const numbers = batchInput.split(/[,\s\n]+/).map((value) => value.trim()).filter(Boolean);
-    if (numbers.length === 0) {
-      setBatchMissing([]);
-      setBatchPending(false);
-      setBatchNote("");
-      setBatchUnsure(false);
+  /**
+   * 员工确认框里的字：click 点「匹配并勾选」—— 他要的就是框里这几个号，先忘掉取消过的、撤掉过的；
+   * blur 离开输入框 —— 字跟最近比过的一样就不比（「清空已选」以后点一下框再离开不会又全勾回，Codex 第 2 轮）。
+   * 列表在拉就记下这段原文，拉完再比（员工又改了字，那次作废）。规则都在 paste-session.ts
+   */
+  const confirmBatchInput = (mode: "click" | "blur") => setPaste((s) => pasteConfirm(s, batchInput, mode, props.lmShipments, listStatus));
+
+  /* 可派送运单变了（拉完、刷新、报错、变成可能是旧的）：先核已经被粘贴勾上的（不对了就撤、写明请重新确认），再比等着拉完的那段字，
+     再补还没对上的号 —— 同一次算完（2026-12-30 第二批 Codex 审查第 3 轮：原来三个 effect 先后抢，拉完那一下先勾上新的一张、下一轮才撤旧的）。
+     2026-12-25 起的老规矩照旧：对不上的号列表变了就再核；「没加载出来」又好了自动再比；等着的那次拉完自动比 */
+  useEffect(() => {
+    const status = { loading: props.shipmentsLoading === true, error: props.shipmentsError ?? "", stale: props.shipmentsStale === true };
+    /* 建单请求在路上：屏上的勾选、提示都先不动（Codex 审查第 5 轮第 6 条：原来这期间列表拉回来会自动补勾，请求成功那一下又把补勾的一起清掉，
+       员工不知道少建了）；列表每变一次都在影子上核一遍（Codex 第 6 轮第 9 条：只核最后一份，中间那份看到的「说不清」就丢了），
+       没建成 / 回 409 要重发时用影子 */
+    if (dispatching) {
+      if (shadowRef.current) shadowRef.current = pasteListChanged(shadowRef.current, props.lmShipments, status, false);
       return;
     }
-    if (props.shipmentsLoading) {
-      // 还在拉：先记下，拉完下面那个 useEffect 自动再比一次（用那时候框里的号）
-      setBatchPending(true);
-      setBatchMissing([]);
-      setBatchNote("");
-      setBatchInput(numbers.join(", "));
-      return;
-    }
-    setBatchPending(false);
-    if (props.lmShipments.length === 0 && props.shipmentsError) {
-      setBatchMissing([]);
-      setBatchNote("可派送运单没加载出来，加载好了会自动再匹配。");
-      return;
-    }
-    setBatchNote("");
-    const wanted = new Set(numbers);
-    const matchedNumbers = new Set<string>();
-    const matchedIds = new Set<string>();
-    for (const shipment of props.lmShipments) {
-      if (wanted.has(shipment.trackingNo)) {
-        matchedNumbers.add(shipment.trackingNo);
-        matchedIds.add(shipment.id);
-      }
-    }
-    setSelected((current) => new Set([...current, ...matchedIds]));
-    setBatchMissing(numbers.filter((number) => !matchedNumbers.has(number)));
-    setBatchUnsure(shipmentsIncomplete);
-    setBatchInput(numbers.join(", "));
+    setPaste((s) => pasteListChanged(s, props.lmShipments, status, batchFocused.current));
+  }, [props.lmShipments, props.shipmentsLoading, props.shipmentsError, props.shipmentsStale, dispatching]);
+
+  /** 列表这会儿不可信（在拉、没刷新成功、报错）时，按原单号整票勾的、只靠带空格那段勾上的没法确认：返回要说的话，没事返回 null（点建、改派重发前都用） */
+  const unsureToSend = (s: PasteSession, status: ListStatus): string | null => {
+    if (!status.loading && !status.error && !status.stale) return null;
+    const { whole, spaced } = pasteNeedsFresh(s);
+    const why = status.loading ? "还在加载" : "刚才没刷新成功";
+    if (whole.length > 0) return `按原单号勾的 ${whole.join("、")}：可派送运单${why}，没法确认还是整票，请等列表加载好（或点「重新加载可派送运单」）再建`;
+    if (spaced.length > 0) return `按带空格那段勾的 ${spaced.join("、")}：可派送运单${why}，没法确认那段是不是拆对了，请等列表加载好（或点「重新加载可派送运单」）再建`;
+    return null;
   };
-
-  /* 粘贴对不上的号，列表变了就再核一次（2026-12-25 Codex 审查第 4 轮）：新拉回来一份、变成「可能是旧的」、报错变了 ——
-     原来那句是比的那一刻定死的：后来列表变旧了还写「没找到」，后来刷新成了还写「刚才没刷新成功」。
-     只核先前没找到的那几个号：新冒出来的照样勾上（员工自己取消勾的不会被勾回去）；说法跟着现在这份列表走；
-     列表变成一张都没拉到、又报错了，改说「没加载出来」 */
-  useEffect(() => {
-    if (batchMissing.length === 0 || batchPending || props.shipmentsLoading) return;
-    if (props.lmShipments.length === 0 && props.shipmentsError) {
-      setBatchMissing([]);
-      setBatchUnsure(false);
-      setBatchNote("可派送运单没加载出来，加载好了会自动再匹配。");
-      return;
-    }
-    const idByNo = new Map(props.lmShipments.map((shipment) => [shipment.trackingNo, shipment.id]));
-    const found = batchMissing.filter((no) => idByNo.has(no));
-    if (found.length > 0) {
-      setSelected((current) => new Set([...current, ...found.map((no) => idByNo.get(no)!)]));
-      setBatchMissing(batchMissing.filter((no) => !idByNo.has(no)));
-    }
-    setBatchUnsure(shipmentsIncomplete);
-    // 只看列表那几样变了没有；batchMissing 变了（上面刚改的）再进来一次，找不到新的就停
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.lmShipments, props.shipmentsStale, props.shipmentsError, props.shipmentsLoading, batchMissing, batchPending]);
-
-  /* 说了「没加载出来」以后列表好了（拉回来了、报错清了）：按框里现在的号再比一次（Codex 第 5 轮）——
-     原来那句红字一直挂着，跟正常的列表一起显示 */
-  useEffect(() => {
-    if (!batchNote || batchPending || props.shipmentsLoading) return;
-    if (props.lmShipments.length === 0 && props.shipmentsError) return;
-    matchBatchInput();
-    // 只看列表好没好；matchBatchInput 每次渲染都是新的
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [batchNote, batchPending, props.lmShipments, props.shipmentsError, props.shipmentsLoading]);
-
-  useEffect(() => {
-    if (batchPending && !props.shipmentsLoading) matchBatchInput();
-    // 只看「拉完了」这一下；matchBatchInput 每次渲染都是新的，放进依赖会每次渲染都比
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [batchPending, props.shipmentsLoading]);
 
   const submitDispatch = async () => {
     if (dispatchPending.current) return;
+    /* 列表刚变、还没来得及核（页面画了、effect 还没跑）就点了建：先拿最新画出来的那份列表核一遍 —— 勾的单、交后台核的、还没办好的那几句
+       有变化就不建，屏上换成核过的那份，请员工看过再点（Codex 审查第 7 轮第 8 条：原来只有回 409 重发前才补核） */
+    const latest = listNowRef.current;
+    const fresh = pasteListChanged(pasteRef.current, latest.list, latest.status, false);
+    const issuesAtSubmit = openIssues(pasteNotes(fresh, latest.list, latest.status));
+    if (!sameSelected(pasteRef.current, fresh) || JSON.stringify(pasteChecks(pasteRef.current)) !== JSON.stringify(pasteChecks(fresh))
+      || openIssues(pasteNotes(pasteRef.current, latest.list, latest.status)) !== issuesAtSubmit) {
+      pasteRef.current = fresh;
+      setPaste(fresh);
+      props.onToast("可派送运单刚刚变了，勾选已经按最新的列表核过一遍，这次没建。请看一下下面勾的、写的，再点一次建");
+      return;
+    }
+    /* 粘贴的号还在等列表拉完再匹配：这时候建，只会建手上已经勾的那几票，粘的那几个号悄悄落下（Codex 审查第 1 轮）。按钮也灰着 */
+    if (notes.pending) {
+      props.onToast("粘贴的运单号还在等可派送运单加载完再匹配，请稍等一下再建");
+      return;
+    }
+    /* 带空格那几段还在等可派送运单拉全了再核（先没勾）：这时候建，那几个号悄悄落下、建完草稿一清就没了（Codex 审查第 6 轮第 8 条）。按钮也灰着 */
+    if (notes.held.length > 0) {
+      props.onToast(heldToSay(notes.held));
+      return;
+    }
     const shipmentIds = [...selected];
+    /* 被粘贴勾上的那几张（员工自己勾的不算，2026-12-30 第二批 Codex 审查第 2、3 轮）：提交时交给后台，锁住运单以后再核一次 ——
+       按原单号整票勾的还得是整票、按自己的号勾的号没改（原单还没拆出子单）；核不上整车不建。
+       按原单号整票勾的、只靠带空格那段勾上的（Codex 第 5 轮），列表正在重拉、没刷新成功、可能是旧的时没法确认，先不建 */
+    const pastePicks = pasteChecks(paste);
+    const unsure = unsureToSend(paste, listStatus);
+    if (unsure) {
+      props.onToast(unsure);
+      return;
+    }
     if (shipmentIds.length === 0) {
       props.onToast("请先勾选运单");
       return;
     }
     const conflicts = shipmentIds.flatMap((id) => {
       const numbers = otherDeliveries(id);
-      const trackingNo = props.lmShipments.find((shipment) => shipment.id === id)?.trackingNo || id;
-      return numbers.length > 0 ? [`${trackingNo}（${numbers.join("、")}）`] : [];
+      // 写给人看的号（没分柜的是原单号，2026-12-30 第二批）
+      const shipment = props.lmShipments.find((one) => one.id === id);
+      const label = shipment ? shownNo(shipment) : id;
+      return numbers.length > 0 ? [`${label}（${numbers.join("、")}）`] : [];
     });
     const confirmMove = (details: string) => confirm(`${details}\n确定要挪到这张单吗？旧单里会去掉，客户轨迹记一条「改派」。`);
     let moveFromDelivering = false;
@@ -275,7 +295,12 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       moveFromDelivering = true;
     }
     dispatchPending.current = true;
+    shadowRef.current = paste;
+    submitListRef.current = { list: props.lmShipments, status: listStatus };
+    setDispatching(true);
     setBusy(true);
+    let created = false;
+    let reloadAfter = false;
     try {
       let result: { deliveryNo?: string; count: number; moved: number; skipped: string[]; holdNotice?: string | null } | undefined;
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -290,13 +315,52 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
             phoneNumber: appendTarget ? undefined : phoneNumber.trim(),
             deliveryDate: appendTarget ? undefined : deliveryDate,
             moveFromDelivering,
+            ...(pastePicks.length > 0 ? { pastePicks } : {}),
           }),
         });
+        /* 409 是不是「还在别的派送单派送中、要不要改派」：新后台回话里带原因（data.reason，2026-12-30 第二批 Codex 审查第 3 轮 ——
+           原来只看话里有没有「派送中」三个字，单号里正好带这三个字就会误弹改派）；老后台不带原因，照旧看话 */
+        const reasonOf = response.status === 409 && typeof response.clone === "function"
+          ? response.clone().json().then((body: { data?: { reason?: unknown } } | null) => (typeof body?.data?.reason === "string" ? body.data.reason : undefined)).catch(() => undefined)
+          : Promise.resolve(undefined);
         try {
           result = await parseApiResponse<{ deliveryNo?: string; count: number; moved: number; skipped: string[]; holdNotice?: string | null }>(response);
           break;
         } catch (error) {
-          if (attempt === 0 && response.status === 409 && error instanceof Error && error.message.includes("派送中")) {
+          const reason = await reasonOf;
+          // 老后台不带原因：只认后台真的那两句改派原话（isDeliveringConflictText；Codex 第 4 轮建议 10、第 5、6 轮建议：原来话里有「派送中」三个字就算）
+          const delivering = reason !== undefined
+            ? reason === "DELIVERING"
+            : error instanceof Error && isDeliveringConflictText(error.message);
+          if (attempt === 0 && response.status === 409 && error instanceof Error && delivering) {
+            /* 等回话这会儿列表变了（请求在路上时勾选不动）：先拿现在的列表把粘贴勾上的核一遍（不对的撤掉、写明），
+               勾选或交后台核的跟发出去那份不一样了就不重发，请员工看过再建（Codex 审查第 4 轮第 6 条、第 5 轮第 6 条）。
+               员工自己改不了 —— 请求在路上时勾选、粘贴、清空、按唛头全选、取消追加、车辆信息都灰着 */
+            const latestList = listNowRef.current;
+            const now = pasteListChanged(shadowRef.current ?? pasteRef.current, latestList.list, latestList.status, false);
+            shadowRef.current = now;
+            pasteRef.current = now;
+            setPaste(now);
+            const nowNotes = pasteNotes(now, latestList.list, latestList.status);
+            // 带空格那几段还在等列表拉全（先没勾）：跟点建时一样拦，说清是哪几段（Codex 第 6 轮第 8 条：原来重发前不看）
+            if (nowNotes.held.length > 0) {
+              props.onToast(heldToSay(nowNotes.held));
+              return;
+            }
+            const same = now.selected.size === shipmentIds.length && shipmentIds.every((id) => now.selected.has(id))
+              && JSON.stringify(pasteChecks(now)) === JSON.stringify(pastePicks)
+              // 还没办好的那几句也得跟点建时一样：勾的单没变、交后台核的也没变，可原单号这会儿分成了两张（另一张没勾）这种，也不重发（Codex 审查第 7 轮第 10 条）
+              && openIssues(nowNotes) === issuesAtSubmit;
+            if (!same) {
+              props.onToast("等回话这会儿勾选变了，这次没建。请看一下下面勾的是不是对的，再点一次建");
+              return;
+            }
+            // 列表这会儿不可信：跟点建时一样拦（Codex 第 5 轮建议 12：原来重发前不看）
+            const unsureNow = unsureToSend(now, latestList.status);
+            if (unsureNow) {
+              props.onToast(unsureNow);
+              return;
+            }
             if (!confirmMove(error.message)) return;
             moveFromDelivering = true;
             continue;
@@ -305,6 +369,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
         }
       }
       if (!result) return;
+      created = true;
       const deliveryNo = appendTarget || result.deliveryNo || "WD";
       // 只有真的挪了 / 跳过了才提，别每次都拖着「改派 0 票，跳过 0 票」
       const extras = [
@@ -323,13 +388,28 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       await props.onReloadOrders();
     } catch (error) {
       props.onToast(error instanceof Error ? error.message : "创建失败");
+      reloadAfter = true;
     } finally {
+      // 没建成：屏上换成影子（请求在路上那会儿列表变了的都核过了），换之前再拿最新画出来的那份列表核一遍 —— 回话正好落在「画了、effect 还没跑」
+      // 的空档里、接着又重拉了列表（在拉时那一轮只记看到的），那份列表看到的不能丢（Codex 审查第 7 轮第 9 条）；建成了草稿已经清掉
+      if (!created && shadowRef.current) setPaste(pasteListChanged(shadowRef.current, listNowRef.current.list, listNowRef.current.status, false));
+      shadowRef.current = null;
+      submitListRef.current = null;
       dispatchPending.current = false;
+      setDispatching(false);
       setBusy(false);
+      /* 没建成：核完再重拉可派送运单（2026-12-30 第二批 Codex 审查第 3 轮）—— 被粘贴勾上的那张变了（不是整票、拆出了货、改了号、卸了重装被删掉），
+         后台回 409 / 404 都一样，拉回来那个 effect 会核一遍、撤掉不对的、写明请重新确认 */
+      if (reloadAfter) void props.onLoadShipments();
     }
   };
 
   const startAppend = (deliveryNo: string) => {
+    // 建单请求在路上：不换车次、不清草稿（Codex 第 5 轮第 7 条：原来会把这次勾的全清掉，请求回来照样建）
+    if (dispatchPending.current) {
+      props.onToast("正在建派送单，等这一趟回来再追加");
+      return;
+    }
     resetCreateDraft();
     setAppendTarget(deliveryNo);
     setActiveView("create");
@@ -342,7 +422,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   const signImageGate = useRef(createRequestGate()).current;
   const openSignImage = async (order: LastmileOrderItem, startIndex = 0, keep: Record<string, string> = {}) => {
     const ticket = signImageGate.begin();
-    const label = order.trackingNo || order.shipmentId;
+    const label = shownNo(order);
     let refs: string[] = [];
     try {
       const listResponse = await fetch(`${apiBaseUrl()}/admin/lastmile/sign-photos?id=${encodeURIComponent(order.id)}`, {
@@ -411,7 +491,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     if (!viewer || busy) return;
     const { order, refs, index } = viewer;
     const ref = refs[index];
-    const label = order.trackingNo || order.shipmentId;
+    const label = shownNo(order);
     const shown = viewer.srcs[ref];
     if (!shown || shown.startsWith("error:")) {
       props.onToast("这张还没显示出来，看清楚了再作废");
@@ -551,7 +631,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   /** 撤销误签收（2026-09-11）：点错签收之后唯一正经的出路，只有管理端看得到这个按钮 */
   const unsignOrder = async (order: LastmileOrderItem) => {
     if (!confirm(
-      `确定撤销 ${order.deliveryNo} 里 ${order.trackingNo || order.shipmentId} 的签收吗？\n` +
+      `确定撤销 ${order.deliveryNo} 里 ${shownNo(order)} 的签收吗？\n` +
       "这票货会回到「派送中」，客户轨迹里会记一条「撤销误签收」。签收图都保留，重新签收时第一张会换成新拍的。",
     )) return;
     setBusy(true);
@@ -573,7 +653,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
 
   const deleteOrder = async (order: LastmileOrderItem) => {
     if (busy) return; // 签收图还在传 / 在作废：别把这一行删在半路上（Codex 审查第 1 轮）
-    if (!confirm(`确定从 ${order.deliveryNo} 删除运单 ${order.trackingNo || order.shipmentId}？`)) return;
+    if (!confirm(`确定从 ${order.deliveryNo} 删除运单 ${shownNo(order)}？`)) return;
     try {
       const response = await fetch(`${apiBaseUrl()}/admin/lastmile/orders?id=${encodeURIComponent(order.id)}`, {
         method: "DELETE",
@@ -654,8 +734,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
           className={activeView === "create" ? "is-active" : ""}
           style={{ background: "var(--white)" }}
           onClick={() => {
-            if (appendTarget) resetCreateDraft();
-            setAppendTarget("");
+            // 建单请求在路上：只切过去看，不清草稿、不改追加的车次（Codex 第 5 轮第 7 条）
+            if (!dispatchPending.current) {
+              if (appendTarget) resetCreateDraft();
+              setAppendTarget("");
+            }
             setActiveView("create");
           }}
         >
@@ -678,7 +761,8 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 type="button"
                 className="lastmile-button lastmile-button--secondary"
                 style={{ background: "var(--white)" }}
-                onClick={() => { resetCreateDraft(); setAppendTarget(""); setActiveView("tasks"); }}
+                disabled={busy /* 建单请求在路上：不清草稿（Codex 第 5 轮第 7 条） */}
+                onClick={() => { if (dispatchPending.current) return; resetCreateDraft(); setAppendTarget(""); setActiveView("tasks"); }}
               >
                 取消追加
               </button>
@@ -693,29 +777,86 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                   <textarea
                     rows={2}
                     value={batchInput}
-                    onChange={(event) => { setBatchInput(event.target.value); dropBatchResult(); if (!event.target.value.trim()) setBatchPending(false); /* 框清空了：不用再等着自动匹配（dsh 第 2 轮） */ }}
-                    onBlur={matchBatchInput}
+                    disabled={busy /* 建单请求在路上：锁住这次草稿（Codex 第 4 轮第 6 条） */}
+                    onChange={(event) => { const value = event.target.value; setBatchInput(value); setPaste((s) => pasteEdited(s, value)); /* 字改了：上一轮的几句话作废；在等列表拉完的照样等、等最新的字（框清空了就不等）；离开输入框或点「匹配并勾选」再比 */ }}
+                    onFocus={() => { batchFocused.current = true; }}
+                    onBlur={() => { batchFocused.current = false; confirmBatchInput("blur"); /* 离开输入框也比（字没改就不比），员工自己取消勾的不勾回来；要重新全勾点「匹配并勾选」 */ }}
                     placeholder="用逗号、空格或换行分隔"
                     style={inputStyle}
                   />
-                  <button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)" }} onClick={matchBatchInput}>
+                  <button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)" }} disabled={busy} onClick={() => confirmBatchInput("click")}>
                     匹配并勾选
                   </button>
                 </div>
               </label>
-              {batchPending && (
+              {notes.pending && (
                 <SearchingState variant="inline" description="可派送运单还在加载，加载完自动匹配并勾选" className="lastmile-batch-searching" />
               )}
-              {batchNote && (
-                <div className="lastmile-alert lastmile-alert--error"><strong>{batchNote}</strong>{reloadShipmentsButton("重新加载可派送运单")}</div>
+              {notes.noList && (
+                <div className="lastmile-alert lastmile-alert--error"><strong>可派送运单没加载出来，加载好了会自动再匹配。</strong>{reloadShipmentsButton("重新加载可派送运单")}</div>
               )}
-              {batchMissing.length > 0 && (
+              {notes.revoked.length > 0 && (
+                <div className="lastmile-alert lastmile-alert--note" role="status">
+                  <strong>刚才粘贴自动勾上的这几票后来变了（不再是整票、拆出了货、改了号或者换了一张），已经取消勾选，请看下面重新确认：</strong>
+                  <span>{notes.revoked.join("、")}</span>
+                </div>
+              )}
+              {notes.changed.length > 0 && (
+                <div className="lastmile-alert lastmile-alert--note" role="status">
+                  {/* 撤掉时那张还勾着（员工单独写过它的号、或者是员工自己勾的），没写「已经取消勾选」；框里又写到这个号，也没自动勾别的单 ——
+                      不说一句员工就不知道这个号落下了（Codex 第 5 轮第 3 条） */}
+                  <strong>这几个号原来对上的那张后来变了（改了号、换了一张或者不再是整票），没有自动勾，请在下面列表里确认：</strong>
+                  <span>{notes.changed.join("、")}</span>
+                </div>
+              )}
+              {notes.skipped.length > 0 && (
+                <div className="lastmile-alert lastmile-alert--note" role="status">
+                  <strong>这几个号你刚才自己取消过勾选，没有再自动勾上（要勾就点「匹配并勾选」，或在下面列表里勾）：</strong>
+                  <span>{notes.skipped.join("、")}</span>
+                </div>
+              )}
+              {notes.ambiguous.length > 0 && (
+                <div className="lastmile-alert lastmile-alert--note" role="status">
+                  {/* 不说「没有自动勾选」：先拉到半截时按空格拆开勾上过的，列表认得整段以后已经撤掉了（见上一句）（两家审查第 3 轮） */}
+                  <strong>这几段带空格，说不清是一个号还是几个号，没按它们勾，请用逗号或换行分开再匹配，或在下面列表里自己勾：</strong>
+                  <span>{notes.ambiguous.join("、")}</span>
+                </div>
+              )}
+              {notes.held.length > 0 && (
+                <div className="lastmile-alert lastmile-alert--note" role="status">
+                  {/* 手上这份不全：带空格的段按空格拆开的一截都先不勾 —— 整段可能是一个号、只是没拉到（2026-12-30 第二批 Codex 第 4 轮第 5 条）；
+                      逗号、换行隔开的照常勾。不混进「没能确认」：那几截可能就在下面列表上 */}
+                  <strong>这几段带空格，可派送运单这次可能不全或不是最新的，说不清是一个号还是几个号，先没按它们勾（拉全了会自动再核；也可以用逗号或换行分开再匹配，或在下面列表里自己勾）：</strong>
+                  <span>{notes.held.join("、")}</span>
+                  {reloadShipmentsButton("重新加载可派送运单")}
+                </div>
+              )}
+              {notes.split.length > 0 && (
+                <div className="lastmile-alert lastmile-alert--note" role="status">
+                  <strong>{notes.split.length} 个原单号分成了几张子单，没有自动勾选，请在下面列表里勾要派的那几张：</strong>
+                  {notes.split.map((entry) => (
+                    <span key={entry.no}>{entry.no}：可派送的有 {entry.children.join("、")}</span>
+                  ))}
+                </div>
+              )}
+              {notes.hidden.length > 0 && (
+                <div className="lastmile-alert lastmile-alert--note" role="status">
+                  {/* 拉全了的列表里没有、却还勾着（员工自己勾的，后来被派走、卸柜或改了状态）：写清是哪几张，免得底下「已选」比列表上勾着的多（Codex 第 4 轮第 2 条） */}
+                  <strong>这几张勾着，但已经不在可派送运单里了（可能刚派走、卸柜或改了状态），建单会失败：</strong>
+                  <span>{notes.hidden.map((h) => h.label).join("、")}</span>
+                  <button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)", marginLeft: 8 }} disabled={busy}
+                    onClick={() => { const ids = notes.hidden.map((h) => h.id); setPaste((s) => pasteDropMany(s, ids, props.lmShipments)); }}>
+                    取消这几张
+                  </button>
+                </div>
+              )}
+              {notes.missing.length > 0 && (
                 <div className="lastmile-alert lastmile-alert--error">
-                  <strong>{batchMissing.length} 个运单号{batchUnsure ? "没能确认" : "没找到"}，未加入：</strong>
-                  <span>{batchMissing.join("、")}</span>
-                  {batchUnsure === "cut" ? <span>可派送运单这次可能不全或不是最新的（原因写在列表下面），这几个号不一定不能派送；拉回来以后会自动再核。{reloadShipmentsButton("重新加载可派送运单")}</span> : null}
+                  <strong>{notes.missing.length} 个运单号{notes.unsure ? "没能确认" : "没找到"}，未加入：</strong>
+                  <span>{notes.missing.join("、")}</span>
+                  {notes.unsure === "cut" ? <span>可派送运单这次可能不全或不是最新的（原因写在列表下面），这几个号不一定不能派送；拉回来以后会自动再核。{notes.held.length > 0 ? null : reloadShipmentsButton("重新加载可派送运单") /* 上面「带空格先没勾」那句已经带了一个（两家第 5 轮） */}</span> : null}
                   {/* 「重新加载」就在这里（2026-12-25 dsh 审查第 1 轮）：原来叫人点右上角「刷新数据」，管理员端没有那个标题栏；拉回来以后上面会自动再核这几个号 */}
-                  {batchUnsure === "stale" ? <span>可派送运单刚才没刷新成功，可能不是最新的，这几个号不一定不能派送；拉回来以后会自动再核。{reloadShipmentsButton("重新加载可派送运单")}</span> : null}
+                  {notes.unsure === "stale" ? <span>可派送运单刚才没刷新成功，可能不是最新的，这几个号不一定不能派送；拉回来以后会自动再核。{notes.held.length > 0 ? null : reloadShipmentsButton("重新加载可派送运单")}</span> : null}
                 </div>
               )}
 
@@ -738,12 +879,14 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                       key={clientId}
                       style={{ background: "var(--white)" }}
                       className={shipmentSearch === clientId ? "is-active" : ""}
+                      disabled={busy}
                       onClick={() => {
                         setShipmentSearch(clientId);
                         const clientShipmentIds = props.lmShipments
                           .filter((shipment) => shipment.clientId === clientId)
                           .map((shipment) => shipment.id);
-                        setSelected((current) => new Set([...current, ...clientShipmentIds]));
+                        // 员工按唛头全选：算点名要的，不再自动核 / 撤，也不再算取消过、撤掉过的（dsh 第 2、3 轮）
+                        setPaste((s) => pasteSelectMany(s, clientShipmentIds, props.lmShipments));
                       }}
                     >
                       {clientId}
@@ -766,15 +909,16 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                     <input
                       type="checkbox"
                       checked={selected.has(shipment.id)}
-                      onChange={() => setSelected((current) => {
-                        const next = new Set(current);
-                        if (next.has(shipment.id)) next.delete(shipment.id);
-                        else next.add(shipment.id);
-                        return next;
-                      })}
+                      disabled={busy}
+                      onChange={() => {
+                        /* 员工自己取消勾的：那张单上粘贴绑过的号都记成取消过，自动重比不勾回（换一张同号的也不勾，Codex 第 3 轮）；
+                           自己勾上的：算点名要的，不再自动核 / 撤（2026-12-30 第二批，Codex 审查第 1～3 轮） */
+                        setPaste((s) => pasteToggle(s, shipment.id, props.lmShipments));
+                      }}
                     />
                     <span className="lastmile-option-main">
-                      <strong>{shipment.trackingNo}</strong>
+                      {/* 给人看的号：没分柜的子单写原单号（2026-12-30 第二批）；勾选照旧认 id */}
+                      <strong>{shownNo(shipment)}</strong>
                       {/* 多产品的品名拼起来可能很长，被省略号截掉时鼠标停上去能看全（2026-09-10） */}
                       <span title={`${shipment.clientId || "未标记客户"} · ${shipment.itemName || "未填品名"}`}>{shipment.clientId || "未标记客户"} · {shipment.itemName || "未填品名"}</span>
                       {otherDeliveries(shipment.id).length > 0 && <small>在 {otherDeliveries(shipment.id).join("、")} 派送中</small>}
@@ -799,7 +943,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               <div className="lastmile-picker-footer">
                 {/* 一张都还没拉到：不写「0 / 0 票」（上面正写着正在加载，2026-12-25） */}
                 <span>{props.shipmentsLoading && props.lmShipments.length === 0 ? "当前列出 — 票" : `当前列出 ${filteredShipments.length} / ${props.lmShipments.length} 票`}</span>
-                <button type="button" style={{ background: "transparent" }} onClick={() => { setSelected(new Set()); setBatchPending(false); dropBatchResult(); /* 等着拉完自动匹配的也取消：不然拉完又把刚清掉的勾回来（dsh 第 1 轮） */ }} disabled={selected.size === 0 && !batchPending /* 一票没勾、在等着自动匹配时也能点，用来取消（dsh 第 2 轮） */}>清空已选</button>
+                <button type="button" style={{ background: "transparent" }} onClick={() => {
+                  /* 等着拉完自动匹配的也取消：不然拉完又把刚清掉的勾回来（dsh 第 1 轮）；粘贴的来历、取消过的一起忘掉；
+                     框里的字记成「已经比过」，点一下框再离开不会又全勾回来（Codex / dsh 2026-12-30 第 2 轮） */
+                  setPaste(pasteClear(batchInput));
+                }} disabled={busy || (selected.size === 0 && !notes.pending && !notes.noList && notes.missing.length === 0 && notes.held.length === 0 && notes.split.length === 0 && notes.ambiguous.length === 0 && notes.revoked.length === 0 && notes.changed.length === 0 && notes.skipped.length === 0) /* 一票没勾、只有几句提示时也能点，用来收掉（Codex 第 2、3 轮）；请求在路上灰着 */}>清空已选</button>
               </div>
             </div>
 
@@ -813,10 +961,10 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               </div>
               {!appendTarget && (
                 <div className="lastmile-form-grid">
-                  <label className="lastmile-field"><span>司机姓名 <em>选填</em></span><input value={driverName} onChange={(event) => setDriverName(event.target.value)} placeholder="例如：张三" style={inputStyle} /></label>
-                  <label className="lastmile-field"><span>车牌号 <em>选填</em></span><input value={licensePlate} onChange={(event) => setLicensePlate(event.target.value)} placeholder="例如：กท-1234" style={inputStyle} /></label>
-                  <label className="lastmile-field"><span>联系电话 <em>选填</em></span><input value={phoneNumber} onChange={(event) => setPhoneNumber(event.target.value)} placeholder="司机电话" style={inputStyle} /></label>
-                  <label className="lastmile-field"><span>派送日期 <em>选填</em></span><input type="date" value={deliveryDate} onChange={(event) => setDeliveryDate(event.target.value)} style={inputStyle} /></label>
+                  <label className="lastmile-field"><span>司机姓名 <em>选填</em></span><input value={driverName} disabled={busy} onChange={(event) => setDriverName(event.target.value)} placeholder="例如：张三" style={inputStyle} /></label>
+                  <label className="lastmile-field"><span>车牌号 <em>选填</em></span><input value={licensePlate} disabled={busy} onChange={(event) => setLicensePlate(event.target.value)} placeholder="例如：กท-1234" style={inputStyle} /></label>
+                  <label className="lastmile-field"><span>联系电话 <em>选填</em></span><input value={phoneNumber} disabled={busy} onChange={(event) => setPhoneNumber(event.target.value)} placeholder="司机电话" style={inputStyle} /></label>
+                  <label className="lastmile-field"><span>派送日期 <em>选填</em></span><input type="date" value={deliveryDate} disabled={busy} onChange={(event) => setDeliveryDate(event.target.value)} style={inputStyle} /></label>
                 </div>
               )}
               <div className="lastmile-create-summary">
@@ -828,7 +976,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 type="button"
                 className="lastmile-button lastmile-button--primary lastmile-submit"
                 style={{ background: "var(--ink)" }}
-                disabled={busy || selected.size === 0}
+                disabled={busy || selected.size === 0 || notes.pending || notes.held.length > 0 /* 粘的号还在等匹配、带空格那几段还在等列表拉全，建了会落下（Codex 审查第 1、6 轮） */}
                 onClick={() => void submitDispatch()}
               >
                 {busy ? "处理中…" : appendTarget ? `追加到 ${appendTarget}` : "创建 WD 派送任务"}
@@ -948,7 +1096,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       />
 
       {viewer && (() => {
-        const label = viewer.order.trackingNo || viewer.order.shipmentId;
+        const label = shownNo(viewer.order);
         const ref = viewer.refs[viewer.index];
         const src = ref ? viewer.srcs[ref] : undefined;
         const many = viewer.refs.length > 1;
@@ -1094,7 +1242,7 @@ function LastmileWdCard(props: WdCardProps) {
                       <span>{addressLabel(order)}</span>
                     </div>
                     <div className="lastmile-shipment-cell">
-                      <strong>{order.trackingNo || order.shipmentId}</strong>
+                      <strong>{shownNo(order)}</strong>
                       <span title={`${order.itemName || "品名未填写"}${order.packageCount != null ? ` · ${order.packageCount}件` : ""}`}>{order.itemName || "品名未填写"}{order.packageCount != null ? ` · ${order.packageCount}件` : ""}</span>
                     </div>
                     <div className="lastmile-row-status">
@@ -1117,7 +1265,8 @@ function LastmileWdCard(props: WdCardProps) {
                       {order.status === "SIGNED" && props.canUnsign && (
                         <button type="button" disabled={props.busy} style={{ background: "var(--white)" }} onClick={() => void props.onUnsign(order)}>撤销签收</button>
                       )}
-                      <button type="button" disabled={!order.trackingNo} style={{ background: "var(--white)" }} onClick={() => order.trackingNo && openShipmentTrack({ trackingNo: order.trackingNo })}>物流轨迹</button>
+                      {/* 没分柜的子单开原单那一页（合成一页、整段轨迹，2026-12-30 第二批）；真分柜的照旧开子单自己 */}
+                      <button type="button" disabled={!order.trackingNo} style={{ background: "var(--white)" }} onClick={() => order.trackingNo && openShipmentTrack({ trackingNo: trackNoOf(order) })}>物流轨迹</button>
                       <button type="button" disabled={props.busy} className="is-danger" style={{ background: "var(--white)" }} onClick={() => void props.onDelete(order)}>删除</button>
                     </div>
                   </div>

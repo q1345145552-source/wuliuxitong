@@ -106,14 +106,15 @@ const orderIdOf = (s: Row) => { if (!orderIds.has(s.order)) orderIds.set(s.order
   async $queryRaw(strings: TemplateStringsArray, ...values: any[]) {
     reads++; displayReads++;
     const sql = strings.join("?").replace(/\s+/g, " ");
-    assert.match(sql, /FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no IN \(\?\)/);
+    assert.match(sql, /FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no = ANY\(\?::text\[\]\)/);
     // 只取单号、件数、订单、在不在柜里、子单下面有没有子单 —— 别的（备注、收件人、品名）一概不取；
     // 柜号只拿来判断「填没填」，不作为结果拿回来（2026-12-26 dsh 审查第 2 轮加的）
     assert.doesNotMatch(sql, /remark|receiver|item_name|batch_no/);
     assert.equal((sql.match(/container_no/g) ?? []).length, 1);
     assert.match(sql, /\(NULLIF\(btrim\(p\.container_no\), ''\) IS NOT NULL OR EXISTS/);
     const [companyId, list] = values;
-    const parents: string[] = list.values;
+    // 原单号整批一个数组参数（2026-12-30 第二批改成 = ANY(数组)；以前是 IN (…) 展开，那时是 Prisma.join 的 values）
+    const parents: string[] = Array.isArray(list) ? list : list.values;
     const out: Row[] = [];
     for (const p of ships.filter((r) => r.companyId === companyId && r.parentTrackingNo === null && parents.includes(r.trackingNo))) {
       const base = { parent_tracking_no: p.trackingNo, parent_package_count: p.packageCount ?? null, parent_order_id: orderIdOf(p),

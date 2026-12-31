@@ -69,6 +69,8 @@ export function filterLastmileWdGroups(
       group.deliveryNo,
       ...group.orders.flatMap((order) => [
         order.trackingNo,
+        // 卡片上写的显示号（没分柜的是原单号，2026-12-30 第二批）也要搜得到；上面那个真号照旧认（旧清单印的是 -1）
+        order.displayTrackingNo,
         order.clientId,
         order.clientName,
         order.receiverName,

@@ -378,6 +378,9 @@ async function main(): Promise<void> {
       const s = await staff("GET", "/admin/finance2-holds/status");
       assert.deepEqual(s.body.data.recent.map((x: Row) => x.trackingNo).sort(), ["ZZF2H00A1", "ZZF2H00A2-1", "ZZF2H00B2"]);
       assert.equal(s.body.data.recent.find((x: Row) => x.trackingNo === "ZZF2H00A2-1").motherTrackingNo, "ZZF2H00A2");
+      // 给人看的号（2026-12-30 没分柜不显示 -1 第二批）：A2 原单 0 件、名下只有 A2-1 = 没分柜，面板上写原单号
+      assert.equal(s.body.data.recent.find((x: Row) => x.trackingNo === "ZZF2H00A2-1").displayTrackingNo, "ZZF2H00A2");
+      assert.equal(s.body.data.recent.find((x: Row) => x.trackingNo === "ZZF2H00A1").displayTrackingNo, "ZZF2H00A1");
       const other = await admin("GET", "/admin/finance2-holds/status");
       assert.deepEqual(other.body.data.recent, []);
     });
@@ -414,6 +417,8 @@ async function main(): Promise<void> {
       const r = await dispatch(["ZZF2H00A1", "ZZF2H00C1"]);
       assert.equal(r.status, 409, r.text);
       assertHoldMessage(r.body.message, [A]);
+      // 带原因码 HOLD（2026-12-30 没分柜不显示 -1 第二批，两家审查第 4 轮）：新页面只认 DELIVERING 才弹改派，唛头里正好有「派送中」也不误弹
+      assert.equal(r.body.data?.reason, "HOLD", r.text);
       assert.ok(!r.body.message.includes("ZZF2H00C1"));
       assert.equal(await db.adminLastmileOrder.count({ where: { companyId: CO } }), 0);
       assert.equal(await statusOf("ZZF2H00A1"), "inWarehouseTH");
@@ -489,9 +494,13 @@ async function main(): Promise<void> {
       const r = await recheck("ZZF2H00A2-1");
       assert.equal(r.status, 200, r.text);
       assert.equal(r.body.data.blocked, false);
+      // 回话带这一票的唛头、母单、给人看的号（2026-12-30 第二批，Codex / dsh 第 1、2 轮）：面板按「唛头 + 母单」并结果，结果那一行写页面上的号
+      assert.deepEqual([r.body.data.trackingNo, r.body.data.displayTrackingNo, r.body.data.motherTrackingNo, r.body.data.customerMark], ["ZZF2H00A2-1", "ZZF2H00A2", "ZZF2H00A2", A]);
       assert.ok(fake.requests.some((q) => q.path.endsWith("/holds/check") && q.query.get("waybillNo") === "ZZF2H00A2"), "子单要按母运单号问");
       assert.equal((await dispatch(["ZZF2H00A2-1"])).status, 200);
-      assert.equal((await dispatch(["ZZF2H00A1"])).status, 409);
+      const held = await dispatch(["ZZF2H00A1"]);
+      assert.equal(held.status, 409, held.text);
+      assert.equal(held.body.data?.reason, "HOLD", held.text);
       const rc = await logs("recheck");
       assert.ok(rc.some((l: Row) => l.result.includes("这一票可以放") && l.listGeneratedAt));
     });
@@ -982,7 +991,9 @@ async function main(): Promise<void> {
       assert.equal(child.customerMark, A);
       assert.match(child.listLabel, /^按 \d{4}-\d{2}-\d{2} \d{2}:\d{2}（泰国时间）的名单$/);
       assert.match(child.atLabel, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
-      assert.deepEqual(Object.keys(child).sort(), ["at", "atLabel", "customerMark", "entry", "id", "listLabel", "trackingNo", "waybillNo"]);
+      // displayTrackingNo：给人看的号（2026-12-30 没分柜不显示 -1 第二批）：A2 原单 0 件、名下只有 A2-1 这一张 = 没分柜，写原单号；真号照旧在 trackingNo
+      assert.deepEqual(Object.keys(child).sort(), ["at", "atLabel", "customerMark", "displayTrackingNo", "entry", "id", "listLabel", "trackingNo", "waybillNo"]);
+      assert.equal(child.displayTrackingNo, "ZZF2H00A2");
       assert.ok(!r.text.includes(NAME_A) && !r.text.includes(STAFF) && !/28000|金额|operator/.test(r.text), r.text.slice(0, 300));
       // 新的在前
       const ats = d.rows.map((x: Row) => x.at);

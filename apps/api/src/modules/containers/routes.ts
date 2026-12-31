@@ -33,11 +33,11 @@ import { hideOperatorIdentity, operatorNameForDisplay } from "../core/operator-v
 import { productNamesLabel } from "../../../../../packages/shared-types/product-names";
 import { logger } from "../core/logger";
 import { canTransitLoose } from "../shipments/routes";
-import { RELEASE_STATUSES, heldMessage, loadCandidates, logHeldAfterCommit, splitHeldForBatch, type GateResult } from "../finance2-holds/gate";
+import { RELEASE_STATUSES, heldDisplayNos, heldMessage, loadCandidates, logHeldAfterCommit, splitHeldForBatch, type GateResult } from "../finance2-holds/gate";
 import { finance2HoldsConfig } from "../finance2-holds/config";
 import { BusinessError } from "../core/business-error";
 import { parseSignPhotoRef, readSignPhoto, signPhotoRefsFor } from "../admin-ops/sign-photos";
-import { displayNoFrom, loadDisplayFamilies } from "../shipments/display-tracking-no";
+import { displayNoFrom, displayNoOr, displayNosForMessage, loadDisplayFamilies } from "../shipments/display-tracking-no";
 // 柜子状态流程的唯一定义处，别在本文件里再抄一份
 import {
   CONTAINER_STATUS_FLOW,
@@ -250,6 +250,28 @@ function crossFlowUndoMessage(
   if (bad.length === 0) return null;
   const sample = bad.slice(0, 3).map((b) => `${b.trackingNo}「${shipmentStatusZh(b.back)}」`).join("、");
   return `柜里 ${bad.length} 票货要退回的状态是${otherZh}才有的（${sample}${bad.length > 3 ? " 等" : ""}），${tail}`;
+}
+
+/**
+ * 同 crossFlowUndoMessage，只是话里的单号写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：没分柜的子单写原单号，
+ * 跟装柜管理页面上看到的一样。只在真要报错时多查一句家底；查不出来照旧写子单号。
+ * `db` 可以是事务里的 tx —— 这条路接下来就是报错回滚（见 displayNosForMessage）。
+ */
+async function crossFlowUndoMessageShown(
+  db: any,
+  companyId: string,
+  container: { transportMode: string | null; currentStatus: string },
+  prevContainerStatus: string | null,
+  shipmentBacks: Array<{ trackingNo: string; parentTrackingNo?: string | null; back: string }>,
+): Promise<string | null> {
+  const plain = crossFlowUndoMessage(container, prevContainerStatus, shipmentBacks);
+  if (!plain) return null;
+  const shown = await displayNosForMessage(db, companyId, shipmentBacks);
+  return crossFlowUndoMessage(
+    container,
+    prevContainerStatus,
+    shipmentBacks.map((b) => ({ trackingNo: displayNoOr(shown, b.trackingNo), back: b.back })),
+  ) ?? plain;
 }
 
 type LedgerEntry = { id: string; shipmentId: string; fromStatus: string; toStatus: string; statusLogId: string | null };
@@ -705,13 +727,15 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     if (shipmentNextStatus && shipmentIds.length > 0) {
       const shipments = await prisma.shipment.findMany({
         where: { id: { in: shipmentIds }, companyId: auth.companyId },
-        select: { id: true, trackingNo: true, currentStatus: true },
+        select: { id: true, trackingNo: true, currentStatus: true, parentTrackingNo: true },
       });
       const invalidShipments = shipments.filter(
         (s) => !skipOnPush(s.currentStatus) && !canTransitLoose(s.currentStatus, shipmentNextStatus!),
       );
       if (invalidShipments.length > 0) {
-        const ids = invalidShipments.map((s) => `${s.trackingNo}(${s.currentStatus})`).join(", ");
+        // 话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批），跟装柜管理页面上一样
+        const shown = await displayNosForMessage(prisma, auth.companyId, invalidShipments);
+        const ids = invalidShipments.map((s) => `${displayNoOr(shown, s.trackingNo)}(${s.currentStatus})`).join(", ");
         fail(res, 400, "VALIDATION_ERROR", `以下运单不允许从当前状态流转到 ${shipmentNextStatus}：${ids}`);
         return;
       }
@@ -738,7 +762,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         const cargo = !container.isFcl && requiresLoadingCheck(nowStatus)
           ? await loadCargoModes(tx, auth.companyId, container.id)
           : null;
-        if (cargo) assertCargoMode(cargo, freshContainer.transportMode);
+        if (cargo) await assertCargoMode(tx, auth.companyId, cargo, freshContainer.transportMode);
         const freshItems = cargo ?? await tx.shipmentContainerItem.findMany({
           where: { containerId: container.id },
           select: { shipmentId: true },
@@ -799,8 +823,10 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
             (sp: { currentStatus: string }) => !canTransitLoose(sp.currentStatus, shipmentNextStatus!),
           );
           if (badNow.length > 0) {
+            // 话里写对外显示的号（2026-12-30 第二批）；这里接下来就是报错回滚，在事务里多查一句没关系
+            const shown = await displayNosForMessage(tx, auth.companyId, badNow);
             const ids = badNow
-              .map((sp: { trackingNo: string; currentStatus: string }) => `${sp.trackingNo}(${sp.currentStatus})`)
+              .map((sp: { trackingNo: string; currentStatus: string }) => `${displayNoOr(shown, sp.trackingNo)}(${sp.currentStatus})`)
               .join(", ");
             throw new BusinessError(`以下运单刚刚变了状态，本次推进没有执行，请刷新后再看：${ids}`, 400, "VALIDATION_ERROR");
           }
@@ -875,6 +901,18 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       { timeout: 30000, maxWait: 10000 },
     );
     if (holdLog) logHeldAfterCommit(holdLog, { entry: "柜子推进", operatorId: auth.userId }, "扣下没推，其余照推");
+    /* 扣货那句话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：事务已经提交，在外面查家底重拼一遍；
+       查不出来照旧是事务里拼的那句（子单号）。heldShipments 照旧给真号（页面只数条数） */
+    // 这三个是在事务回调里赋的值，TypeScript 看不到，按声明的类型重新读一遍
+    const committedLog = holdLog as GateResult | null;
+    const committedHeld = heldShipments as Array<{ trackingNo: string; customerMark: string }>;
+    if ((holdMessage as string | null) && committedLog && committedLog.listGeneratedAt && committedHeld.length > 0) {
+      const keptIds = new Set(committedHeld.map((h) => h.trackingNo));
+      const held = committedLog.held.filter((h) => keptIds.has(h.trackingNo));
+      if (held.length > 0) {
+        holdMessage = heldMessage(held, committedLog.listGeneratedAt, "这几票没跟着推，还在泰国仓", await heldDisplayNos(prisma, auth.companyId, held));
+      }
+    }
 
     ok(res, {
       id: container.id,
@@ -970,17 +1008,20 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         new Map(ships.map((s) => [s.id, s])),
         new Map(ships.map((s) => [s.id, s.trackingNo])),
       );
-      const crossLedgerPreview = crossFlowUndoMessage(container, latestBatch.fromContainerStatus, reverted.map((r) => ({ trackingNo: r.trackingNo, back: r.from })));
+      const crossLedgerPreview = await crossFlowUndoMessageShown(prisma, auth.companyId, container, latestBatch.fromContainerStatus,
+        reverted.map((r) => ({ trackingNo: r.trackingNo, parentTrackingNo: r.parentTrackingNo, back: r.from })));
       if (crossLedgerPreview) {
         fail(res, 409, "VALIDATION_ERROR", crossLedgerPreview);
         return;
       }
+      // 「不跟着退」那几票带上对外显示的号（2026-12-30 第二批）：确认框里写它，跟装柜管理页面上一样
+      const shownKeep = await displayNosForMessage(prisma, auth.companyId, ships);
       ok(res, {
         mode: "ledger",
         currentStatus: container.currentStatus,
         prevStatus: latestBatch.fromContainerStatus,
         revertCount: reverted.filter((r) => r.from !== r.current).length,
-        keep: skipped,
+        keep: skipped.map((k) => ({ ...k, displayTrackingNo: displayNoOr(shownKeep, k.trackingNo) })),
       });
       return;
     }
@@ -994,7 +1035,8 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     }
     let revertCount = 0;
     const keep: Array<{ trackingNo: string; reason: string }> = [];
-    const legacyBacks: Array<{ trackingNo: string; back: string }> = [];
+    const legacyBacks: Array<{ trackingNo: string; parentTrackingNo: string | null; back: string }> = [];
+    let legacyShips: Array<{ trackingNo: string; parentTrackingNo: string | null }> = [];
     if (plan.changedAt && plan.shipmentStatusOfThisPush && plan.shipmentIds.length > 0) {
       const pushLogs = await prisma.statusLog.findMany({
         where: {
@@ -1011,23 +1053,29 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       for (const row of pushLogs) if (!before.has(row.shipmentId)) before.set(row.shipmentId, row.fromStatus);
       const ships = await prisma.shipment.findMany({
         where: { id: { in: plan.shipmentIds }, companyId: auth.companyId },
-        select: { id: true, trackingNo: true, currentStatus: true },
+        select: { id: true, trackingNo: true, currentStatus: true, parentTrackingNo: true },
       });
+      legacyShips = ships;
       for (const s of ships) {
         if (s.currentStatus !== plan.shipmentStatusOfThisPush) keep.push({ trackingNo: s.trackingNo, reason: `已经是「${shipmentStatusZh(s.currentStatus)}」，不跟着退` });
         else if (!before.has(s.id)) keep.push({ trackingNo: s.trackingNo, reason: "上线前后装进柜的货，没有这一步的推进记录，不跟着退" });
         else {
-          legacyBacks.push({ trackingNo: s.trackingNo, back: before.get(s.id)! });
+          legacyBacks.push({ trackingNo: s.trackingNo, parentTrackingNo: s.parentTrackingNo, back: before.get(s.id)! });
           if (before.get(s.id) !== s.currentStatus) revertCount++;
         }
       }
     }
-    const crossLegacyPreview = crossFlowUndoMessage(container, plan.prevStatus, legacyBacks);
+    const crossLegacyPreview = await crossFlowUndoMessageShown(prisma, auth.companyId, container, plan.prevStatus, legacyBacks);
     if (crossLegacyPreview) {
       fail(res, 409, "VALIDATION_ERROR", crossLegacyPreview);
       return;
     }
-    ok(res, { mode: "legacy", currentStatus: container.currentStatus, prevStatus: plan.prevStatus, revertCount, keep });
+    // 「不跟着退」那几票带上对外显示的号（2026-12-30 第二批），同上面账本那条
+    const shownLegacyKeep = keep.length > 0 ? await displayNosForMessage(prisma, auth.companyId, legacyShips) : new Map<string, string>();
+    ok(res, {
+      mode: "legacy", currentStatus: container.currentStatus, prevStatus: plan.prevStatus, revertCount,
+      keep: keep.map((k) => ({ ...k, displayTrackingNo: displayNoOr(shownLegacyKeep, k.trackingNo) })),
+    });
   });
 
   app.post("/admin/containers/status/undo", async (req, res) => {
@@ -1136,10 +1184,12 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
           new Map(ships.map((s: LedgerShip) => [s.id, s])),
           trackingNoOf,
         );
-        const crossLedger = crossFlowUndoMessage(
+        const crossLedger = await crossFlowUndoMessageShown(
+          tx,
+          auth.companyId,
           { transportMode: fresh.transportMode, currentStatus: fresh.currentStatus },
           freshBatch.fromContainerStatus,
-          reverted.map((r) => ({ trackingNo: r.trackingNo, back: r.from })),
+          reverted.map((r) => ({ trackingNo: r.trackingNo, parentTrackingNo: r.parentTrackingNo, back: r.from })),
         );
         if (crossLedger) throw new BusinessError(crossLedger, 409, "VALIDATION_ERROR");
         const idsByStatus = new Map<string, string[]>();
@@ -1341,10 +1391,13 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
           idsByStatus.set(back, list);
         }
         // 还没改任何货：对不上就整个撤销回滚（上面删掉的推进记录也跟着回来）
-        const crossShips = crossFlowUndoMessage(
+        const parentNoOf = new Map(lockedShipments.map((s: { id: string; parentTrackingNo: string | null }) => [s.id, s.parentTrackingNo]));
+        const crossShips = await crossFlowUndoMessageShown(
+          tx,
+          auth.companyId,
           { transportMode: freshContainer.transportMode, currentStatus: nowStatus },
           null,
-          legacyReverted.map((r) => ({ trackingNo: r.trackingNo, back: r.status })),
+          legacyReverted.map((r) => ({ trackingNo: r.trackingNo, parentTrackingNo: parentNoOf.get(r.id) ?? null, back: r.status })),
         );
         if (crossShips) throw new BusinessError(crossShips, 409, "VALIDATION_ERROR");
         for (const [status, ids] of idsByStatus) {
@@ -1759,6 +1812,9 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       viewerRole: auth.role,
       trackingNo: shipment.trackingNo,
       displayTrackingNo: displayNoFrom(displayFamilies, shipment),
+      /* 打开的这张是不是子单（2026-12-30 没分柜不显示 -1 第二批）：员工从装柜管理 / 尾端派送按子单号打开真分柜的子单时，
+         弹窗别写「分装：0个子单」。只给个是不是，不给原单号（挂错订单的脏子单会把别的客户的原单号露出去，第一批规矩④） */
+      isChild: !!shipment.parentTrackingNo,
       orderId: shipment.order?.id ?? null,
       orderNo: shipment.order?.orderNo ?? null,
       // 品名空串（待入库还没填，订单那一列不许空）当没有：弹窗显示「品名：—」不是空白（F10）

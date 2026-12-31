@@ -292,7 +292,7 @@ export default function StaffContainerLoadingPage() {
   const [loadedShipments, setLoadedShipments] = useState<Record<string, string>>({});
   /* 父单号 → 它装进柜子的子单（2026-10-14 全系统审查）：下面「可选运单」只有父单，子单不在 allShipments 里，
      原来按 allShipments 找子单永远找不到，父单下面那行「X-1: N件 → 柜号」从来不显示 */
-  const [loadedChildrenByParent, setLoadedChildrenByParent] = useState<Record<string, Array<{ shipmentId: string; trackingNo: string; packageCount: number | null; manifestNo: string }>>>({});
+  const [loadedChildrenByParent, setLoadedChildrenByParent] = useState<Record<string, Array<{ shipmentId: string; trackingNo: string; displayTrackingNo?: string; packageCount: number | null; manifestNo: string }>>>({});
   /* 手机排版（2026-10-05 老板拍板「1a」）：手机上左边柜子列表、右边柜子详情放不下两栏 ——
      先只显示柜子列表，员工点了哪个柜才整屏显示那个柜的详情，顶上「‹ 返回柜子列表」回去。
      不能拿 selectedId 判断：页面一打开会自动选中第一个柜（电脑上要），手机上不能因此直接跳进详情。 */
@@ -332,11 +332,14 @@ export default function StaffContainerLoadingPage() {
     setShipmentsReady(true);
     setShipmentsLoadFailed(false);
     const mapping: Record<string, string> = {};
-    const byParent: Record<string, Array<{ shipmentId: string; trackingNo: string; packageCount: number | null; manifestNo: string }>> = {};
+    const byParent: Record<string, Array<{ shipmentId: string; trackingNo: string; displayTrackingNo?: string; packageCount: number | null; manifestNo: string }>> = {};
     for (const row of map) {
       mapping[row.shipmentId] = row.manifestNo;
-      if (row.parentTrackingNo && row.trackingNo) {
-        (byParent[row.parentTrackingNo] ??= []).push({ shipmentId: row.shipmentId, trackingNo: row.trackingNo, packageCount: row.packageCount ?? null, manifestNo: row.manifestNo });
+      /* 归到哪张原单下面：后台核过的原单号（跟原单同一张订单才给，2026-12-30 第二批 Codex 审查第 1 轮）——
+         挂错订单的脏子单不能归到别人的原单下面、也不能按它的号搜出别人的原单。老后端不下发就照旧按 parentTrackingNo */
+      const parentNo = row.familyParentTrackingNo !== undefined ? row.familyParentTrackingNo : row.parentTrackingNo;
+      if (parentNo && row.trackingNo) {
+        (byParent[parentNo] ??= []).push({ shipmentId: row.shipmentId, trackingNo: row.trackingNo, displayTrackingNo: row.displayTrackingNo, packageCount: row.packageCount ?? null, manifestNo: row.manifestNo });
       }
     }
     for (const list of Object.values(byParent)) list.sort((a, b) => a.trackingNo.localeCompare(b.trackingNo, "zh-CN", { numeric: true }));
@@ -358,7 +361,13 @@ export default function StaffContainerLoadingPage() {
     return allShipments
       .filter((s) => {
         if (s.parentTrackingNo) return false;
-        if (shipSearch.trackingNo && !(s.trackingNo ?? "").toLowerCase().includes(shipSearch.trackingNo.toLowerCase())) return false;
+        if (shipSearch.trackingNo) {
+          /* 输 -1 也能找到原单这一行（2026-12-30 没分柜不显示 -1 第二批）：员工手上的柜子派送清单、老打印件印的是 -1。
+             子单号来自 /staff/shipments 的 childTrackingNos 和本页的「已装子单」两份，哪份有都算 */
+          const kw = shipSearch.trackingNo.toLowerCase();
+          const childNos = [...(s.childTrackingNos ?? []), ...(loadedChildrenByParent[s.trackingNo] ?? []).map((c) => c.trackingNo)];
+          if (!(s.trackingNo ?? "").toLowerCase().includes(kw) && !childNos.some((no) => no.toLowerCase().includes(kw))) return false;
+        }
         if (shipSearch.clientId && !(s.clientId ?? "").toLowerCase().includes(shipSearch.clientId.toLowerCase())) return false;
         if (shipSearch.transportMode && s.transportMode !== shipSearch.transportMode) return false;
         return true;
@@ -368,7 +377,7 @@ export default function StaffContainerLoadingPage() {
         const bn = (b.trackingNo ?? "").replace(/\D/g, "");
         return (Number(bn) || 0) - (Number(an) || 0);
       });
-  }, [allShipments, shipSearch]);
+  }, [allShipments, shipSearch, loadedChildrenByParent]);
 
   // 选择件数、筛选或实时刷新之后仍按全量候选复核，不能把已隐藏的错单一并提交。
   const candidates = useMemo(() => new Map(allShipments.map(s => [s.trackingNo, s])), [allShipments]);
@@ -669,7 +678,7 @@ export default function StaffContainerLoadingPage() {
       return;
     }
     const prevLabel = statusNow(preview.prevStatus);
-    const keepLines = preview.keep.slice(0, 5).map((k) => `    ${k.trackingNo}${tn("clColon")}${noticeNow(k.reason)}`).join("\n");
+    const keepLines = preview.keep.slice(0, 5).map((k) => `    ${k.displayTrackingNo || k.trackingNo}${tn("clColon")}${noticeNow(k.reason)}`).join("\n");
     const ok = window.confirm(
       tn("clUndoQ", { now: nowLabel }) +
       tn("clUndoBack", { prev: prevLabel }) +
@@ -1101,7 +1110,7 @@ export default function StaffContainerLoadingPage() {
                     {wrongBills.length > 0 && (
                       <div role="alert" style={{ width: "100%", color: "var(--c-red-deep)", fontSize: 13, overflowWrap: "anywhere" }}>
                         {t("clWrongModeHead", { mode: modeName(detail.transportMode), n: wrongBills.length })}
-                        {wrongBills.slice(0, 3).map(b => t("clWrongModeItem", { no: b.trackingNo ?? "—", mode: modeName(b.transportMode) })).join(t("clListComma"))}
+                        {wrongBills.slice(0, 3).map(b => t("clWrongModeItem", { no: b.displayTrackingNo || b.trackingNo || "—", mode: modeName(b.transportMode) })).join(t("clListComma"))}
                         {wrongBills.length > 3 ? t("clEtc") : ""}{t("clPeriod")}{blockPush ? t("clWrongModeBlock") : t("clWrongModeCheck")}
                       </div>
                     )}
@@ -1256,8 +1265,13 @@ export default function StaffContainerLoadingPage() {
                     {detail.bills.map((b) => (
                       <div key={b.id} className="cl-bill-row" style={{ display: "grid", gridTemplateColumns: "1fr 0.6fr 0.7fr 0.5fr 0.4fr auto", gap: 4, padding: "6px 10px", borderBottom: "1px solid var(--s-cool-2)", alignItems: "center", background: "var(--white)", fontSize: 12 }}>
                         <div>
-                          <span style={{ fontWeight: 600, fontFamily: "monospace", color: "var(--c-navy)" }}>{b.trackingNo ?? "—"}</span>
-                          {b.parentTrackingNo ? <span style={{ display: "block", fontSize: 10, color: "#1e3a8a" }}>← {b.parentTrackingNo}</span> : null}
+                          {/* 给人看的号：没分柜的子单写原单号，跟箱子标签一样；下面「← 原单号」也就不用再写一遍（2026-12-30 第二批） */}
+                          <span style={{ fontWeight: 600, fontFamily: "monospace", color: "var(--c-navy)" }}>{b.displayTrackingNo || b.trackingNo || "—"}</span>
+                          {/* 「← 原单号」只写后台核过的（跟原单同一张订单，Codex 审查第 1 轮）；老后端照旧写 parentTrackingNo */}
+                          {(() => {
+                            const parentNo = b.familyParentTrackingNo !== undefined ? b.familyParentTrackingNo : b.parentTrackingNo;
+                            return parentNo && (b.displayTrackingNo || b.trackingNo) !== parentNo ? <span style={{ display: "block", fontSize: 10, color: "#1e3a8a" }}>← {parentNo}</span> : null;
+                          })()}
                           {b.itemName ? <span style={{ display: "block", color: "var(--t-body)", marginTop: 1 }}>{b.itemName}</span> : null}
                         </div>
                         <span style={{ color: "#14171D", fontWeight: 500 }}>{b.clientId ?? "—"}</span>
@@ -1268,12 +1282,13 @@ export default function StaffContainerLoadingPage() {
                           {/* 2026-08-06：这里原来只有状态文字，看不到轨迹，员工得跑回运单管理才能查 */}
                           <button
                             disabled={!b.trackingNo}
-                            onClick={() => b.trackingNo && openShipmentTrack({ trackingNo: b.trackingNo })}
+                            /* 没分柜的子单开原单那一页（合成一页、整段轨迹，2026-12-30 第二批）；真分柜的照旧开子单自己 */
+                            onClick={() => b.trackingNo && openShipmentTrack({ trackingNo: b.displayTrackingNo || b.trackingNo })}
                             style={{ border: "1px solid var(--l-strong)", borderRadius: 4, padding: "2px 6px", fontSize: 11, background: "var(--white)", color: b.trackingNo ? "var(--c-navy)" : "var(--t-faint)", cursor: b.trackingNo ? "pointer" : "not-allowed", whiteSpace: "nowrap" }}
                           >
                             {t("clTrack")}
                           </button>
-                          <button onClick={() => { setUnloadReason(null); setUnloadDialog({kind: "item", itemId: b.id, trackingNo: b.trackingNo, loadedPieces: b.loadedPieces}); setUnloadCount(String(b.loadedPieces)); }} style={{ border: "1px solid #fca5a5", borderRadius: 4, padding: "2px 6px", fontSize: 11, background: "var(--white)", color: "var(--c-red-2)", cursor: "pointer" }}>{t("clUnload")}</button>
+                          <button onClick={() => { setUnloadReason(null); setUnloadDialog({kind: "item", itemId: b.id, trackingNo: b.displayTrackingNo || b.trackingNo, loadedPieces: b.loadedPieces}); setUnloadCount(String(b.loadedPieces)); }} style={{ border: "1px solid #fca5a5", borderRadius: 4, padding: "2px 6px", fontSize: 11, background: "var(--white)", color: "var(--c-red-2)", cursor: "pointer" }}>{t("clUnload")}</button>
                         </div>
                       </div>
                     ))}
@@ -1393,7 +1408,10 @@ export default function StaffContainerLoadingPage() {
                         {loadedChildren.length > 0 && (
                           <div style={{ paddingLeft: 28, fontSize: 11, color: "var(--t-muted)", marginTop: 3 }}>
                             {loadedChildren.map(c => (
-                              <span key={c.shipmentId} style={{ marginRight: 14 }}>{t("clChildLoaded", { no: c.trackingNo, n: c.packageCount ?? "—", container: c.manifestNo })}</span>
+                              /* 没分柜的那张子单对外就写原单号 = 这一行的号，写「整票已装」不再重复写号（2026-12-30 第二批）；真分柜的照旧写子单号 */
+                              <span key={c.shipmentId} style={{ marginRight: 14 }}>{c.displayTrackingNo && c.displayTrackingNo !== c.trackingNo
+                                ? t("clWholeLoaded", { n: c.packageCount ?? "—", container: c.manifestNo })
+                                : t("clChildLoaded", { no: c.trackingNo, n: c.packageCount ?? "—", container: c.manifestNo })}</span>
                             ))}
                           </div>
                         )}

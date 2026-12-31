@@ -35,6 +35,16 @@ export type SheetMeta = {
 export type SheetView = Snapshot & {
   version: number; latest: number; history: Revision[]; sourceHash: string;
   stale: boolean; resetBills: string[]; changes: string[]; sheet: SheetMeta;
+  /**
+   * 物流子单号 → 对外显示的号，只列不一样的（2026-12-30 没分柜不显示 -1 第二批）：没分柜的子单写原单号，跟装柜管理页面上一样。
+   * 只换「这一版里那条装柜记录现在还在这个柜里、还是同一张单」的票（子单号卸掉后会被重用，Codex 第 1 轮）；
+   * 老版本的缺票名单（omitted）只存了号，一律照写真号（第 2 轮）。
+   * ⚠️ 不放进 source：source 要算 sourceHash、存进每一版快照，放进去老版本全会变成「货物已变化」，而且显示号会跟着卸柜 / 再装变。
+   * 老后端不下发就照旧写真号。
+   */
+  shownNos?: Record<string, string>;
+  /** 本身就是原单的那几票（6 月以前原单直接进柜的老样子，同上第二批）：标题写「物流单号」不写「物流子单」。老版本里已经卸出柜的按号查现在那张单（第 2 轮）。老后端不下发 */
+  parentNos?: string[];
 };
 export type SaveSheet = {
   form: CustomsForm; baseVersion: number; sourceHash: string; note: string; reviewed: boolean;
@@ -125,8 +135,11 @@ export function validDay(day: string) {
   return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === day;
 }
 
-/** 严格按柜内关联及产品 ID 逐项核对。忽略调用者提交的原值、合计、图片路径等。 */
-export function parseForm(source: CustomsSource, raw: unknown): CustomsForm {
+/**
+ * 严格按柜内关联及产品 ID 逐项核对。忽略调用者提交的原值、合计、图片路径等。
+ * `tagOf`：报错开头写哪个号（2026-12-30 没分柜不显示 -1 第二批，页面传显示号，跟每票标题一样）；不传照旧写物流子单号。只换话里的号，核对本身不变。
+ */
+export function parseForm(source: CustomsSource, raw: unknown, tagOf?: (bill: CustomsBill) => string): CustomsForm {
   const data = raw as CustomsForm | null;
   if (!data || !Array.isArray(data.bills) || data.bills.length !== source.bills.length || !source.bills.length) {
     throw Error("柜内明细不完整或为空，请刷新后重试");
@@ -134,7 +147,7 @@ export function parseForm(source: CustomsSource, raw: unknown): CustomsForm {
   if (data.date !== "" && (typeof data.date !== "string" || !validDay(data.date))) throw Error("请填写有效的装柜日期");
   const bills = source.bills.map((b, i) => {
     const entry = data.bills[i];
-    const tag = b.shipmentNo;
+    const tag = tagOf ? tagOf(b) : b.shipmentNo;
     if (entry?.id !== b.id || !Array.isArray(entry.lines) || entry.lines.length !== b.products.length) {
       throw Error(tag + "：货物已变化，请刷新后核对");
     }

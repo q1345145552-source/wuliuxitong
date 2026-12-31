@@ -113,9 +113,12 @@ export default function Editor({ kind, id }: { kind: SheetScope["kind"]; id: str
   const evidence = stale || needsEvidence(source, form, diffCount > 0);
   const originalWeight = source.bills.some(b => b.kg == null) ? null : source.bills.reduce((n, b) => n + (b.kg ?? 0), 0);
   const originalVolume = source.bills.reduce((n, b) => n + b.volume, 0);
+  /* 物流子单号 → 给人看的号（2026-12-30 没分柜不显示 -1 第二批，后台 shownNos 只列不一样的）：每票标题、校验报错、「货物已变化」名单、
+     搜索都用它，跟装柜管理页面上一样。只给人看，存的、比的照旧是真号 */
+  const shownOf = (no: string) => view.shownNos?.[no] ?? no;
   const save = () => run("csBusySaving", async (signal, guard) => {
     const body = {
-      form: parseForm(source, form), baseVersion: view.latest, sourceHash: view.sourceHash,
+      form: parseForm(source, form, (b) => shownOf(b.shipmentNo)), baseVersion: view.latest, sourceHash: view.sourceHash,
       note: parseNote(note, evidence), reviewed,
     };
     const result = await saveSheet(scope, body, signal);
@@ -150,7 +153,7 @@ export default function Editor({ kind, id }: { kind: SheetScope["kind"]; id: str
   const query = search.trim().toLowerCase();
   const bills = form.bills.map((bill, i) => ({ bill, i, base: source.bills[i] })).filter(({ bill, base }) =>
     (!incomplete || bill.lines.some(l => missingFields(l).length) || bill.lines.reduce((a, l) => a + Number(l.boxes), 0) !== base.loaded)
-    && (!query || [bill.reference, base.mark, base.shipmentNo, ...bill.lines.map(l => l.name)].some(x => x.toLowerCase().includes(query))));
+    && (!query || [bill.reference, base.mark, base.shipmentNo, shownOf(base.shipmentNo), ...bill.lines.map(l => l.name)].some(x => x.toLowerCase().includes(query))));
   return <section className={s.page} aria-busy={!!busy}>
     <div className={s.between}>
       <div>
@@ -194,10 +197,13 @@ export default function Editor({ kind, id }: { kind: SheetScope["kind"]; id: str
         : t("csCancelledNotice")}
     </div>}
     {!!view.omitted?.length && <div className={s.attention} role="status">
+      {/* 缺的那几票存在快照里是真号，显示时换成给人看的号（2026-12-30 第二批） */}
+      {/* 缺票名单照写当时的真号：只存了号、证明不了还是现在柜里同号那张货（2026-12-30 第二批 dsh 审查第 2 轮），后台也不换 */}
       {t("csOmittedNotice", { n: source.bills.length, list: view.omitted.join(t("csListComma")) })}
     </div>}
     {stale && <div className={s.attention} role="alert">
-      {t("csStale", { goods, list: view.resetBills.join(t("csListComma")) || t(preload ? "csStalePreload" : "csStaleContainer") })}
+      {/* 名单里柜里还在的票换成给人看的号；「已移出 …」那几张子单已经卸掉了，照旧写当时的号（2026-12-30 第二批） */}
+      {t("csStale", { goods, list: view.resetBills.map(shownOf).join(t("csListComma")) || t(preload ? "csStalePreload" : "csStaleContainer") })}
       <label><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> {t("csReviewed")}</label>
     </div>}
     <div className={s.between}>
@@ -212,7 +218,7 @@ export default function Editor({ kind, id }: { kind: SheetScope["kind"]; id: str
       <table aria-label={t("csTableAria")}>
         <thead><tr>{HEADERS.map(h => <th key={h}>{t(h)}</th>)}</tr></thead>
         {bills.map(({ bill, i, base }) => <BillRows key={base.id + ":" + selected} scope={scope} index={i} bill={bill} base={base}
-          version={selected} busy={!!busy} onUpdate={updateBill} />)}
+          shownNo={shownOf(base.shipmentNo)} ownParent={view.parentNos?.includes(base.shipmentNo) === true} version={selected} busy={!!busy} onUpdate={updateBill} />)}
       </table>
     </div> : <p>{form.bills.length ? t("csNoMatchBills") : t(preload ? "csPreloadEmpty" : "csContainerEmpty") + t("csPickHistory")}</p>}
   </section>;

@@ -67,7 +67,7 @@ export interface ShipmentFilterValue {
 export interface ShipmentFilterRow {
   trackingNo: string;
   /**
-   * 这票货的子单号，都已转小写（2026-12-26，目前只有客户那一行给）：「运单号」输 -1 也要能找到原单那一行。
+   * 这票货的子单号，都已转小写（2026-12-26 客户那一行起；2026-12-30 员工、管理员那两行也给）：「运单号」输 -1 也要能找到原单那一行。
    * 不给就跟原来一样只比原单号
    */
   childTrackingNos?: string[];
@@ -134,7 +134,7 @@ export function matchesShipmentFilter(row: ShipmentFilterRow, s: ShipmentFilterV
   const has = (v: string) => v.trim() !== "";
   if (has(s.trackingNo)) {
     const kw = lower(s.trackingNo);
-    // 子单号也认（2026-12-26，目前只有客户那一行给）
+    // 子单号也认（2026-12-26 客户那一行起；2026-12-30 第二批员工、管理员那两行也给）
     const childHit = (row.childTrackingNos ?? []).some((no) => no.includes(kw));
     if (!row.trackingNo.includes(kw) && !childHit) return false;
   }
@@ -184,9 +184,13 @@ export function adminOrderFilterRow(item: {
   shipDate?: string | null; createdAt?: string | null; currentStatus?: string | null;
   containerNo?: string | null; transportMode?: string | null; receiverAddressTh?: string | null;
   receivableAmountCny?: number | null;
+  /** 名下子单号（2026-12-30 没分柜不显示 -1 第二批，后台下发，只用来搜） */
+  childTrackingNos?: string[] | null;
 }): ShipmentFilterRow {
   return {
     trackingNo: lower(item.trackingNo),
+    // 名下子单号：输 -1 也能找到原单这一行（2026-12-30 第二批，同客户那一行；后台 /admin/orders 下发，只用来搜）
+    childTrackingNos: (item.childTrackingNos ?? []).map((no) => lower(no)).filter((no) => no !== ""),
     /* 产品行上的国内单号也要能搜到（2026-10-18 Codex / dsh 第 1 轮）：导出现在带上了产品行的号，
        按这些号筛不出来的话，搜得到的员工 / 客户端和搜不到的超管端对不上。写法同员工 / 客户那两份 */
     domesticTrackingNo: (
@@ -225,9 +229,13 @@ export function staffShipmentFilterRow(item: {
   arrivedAt?: string | null; shipDate?: string | null; currentStatus?: string | null;
   containerNo?: string | null; transportMode?: string | null; receiverAddressTh?: string | null;
   receivableAmountCny?: number | null;
+  /** 名下子单号（2026-12-30 没分柜不显示 -1 第二批，后台下发，只用来搜） */
+  childTrackingNos?: string[] | null;
 }): ShipmentFilterRow {
   return {
     trackingNo: lower(item.trackingNo),
+    // 名下子单号：输 -1 也能找到原单这一行（2026-12-30 第二批，同客户那一行；后台 /staff/shipments 下发，只用来搜）
+    childTrackingNos: (item.childTrackingNos ?? []).map((no) => lower(no)).filter((no) => no !== ""),
     // 员工端原来的写法：产品行上的国内单号也要能搜到
     domesticTrackingNo: (
       (item.domesticTrackingNo ?? "") + (item.products?.map((p) => p.domesticTrackingNo ?? "").join(" ") ?? "")

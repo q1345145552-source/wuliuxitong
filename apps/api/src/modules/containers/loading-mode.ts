@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { isLoadingMode, loadingModeProblem } from "../../../../../packages/shared-types/loading-mode";
 import { BusinessError } from "../core/business-error";
+import { displayNoOr, displayNosForMessage } from "../shipments/display-tracking-no";
 
 type Tx = Prisma.TransactionClient;
 type Operator = { companyId: string; userId: string; role: string };
@@ -10,7 +11,8 @@ export async function loadCargoModes(tx: Tx, companyId: string, containerId: str
   const items = await tx.shipmentContainerItem.findMany({
     where: { containerId },
     select: { shipmentId: true, shipment: { select: {
-      companyId: true, trackingNo: true, currentStatus: true, transportMode: true, order: { select: { transportMode: true } },
+      // parentTrackingNo：报错里写对外显示的号要用（2026-12-30 没分柜不显示 -1 第二批）
+      companyId: true, trackingNo: true, parentTrackingNo: true, currentStatus: true, transportMode: true, order: { select: { transportMode: true } },
     } } },
   });
   for (const { shipment } of items) {
@@ -19,11 +21,16 @@ export async function loadCargoModes(tx: Tx, companyId: string, containerId: str
   return items;
 }
 
-export function assertCargoMode(items: Awaited<ReturnType<typeof loadCargoModes>>, mode: string | null) {
+export async function assertCargoMode(tx: Tx, companyId: string, items: Awaited<ReturnType<typeof loadCargoModes>>, mode: string | null) {
   if (!isLoadingMode(mode)) throw new BusinessError("请先为本柜选择海运或陆运", 409, "VALIDATION_ERROR");
   for (const { shipment } of items) {
     const reason = loadingModeProblem(mode, shipment.transportMode ?? shipment.order.transportMode);
-    if (reason) throw new BusinessError(shipment.trackingNo + "：" + reason + "，请核对柜内运单", 409, "VALIDATION_ERROR");
+    if (reason) {
+      /* 话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批，Codex / dsh 审查第 1 轮）：没分柜的子单写原单号，跟装柜管理页面上一样。
+         只在真要报错时查；接下来就是报错回滚，在事务里多查一句没关系，查不出来照旧写子单号。句子外壳不动（泰语正则认它） */
+      const trackingNo = displayNoOr(await displayNosForMessage(tx, companyId, [shipment]), shipment.trackingNo);
+      throw new BusinessError(trackingNo + "：" + reason + "，请核对柜内运单", 409, "VALIDATION_ERROR");
+    }
   }
 }
 
@@ -35,11 +42,15 @@ export async function guardLoadedModeEdit(
   if (!next || parents.every(p => (p.transportMode ?? p.order.transportMode) === next && p.order.transportMode === next)) return;
   const loaded = await tx.shipment.findFirst({
     where: { companyId, orderId, containerItems: { some: {} } },
-    select: { trackingNo: true },
+    select: { trackingNo: true, parentTrackingNo: true },
   });
-  if (loaded) throw new BusinessError(
-    loaded.trackingNo + " 已装柜，不能单独修改运单运输方式。请核对装柜记录，本次修改未保存。", 409, "VALIDATION_ERROR",
-  );
+  if (loaded) {
+    // 话里写对外显示的号（2026-12-30 第二批，Codex / dsh 审查第 1 轮）；接下来就是报错回滚。句子外壳不动（泰语正则认它）
+    const trackingNo = displayNoOr(await displayNosForMessage(tx, companyId, [loaded]), loaded.trackingNo);
+    throw new BusinessError(
+      trackingNo + " 已装柜，不能单独修改运单运输方式。请核对装柜记录，本次修改未保存。", 409, "VALIDATION_ERROR",
+    );
+  }
 }
 
 /** 建柜/改方式与审计一同提交，不往客户轨迹写内部操作。 */

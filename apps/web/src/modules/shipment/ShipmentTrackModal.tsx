@@ -86,6 +86,8 @@ interface TrackData {
   /** 看这个页面的人是什么角色，客户端要隐藏内部信息 */
   viewerRole?: "admin" | "staff" | "client" | "agent";
   trackingNo: string;
+  /** 打开的这张是不是子单（2026-12-30 第二批，老后端不下发）：是的话不写「分装：0个子单」 */
+  isChild?: boolean;
   itemName?: string;
   products?: Array<{ itemName: string; packageCount: number }>;
   /** 整票包装单位 bag / box（2026-10-08 后端下发；老接口没有就按箱） */
@@ -567,6 +569,8 @@ function TrackContent({ data, onReload, signPhotoEndpoint }: { data: TrackData; 
             {/* 没分柜的不写「分装：1个子单」，改写这票的件数 —— 原来在 -1 页签里看得到，合成一页后别丢了（2026-12-26 dsh 审查第 1 轮） */}
             {wholeChild
               ? <div style={{ marginTop: 2 }}>件数：{wholeChild.packageCount ?? "—"} 件</div>
+              /* 按子单号单独打开一张子单（员工从装柜管理 / 尾端派送点真分柜的子单）：它自己下面没有子单，别写「分装：0个子单」（2026-12-30 第二批） */
+              : data.isChild ? null
               : <div style={{ marginTop: 2 }}>分装：{data.children?.length ?? 0}个子单</div>}
           </>
         ) : data.children?.[activeTab - 1] ? (

@@ -300,6 +300,13 @@ jobs:
       - name: Test child number display
         run: npm run test:child-no-display
 
+      # 同上第二批：员工 / 管理员看的（2026-12-30 老板「你改吧，叫codex也一起审查」）：尾端粘贴规则（粘原单号勾没分柜那张；真分柜、原单剩货又有子单、
+      # 数据对不上的列出来让员工挑；带空格的单号；脏子单不冒充）、尾端派送工作台真组件 + effect 真跑（列表刷新后自动勾的整票失效会取消、分柜提示跟着变、
+      # 匹配中不能提交、员工取消的不勾回；撤销签收 / 删除 / 建单真发请求看方法地址和 id）、扣货核对结果同一母单只留最新、运输方式两句报错真调函数、
+      # 装柜管理 / 报关资料 / 后台报错 / 运单管理两端的源码接线。不连库。
+      - name: Test child number display for staff
+        run: npm run test:child-no-display-2
+
       # 改了原单「还剩几箱」以后原单状态跟着重算（2026-12-27 计划书 #1，老板「改吧，不推送」）：规矩表（改完 0 箱跟最慢的子单、0 → 有货退回已入库、
       # 别的一律不动、陆运按陆运流程）、不写轨迹（不推送）、编辑运单 / 旧编辑框 / 预报单收货三处接线。不连库。
       - name: Test parent status after piece edit
@@ -1058,6 +1065,12 @@ jobs:
       # 真装柜真卸柜后显示号跟着变；挂错订单 / 同客户不同订单的脏子单、多级、旧柜号都照旧显示子单号，带不出别人的单
       - name: Test child number display (real DB)
         run: bash .github/scripts/run-db-test.sh test:child-no-display-db
+      # 同上第二批连库那一半，真库真接口：运单管理两端子单号、尾端候选显示号和核过的原单号、派送单列表、柜子明细 / 子单图 / 派送清单（两家客户）、
+      # 报关资料（shownNos 不动 sourceHash、存完再开不算货变；老版本子单号重用不套错；原单直接进柜写物流单号）、撤销预览「不跟着退」名单；
+      # 报错写显示号：卸柜已在派送单上（两种）、建派送单（不在泰国仓 / 派送中 / 零件原单）、撤销签收、改柜子运输方式、超管改订单运输方式；
+      # 真装柜真卸柜后跟着变；脏子单、真分柜、别家公司照旧
+      - name: Test child number display for staff (real DB)
+        run: bash .github/scripts/run-db-test.sh test:child-no-display-2-db
       # 同上连库那一半：真接口改箱数（编辑运单、旧编辑框、预报单收货）后原单状态、不写轨迹；没子单 / 原单本来有货 / 异常取消 / 原单上过派送单不动；
       # 真分柜跟最慢的子单；合成一页那张客户看到的状态；一边改箱数一边推柜子、卸柜再装不报错不死锁
       - name: Test parent status after piece edit (real DB)

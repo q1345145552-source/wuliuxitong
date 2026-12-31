@@ -426,9 +426,10 @@ async function main(): Promise<void> {
     assert.ok(!bad.text().includes("没找到") && bad.text().includes("可派送运单没加载出来"), bad.text());
 
     // 手上那份不全：对得上的照勾，对不上的说「没能确认」，不说「没找到」
+    // （用换行隔开：用空格隔开的、手上那份不全时按空格拆开的先不勾，见 Q5f）
     const part = mountWorkspace({ lmShipments: [ship("S1")], shipmentsError: "可派送运单超过上限，只拿到前 1 票" });
     part.openCreate();
-    part.paste("S1 S9");
+    part.paste("S1\nS9");
     assert.equal(part.checked(), 1);
     assert.ok(part.text().includes("1 个运单号没能确认，未加入") && part.text().includes("不一定不能派送") && !part.text().includes("没找到"), part.text());
 
@@ -436,7 +437,7 @@ async function main(): Promise<void> {
     const staleLoads = { n: 0 };
     const stale = mountWorkspace({ lmShipments: [ship("S1")], shipmentsStale: true, onLoadShipments() { staleLoads.n += 1; } });
     stale.openCreate();
-    stale.paste("S1 S9");
+    stale.paste("S1\nS9");
     assert.equal(stale.checked(), 1);
     assert.ok(stale.text().includes("1 个运单号没能确认") && stale.text().includes("刚才没刷新成功，可能不是最新的") && !stale.text().includes("没找到"), stale.text());
     stale.searchShipments("S9");
@@ -448,6 +449,26 @@ async function main(): Promise<void> {
     assert.ok(batchReload, "粘贴那句要直接给「重新加载可派送运单」");
     batchReload.props.onClick();
     assert.equal(staleLoads.n, 1, "点粘贴那句的「重新加载可派送运单」没去重拉");
+
+    // Q5f 用空格隔开粘、手上那份不全（2026-12-30 没分柜不显示 -1 第二批 Codex 审查第 4 轮第 5 条）：按空格拆开的先一个都不勾 ——
+    //     整段可能是一个带空格的号（线上有「SEA -JL…」这种）、只是没拉到；单独说一句、带重拉，不说「没找到」、也不混进「没能确认」；拉全了自动再核、照常勾
+    const spaced = mountWorkspace({ lmShipments: [ship("S1")], shipmentsError: "可派送运单超过上限，只拿到前 1 票" });
+    spaced.openCreate();
+    spaced.paste("S1 S9");
+    assert.equal(spaced.checked(), 0);
+    assert.ok(spaced.text().includes("这几段带空格，可派送运单这次可能不全或不是最新的") && spaced.text().includes("S1 S9") && !spaced.text().includes("没找到") && !spaced.text().includes("没能确认"), spaced.text());
+    assert.equal(spaced.nodes().filter((n) => n.type === "button" && /^重新加载/.test(spaced.textOf(n))).length, 1, "那句带一个重拉，下面不重复出");
+    const clearSpaced = spaced.find((n) => n.type === "button" && spaced.textOf(n) === "清空已选");
+    assert.ok(clearSpaced && clearSpaced.props.disabled === false, "只有这句、一票没勾：「清空已选」能点（两家审查第 5 轮）");
+    spaced.setProps({ shipmentsError: "", lmShipments: [ship("S1"), ship("S9")] });
+    assert.equal(spaced.checked(), 2, "拉全了：照常勾");
+    assert.ok(!spaced.text().includes("这几段带空格"), spaced.text());
+    // 先没勾的那段和「没能确认」的号一起在：重拉按钮只出一个（两家审查第 5 轮）
+    const both = mountWorkspace({ lmShipments: [ship("S1")], shipmentsError: "可派送运单超过上限，只拿到前 1 票" });
+    both.openCreate();
+    both.paste("S1 S9\nS404");
+    assert.ok(both.text().includes("这几段带空格") && both.text().includes("1 个运单号没能确认") && both.text().includes("S404"), both.text());
+    assert.equal(both.nodes().filter((n) => n.type === "button" && /^重新加载/.test(both.textOf(n))).length, 1, "两句都在：重拉按钮只出一个");
 
     // Q5d 手上是空的、又可能是旧的：粘贴照样说「没能确认」
     const emptyStale = mountWorkspace({ lmShipments: [], shipmentsStale: true });

@@ -187,6 +187,10 @@ export interface ShipmentItem {
   orderNo?: string;
   trackingNo: string;
   parentTrackingNo?: string;
+  /** 名下子单号（2026-12-30 没分柜不显示 -1 第二批，原单那一行才有）：只用来搜 —— 运单管理输 -1 也能找到原单。页面上不显示 */
+  childTrackingNos?: string[];
+  /** 对外显示的号（同上第二批，只在 all=1 的尾端候选里下发）：没分柜的子单是原单号。只给人看，勾选 / 建派送单照旧认 id */
+  displayTrackingNo?: string;
   batchNo?: string;
   containerNo?: string;
   cargoType?: string;
@@ -447,6 +451,8 @@ export interface AdminOrderItem {
   containerNo?: string;
   remark?: string | null;
   trackingNo?: string;
+  /** 名下子单号（2026-12-30 没分柜不显示 -1 第二批）：只用来搜 —— 运单管理输 -1 也能找到原单。页面上不显示 */
+  childTrackingNos?: string[];
   currentStatus?: string;
   canEdit?: boolean;
   receivableAmountCny?: number | null;
@@ -1518,6 +1524,9 @@ const LASTMILE_STATUSES = LASTMILE_DISPATCHABLE_STATUSES.join(",");
 export interface LastmileShipmentItem {
   id: string;
   trackingNo: string;
+  /** 给人看的号 / 后台核过的原单号（2026-12-30 没分柜不显示 -1 第二批），见 modules/lastmile/types.ts 同名字段 */
+  displayTrackingNo?: string;
+  familyParentTrackingNo?: string | null;
   clientId: string;
   itemName: string;
   packageCount: number;
@@ -1569,6 +1578,9 @@ function toLastmileCandidate(s: any): LastmileShipmentItem {
   return {
     id: s.id,
     trackingNo: s.trackingNo,
+    // 没分柜不显示 -1 第二批（2026-12-30）：给人看的号、后台核过的原单号（跟原单同一张订单才有，粘原单号时认它分成了哪几张）
+    displayTrackingNo: s.displayTrackingNo || undefined,
+    familyParentTrackingNo: s.familyParentTrackingNo || undefined,
     clientId: s.clientId ?? "",
     // 候选列表上的品名把全部产品名带出来（2026-09-10）：s.itemName 只存了第一个产品名
     itemName: productNamesLabel(s.products, s.itemName ?? ""),
@@ -2198,6 +2210,10 @@ export interface LoadingManifestDetail extends LoadingManifestItem {
     id: string;
     shipmentId: string;
     trackingNo: string | null;
+    /** 给人看的号（2026-12-30 没分柜不显示 -1 第二批）：没分柜的子单是原单号。只给人看、开轨迹用；卸柜认 id。老后端不下发 */
+    displayTrackingNo?: string | null;
+    /** 后台核过的原单号（同上，跟原单同一张订单才给；页面「← 原单号」只写它）。老后端不下发（undefined）就照旧用 parentTrackingNo */
+    familyParentTrackingNo?: string | null;
     batchNo: string | null;
     itemName: string | null;
     clientId: string | null;
@@ -2275,6 +2291,10 @@ export interface LoadingShipmentMapRow {
   shipmentId: string;
   manifestNo: string;
   trackingNo?: string;
+  /** 给人看的号（2026-12-30 第二批）：没分柜的子单是原单号 —— 页面据此把原单下面那行写成「整票已装」。老后端不下发 */
+  displayTrackingNo?: string;
+  /** 后台核过的原单号（同上，跟原单同一张订单才给）：页面按它把子单归到原单下面、按子单号搜原单。老后端不下发（undefined）就照旧用 parentTrackingNo */
+  familyParentTrackingNo?: string | null;
   parentTrackingNo?: string | null;
   packageCount?: number | null;
 }
@@ -2390,7 +2410,8 @@ export async function fetchUndoPreview(id: string): Promise<{
   currentStatus: string;
   prevStatus: string;
   revertCount: number;
-  keep: Array<{ trackingNo: string; reason: string }>;
+  /** displayTrackingNo：给人看的号（2026-12-30 第二批），确认框里写它；老后端不下发就写 trackingNo */
+  keep: Array<{ trackingNo: string; displayTrackingNo?: string; reason: string }>;
 }> {
   const response = await fetch(`${apiBaseUrl()}/admin/containers/status/undo-preview?id=${encodeURIComponent(id)}`, {
     method: "GET",

@@ -116,6 +116,8 @@ const db: any = strict("prisma", {
     const sql=strings.join("?").replace(/\s+/g," ");
     // 发号（2026-09-29 单号不回收，core/number-sequence.ts）：不是锁，照真库的算法回一个号
     if(/INSERT INTO number_sequences /.test(sql)){const name=String(values[0]);const next=Math.max(numberSeqs.get(name)??0,Number(values[1])||0)+1;numberSeqs.set(name,next);return [{last_value:next}];}
+    // 显示号的家底那一句（2026-12-30 没分柜不显示 -1 第二批，只读、不是锁）：这里不测显示号（见 test-child-no-display-2），回空 = 一律照旧写自己的号
+    if(/AS parent_tracking_no/.test(sql)){reads.push({model:"displayFamilies",args:null});return [];}
     assert.match(sql,/SELECT id FROM (admin_lastmile_orders|shipments).*FOR UPDATE/i);
     let id=values[0];if(sql.includes("tracking_no"))id=ships.find(s=>s.trackingNo===id)?.id;
     const key=`${sql.includes("admin_lastmile_orders")?"lastmile":"shipment"}:${id}`;locks.push(key);afterLock(key);return [{id}];
@@ -148,6 +150,10 @@ function workspaceFixture(orderRows: Row[], replies: Array<{status:number;data?:
       if(name==="react/jsx-runtime")return {jsx,jsxs:jsx,Fragment:"fragment"};
       if(name.endsWith("core-api"))return {apiBaseUrl:()=>"http://fixture",authHeaders:()=>({}),fetchWithSession:async(_url:string,init:Row)=>{requests.push(JSON.parse(init.body));const r=replies.shift();assert.ok(r,"Unexpected request");return r;},parseApiResponse:async(r:Row)=>{if(r.status!==200)throw new Error(r.message);return r.data;}};
       if(name==="./viewModel")return load(path.resolve(path.dirname(file),"viewModel.ts"));
+      // 给人看的号、粘贴比对（2026-12-30 第二批）：纯函数，用真文件
+      if(name==="./display-no")return load(path.resolve(path.dirname(file),"display-no.ts"));
+      // 粘贴勾选的整套状态（2026-12-30 没分柜不显示 -1 第二批，Codex 审查第 3 轮）：用真文件
+      if(name==="./paste-session")return load(path.resolve(path.dirname(file),"paste-session.ts"));
       if(name.endsWith("request-gate"))return {createRequestGate:()=>({})};
       if(name.endsWith("ShipmentTrackModal"))return {openShipmentTrack:()=>{throw Error("Unexpected track")}};
       if(name.endsWith("exportDispatchWorkbooks"))return {downloadLastmileCustomerWorkbook:()=>{throw Error("Unexpected export")}};
@@ -208,11 +214,15 @@ async function main() {
   const all=await call("GET /staff/shipments",{}, {all:"1"});assert.equal(all.status,200);
   const map=new Map<string,any>(all.data.items.map((r:any)=>[r.id,r]));
   assert.equal(map.get("P0").hasChildren,true);assert.equal(map.get("P1").hasChildren,true);assert.equal(map.get("L").hasChildren,false);assert.equal(map.get("C1").hasChildren,false);
-  const allCount=reads.filter(r=>r.model==="shipment").length;reads.length=0;
+  const allCount=reads.filter(r=>r.model==="shipment").length;
+  // 显示号的家底（2026-12-30 没分柜不显示 -1 第二批）：尾端候选一页只查一句，不许每张子单各查一次（Codex 审查第 1 轮：原来这里不数它，N+1 测不出来）
+  assert.equal(reads.filter(r=>r.model==="displayFamilies").length,1);
+  reads.length=0;
   const ordinary=await call("GET /staff/shipments");assert.equal(ordinary.status,200);assert.equal(ordinary.data.items.length,3);
   assert.ok(ordinary.data.items.every((r:any)=>!Object.hasOwn(r,"hasChildren")));
-  // hasChildren 复用「补父单总件数」那次子单查询，all=1 不该比普通列表多查一次
+  // hasChildren 复用「补父单总件数」那次子单查询，all=1 不该比普通列表多查一次；搜 -1 用的子单号也复用那一句，普通列表不多查
   assert.equal(reads.filter(r=>r.model==="shipment").length,allCount);
+  assert.equal(reads.filter(r=>r.model==="displayFamilies").length,0,"普通列表不查显示号的家底");
  });
  check("3a) 件数为空(null)的分柜父单同样拒绝——跟前端 (packageCount ?? 0) 一个口径",async()=>{
   const parent=ship("PN",0);parent.packageCount=null;reset([parent,ship("CN",2,"PN")]);
@@ -307,13 +317,15 @@ async function main() {
  });
  check("12) 真工作台并发409仅确认重试一次；取消保留选择；非冲突不重试",async()=>{
   for(const accept of [true,false]) {
-   const ui=workspaceFixture([], [{status:409,message:"S1（WD000001）派送中"},{status:200,data:{deliveryNo:"WD000002",count:1,moved:1,skipped:[]}}],[accept]);
+   const ui=workspaceFixture([], [{status:409,message:"下面运单还在别的派送单里派送中：\nS1（WD000001）\n请确认改派后重试，未送达的货不要点签收。"},{status:200,data:{deliveryNo:"WD000002",count:1,moved:1,skipped:[]}}],[accept]);
    await ui.choose();await ui.submit();assert.equal(ui.requests.length,accept?2:1);assert.equal(ui.confirms.length,1);assert.equal(ui.requests[0].moveFromDelivering,false);
    if(accept)assert.equal(ui.requests[1].moveFromDelivering,true);else assert.match(ui.text(ui.render()),/本趟已选1/);
   }
-  const repeat=workspaceFixture([], [{status:409,message:"第一张派送中"},{status:409,message:"第二张派送中"}],[true]);
-  await repeat.choose();await repeat.submit();assert.equal(repeat.requests.length,2);assert.equal(repeat.confirms.length,1);assert.equal(repeat.toasts.at(-1),"第二张派送中");
-  for(const error of [{status:409,message:"已分柜"},{status:500,message:"派送中服务失败"}]){
+  // 老后台不带原因码：只认后台真的那两句改派原话（2026-12-30 没分柜不显示 -1 第二批 Codex 审查第 5、6 轮建议：原来话里有「派送中」就弹）
+  const second="运单 S1 正在 WD000002 派送中，派送信息已变化，请重新确认改派。";
+  const repeat=workspaceFixture([], [{status:409,message:"运单 S1 正在 WD000001 派送中，派送信息已变化，请重新确认改派。"},{status:409,message:second}],[true]);
+  await repeat.choose();await repeat.submit();assert.equal(repeat.requests.length,2);assert.equal(repeat.confirms.length,1);assert.equal(repeat.toasts.at(-1),second);
+  for(const error of [{status:409,message:"已分柜"},{status:500,message:"派送中服务失败"},{status:409,message:"运单 派送中转-A 现在不在泰国仓，不能派送"}]){
    const ui=workspaceFixture([], [error],[]);await ui.choose();await ui.submit();assert.equal(ui.requests.length,1);assert.equal(ui.confirms.length,0);
   }
  });

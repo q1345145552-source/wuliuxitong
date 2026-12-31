@@ -10,6 +10,8 @@ import { ok, requireRole } from "../core/http-utils";
 import { canSeeOperatorIdentity, hideOperatorIdentity } from "../core/operator-visibility";
 import { isDbConflict } from "../loading-manifests/routes";
 import { archiveSelection, loadPhoto } from "./photos";
+import { loadDisplayTrackingNos } from "../shipments/display-tracking-no";
+import { readSnapshot } from "../shipments/read-snapshot";
 import { conflict, digest, lockSheet, missing, readSource, sheetMeta, type Scope, type Tx } from "./source";
 
 type Author = NonNullable<HttpRequest["auth"]>;
@@ -106,7 +108,14 @@ async function save(tx: Tx, scope: Scope, author: Author, raw: unknown) {
     note = parseNote(body.note, rebased || needsEvidence(source, form));
     snapshot = { source, form };
   } catch (e) {
-    throw new BusinessError(e instanceof Error ? e.message : "请检查报关资料", 400, "VALIDATION_ERROR");
+    let message = e instanceof Error ? e.message : "请检查报关资料";
+    /* 报错开头写页面上每票标题那个号（2026-12-30 没分柜不显示 -1 第二批，Codex / dsh 审查第 1 轮）：页面先用同一个 parseForm 校验过，
+       到这里多半是货刚变了（「X：货物已变化，请刷新后核对」）。只在报错这条路上查（接下来就是报错回滚）；查不出来照旧 */
+    const { shownNos } = await shownNosOf(tx, scope.companyId, scope, source.bills);
+    if (Object.keys(shownNos).length > 0) {
+      try { parseForm(source, body.form, (b) => shownNos[b.shipmentNo] ?? b.shipmentNo); } catch (again) { if (again instanceof Error) message = again.message; }
+    }
+    throw new BusinessError(message, 400, "VALIDATION_ERROR");
   }
   if (previous && digest(previous.snapshot) === digest(snapshot)) throw new BusinessError("报关资料没有变化");
   await archiveSelection(tx, scope, snapshot.form);
@@ -125,6 +134,70 @@ function forViewer(v: SheetView, role: string): SheetView {
   return canSeeOperatorIdentity(role) ? v : { ...v, history: v.history.map((r) => hideOperatorIdentity(r, role)) };
 }
 
+/** 报关资料页上每一票写哪个号（2026-12-30 没分柜不显示 -1 第二批），见 SheetView.shownNos / parentNos */
+type ShownNos = { shownNos: Record<string, string>; parentNos: string[] };
+
+/**
+ * 「物流子单」那一格写对外显示的号（2026-12-30 没分柜不显示 -1 第二批，规矩见 packages/shared-types/display-tracking-no.ts）：
+ * 没分柜的子单写原单号，跟装柜管理页面上一样。给一张「真号 → 显示号」，只列不一样的；再给一份「本身就是原单」的号
+ * （6 月以前原单直接进柜的老样子），页面那两种都写「物流单号」。
+ * ⚠️ 不能放进 source：source 要算 sourceHash、存进每一版快照，放进去所有老版本都会变成「货物已变化」。
+ * ⚠️ 只换「这一版里那条装柜记录现在还在这个柜里、还是同一张单」的票（Codex 审查第 1 轮）：子单卸掉以后号会被重用，
+ *    按号去查会把老版本里那张早就删掉的子单，套上后来另一张同号子单的家底。对不上的照旧写当时的真号。
+ * ⚠️ 老版本的缺票名单（omitted）只存了号、没有装柜记录，证明不了还是同一张货（同一个柜卸了重装也会出同号的新子单，dsh 第 2 轮）
+ *    —— 一律照写当时的真号，不换。
+ * ⚠️ 装柜记录和家底要在同一个时刻读（Codex 审查第 2 轮）：分两次读，中间正好有人卸了重装，就会拿新子单的家底去换老版本那张的号。
+ *    调用方把这两句放在同一个「可重复读」的只读事务里（见 shownNosFor；保存报错那条路本来就在可重复读的事务里）。
+ * 「本身就是原单」不用证明是同一张货（只决定标题写「物流单号」还是「物流子单」，号照写真号）：老版本里那票已经不在柜里的，
+ *    按号查一下现在那张单是不是原单（dsh 第 2 轮：6 月以前原单直接进柜、后来卸出的老版本）；查不到就不标，照旧写「物流子单」。
+ * 只读。`db`：调用方给的事务（见上）。
+ * 查不出来就是空的，页面照旧写真号。只管柜子那一种（预装清单上写的本来就是原单号）。
+ */
+async function shownNosOf(
+  db: Tx | typeof prisma,
+  companyId: string,
+  scope: Scope,
+  bills: Array<{ id: string; shipmentNo: string }>,
+): Promise<ShownNos> {
+  const none: ShownNos = { shownNos: {}, parentNos: [] };
+  if (scope.sheetKind !== "container" || bills.length === 0) return none;
+  try {
+    const items = await db.shipmentContainerItem.findMany({
+      where: { containerId: scope.sheetId, container: { companyId } },
+      select: { id: true, shipment: { select: { trackingNo: true, parentTrackingNo: true, companyId: true } } },
+    });
+    const mine = items.filter((item) => item.shipment.companyId === companyId);
+    const byItem = new Map(mine.map((item) => [item.id, item.shipment]));
+    const rows: Array<{ trackingNo: string; parentTrackingNo: string | null }> = [];
+    const gone: string[] = [];
+    for (const bill of bills) {
+      const shipment = byItem.get(bill.id);
+      if (shipment && shipment.trackingNo === bill.shipmentNo) rows.push(shipment);
+      else gone.push(bill.shipmentNo);
+    }
+    const shown = await loadDisplayTrackingNos(db, companyId, rows);
+    const goneParents = gone.length === 0 ? [] : await db.shipment.findMany({
+      where: { companyId, trackingNo: { in: [...new Set(gone)] }, parentTrackingNo: null },
+      select: { trackingNo: true },
+    });
+    return {
+      shownNos: Object.fromEntries([...shown].filter(([no, display]) => display !== no)),
+      parentNos: [...new Set([...rows.filter((row) => !row.parentTrackingNo).map((row) => row.trackingNo), ...goneParents.map((row) => row.trackingNo)])],
+    };
+  } catch {
+    return none;
+  }
+}
+/** 事务提交以后查：装柜记录和家底放进同一个只读快照（同一个时刻，见 shipments/read-snapshot.ts）；查不出来就是空的，页面照旧写真号 */
+async function shownNosFor(companyId: string, scope: Scope, v: SheetView): Promise<ShownNos> {
+  if (scope.sheetKind !== "container" || v.source.bills.length === 0) return { shownNos: {}, parentNos: [] };
+  try {
+    return await readSnapshot((tx) => shownNosOf(tx, companyId, scope, v.source.bills), 10_000);
+  } catch {
+    return { shownNos: {}, parentNos: [] };
+  }
+}
+
 const consistent = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead };
 export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
   app.get("/staff/customs-sheets", async (req, res) => {
@@ -132,10 +205,11 @@ export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
     if (!auth) return;
     const scope = scopeOf(req, auth);
     const version = requestedVersion(req);
-    ok(res, forViewer(await prisma.$transaction(async tx => {
+    const sheet = await prisma.$transaction(async tx => {
       if (version) return view(tx, scope, version);
       return view(tx, scope, 0, await readSource(tx, scope));
-    }, consistent), auth.role));
+    }, consistent);
+    ok(res, forViewer({ ...sheet, ...await shownNosFor(auth.companyId, scope, sheet) }, auth.role));
   });
 
   app.get("/staff/customs-sheets/photo", async (req, res) => {
@@ -160,7 +234,8 @@ export function registerCustomsSheetRoutes(app: MinimalHttpApp) {
     if (!auth) return;
     const scope = scopeOf(req, auth);
     try {
-      ok(res, forViewer(await prisma.$transaction(tx => save(tx, scope, auth, req.body), { ...consistent, timeout: 30_000 }), auth.role));
+      const saved = await prisma.$transaction(tx => save(tx, scope, auth, req.body), { ...consistent, timeout: 30_000 });
+      ok(res, forViewer({ ...saved, ...await shownNosFor(auth.companyId, scope, saved) }, auth.role));
     } catch (e) {
       // 并发首存可共享同一 MVCC 快照，最终由复合主键保证没有人覆盖先提交的版本。
       if (e instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(e.code)) conflict();

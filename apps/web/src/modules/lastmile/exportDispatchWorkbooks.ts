@@ -6,8 +6,8 @@ export type LastmileExportShipment = {
   lastmileOrderId: string;
   trackingNo: string;
   /**
-   * 对外显示的号（2026-12-26，两个「按客户导出签收单」的接口下发）：没分柜的子单是原单号。
-   * 只用在客户签收单的「单号」那一格；合并格子、去重、算票数照旧认 trackingNo。老接口不下发就照旧印 trackingNo
+   * 对外显示的号（2026-12-26 两个「按客户导出签收单」的接口下发；2026-12-30 柜子派送清单接口也下发）：没分柜的子单是原单号。
+   * 用在客户签收单「单号」、柜子派送清单「运单号」那一格；合并格子、去重、算票数照旧认 trackingNo。老接口不下发就照旧印 trackingNo
    */
   displayTrackingNo?: string;
   parentTrackingNo: string;
@@ -98,7 +98,8 @@ export type TemplateLine = {
   shipmentIndex: number;
   clientId: string;
   trackingNo: string;
-  /** 印给客户看的号（2026-12-26）：没分柜的子单是原单号。只有客户签收单的「单号」那一格用它 */
+  /** 印给人看的号（2026-12-26）：没分柜的子单是原单号。客户签收单「单号」那一格（12-26 第一批）、
+   *  柜子派送清单「运单号」那一格（12-30 第二批）用它；合并格子、去重、算票数照旧认 trackingNo */
   displayTrackingNo: string;
   itemName: string;
   packageCount: number;
@@ -1583,7 +1584,9 @@ function patchInternalTemplate(
   const writes = shipmentCellWriter(lines, SHIPMENT_MERGE_COLUMNS);
   lines.forEach((line, index) => {
     const row = INTERNAL_FIRST_ROW + index;
-    if (writes("B", index)) xml = setTextCell(xml, `B${row}`, line.trackingNo, strings);
+    // 「运单号」印对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：没分柜的子单印原单号，跟箱子标签对得上；
+    // 合并格子（shipmentIndex）、上面「总票数」照旧按真号算。老后端不下发就照旧印 trackingNo
+    if (writes("B", index)) xml = setTextCell(xml, `B${row}`, line.displayTrackingNo, strings);
     // 同客户签收单：品名按实际换行行数撑开行高（2026-09-11）
     xml = setItemNameCell(xml, "C", row, line.itemName, strings, fonts);
     xml = setNumberCell(xml, `D${row}`, line.packageCount);

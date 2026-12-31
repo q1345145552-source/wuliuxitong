@@ -22,6 +22,7 @@ import { isRealYmd, loadOrderProducts, readCargoTypes } from "../orders/routes";
 import { hashPassword } from "../auth/crypto-utils";
 import { countShipmentOverview } from "../shipments/overview-counts";
 import { loadPartialAhead } from "../shipments/partial-status";
+import { loadChildTrackingNosByParent } from "../shipments/child-tracking-nos";
 import { classifyStatusGroup } from "../../../../../packages/shared-types/shipment-status";
 // 柜子状态中文名只有这一份（后端 status-flow.ts）。前端管理员页不再自己抄一份，
 // 由接口直接下发中文 —— 抄第二份就一定会漏掉后加的状态。
@@ -652,10 +653,18 @@ export function registerAdminRoutes(app: MinimalHttpApp): void {
     const orderIds = [...new Set(items.map((i) => i.orderId).filter(Boolean) as string[])];
     const imageMap = await loadProductImagesForOrders(auth.companyId, orderIds);
     const productsMap = await loadOrderProducts(auth.companyId, orderIds);
+    /* 每张原单带它名下的子单号，只用来搜（2026-12-30 没分柜不显示 -1 第二批，同员工端 /staff/shipments）：
+       管理员照柜子派送清单、轨迹里看到的 -1 来搜，要能找到原单那一行。这个列表全是原单（where 里 parentTrackingNo: null） */
+    const childNosByParent = await loadChildTrackingNosByParent(
+      prisma,
+      auth.companyId,
+      items.map((item) => ({ trackingNo: item.trackingNo, orderId: item.orderId ?? null })),
+    );
 
     ok(res, {
       items: items.map((item) => ({
         ...item,
+        childTrackingNos: childNosByParent.get(item.trackingNo) ?? [],
         productImages: item.orderId ? (imageMap.get(item.orderId) ?? []) : [],
         products: item.orderId ? (productsMap.get(item.orderId) ?? []) : [],
       })),

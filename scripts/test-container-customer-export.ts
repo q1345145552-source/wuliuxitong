@@ -120,7 +120,8 @@ check("C1 后台新接口：员工 / 管理员能用、只认本公司的柜、�
   assert.ok(at > 0, "没有新接口");
   const h = api.slice(at, api.indexOf("\n  });\n", at));
   assert.match(h, /requireRole\(req, res, \["staff", "admin"\]\)/);
-  assert.match(h, /loadContainerForExport\(id, auth\.companyId, clientId\)/);
+  // 12-30 没分柜不显示 -1 第二批：柜里的货和家底放进只读快照里读（同一个时刻，Codex 审查第 3 轮），所以多传一个快照的 tx
+  assert.match(h, /loadContainerForExport\(id, auth\.companyId, clientId, tx\)/);
   assert.match(h, /container\.items\.filter\(\(item\) => item\.shipment\.order\?\.clientId === clientId\)/);
   assert.match(h, /companyContainerNosForMasking\(auth\.companyId, \[clientId\], \[container\.containerNo\]\)/);
   assert.match(h, /remark: sanitizeReceiptRemark\(String\(shipment\.remark \?\? ""\), maskContainerNos\),\s*containerNos: \[\],/);
@@ -132,11 +133,13 @@ check("C1 后台新接口：员工 / 管理员能用、只认本公司的柜、�
   assert.doesNotMatch(h, /\.(update|create|delete|upsert)\w*\(/, "这个接口只许读");
 });
 
-check("C2 整柜清单接口照旧：同一个查询、同一段算数，把柜里全部的货传进去（12-14 只是挪到共用函数，没改内容）", () => {
+check("C2 整柜清单接口照旧：同一个查询、同一段算数，把柜里全部的货传进去（12-14 只是挪到共用函数，没改内容；12-30 每票多给显示号）", () => {
   const at = api.indexOf('app.get("/staff/loading-manifests/export-data"');
   const h = api.slice(at, api.indexOf("\n  });\n", at));
-  assert.match(h, /const container = await loadContainerForExport\(id, auth\.companyId\);/);
-  assert.match(h, /ok\(res, buildContainerExportPayload\(container, container\.items\)\);/);
+  assert.match(h, /const container = await loadContainerForExport\(id, auth\.companyId, undefined, tx\);/);
+  // 12-30 没分柜不显示 -1 第二批：清单那一格印显示号，所以先算好再补一个字段，传进去的货、算数一样没变
+  assert.match(h, /const base = buildContainerExportPayload\(container, container\.items\);/);
+  assert.match(h, /displayTrackingNo: displayNos\.get\(String\(shipment\.trackingNo\)\) \?\? shipment\.trackingNo,/);
   assert.match(api, /function buildContainerExportPayload\(\s*container: ContainerForExport,\s*items: ContainerForExport\["items"\],\s*scope: "container" \| "customer" = "container"/);
   assert.match(api, /for \(const item of items\) \{/);
   assert.match(api, /scope: "container",\n    carrierName: "",/);

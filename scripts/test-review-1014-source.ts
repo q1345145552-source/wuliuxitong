@@ -92,7 +92,8 @@ async function main(): Promise<void> {
     const skip = create.indexOf("skipped.push(ownShipment.trackingNo)");
     const guard = create.indexOf("LASTMILE_DISPATCHABLE_STATUSES as string[]).includes(ownShipment.currentStatus)");
     assert.ok(skip > 0 && guard > skip, "后端没复查状态，或者复查放在了「已在这张单里就跳过」前面（编辑老单会被别的票卡住）");
-    assert.match(create.slice(guard), /throw new LastmileConflictError\(`运单 \$\{ownShipment\.trackingNo\} 现在不在泰国仓/);
+    // 12-30 没分柜不显示 -1 第二批：话里的号换成显示号（displayNoOr），判断和位置不变
+    assert.match(create.slice(guard), /throw new LastmileConflictError\(`运单 \$\{displayNoOr\(shown, ownShipment\.trackingNo\)\} 现在不在泰国仓/);
   });
 
   await check("T4 整柜管理：取详情的三条路（点开详情 / 实时推送重拉 / 保存冲突后重拉）共用一道门闩，按「这一次查看」认（柜 id + 第几次点开），返回 / 删柜 / 加载失败都清掉（Codex 第 4、5 轮）", () => {
@@ -212,12 +213,15 @@ async function main(): Promise<void> {
     const f = read("apps/web/src/app/staff/container-loading/page.tsx");
     assert.doesNotMatch(f, /allShipments\.filter\(c => c\.parentTrackingNo === s\.trackingNo\)/);
     assert.match(f, /const loadedChildren = isParent \? \(loadedChildrenByParent\[s\.trackingNo\] \?\? \[\]\) : \[\];/);
-    assert.match(f, /\(byParent\[row\.parentTrackingNo\] \?\?= \[\]\)\.push/);
+    // 2026-12-30 没分柜不显示 -1 第二批：按后台核过的原单号归（跟原单同一张订单才给，脏子单不归到别人原单下），老后端照旧 parentTrackingNo
+    assert.match(f, /const parentNo = row\.familyParentTrackingNo !== undefined \? row\.familyParentTrackingNo : row\.parentTrackingNo;/);
+    assert.match(f, /\(byParent\[parentNo\] \?\?= \[\]\)\.push/);
     // 父单那一行的「已装柜(柜号)」也按子单装进的柜写（dsh 第 2 轮）；勾选不跟着变（剩下的件数还能再装）
     assert.match(f, /const loadedContainer = loadedShipments\[s\.id\]\s*\?\? \(loadedChildren\.length > 0 \? \[\.\.\.new Set\(loadedChildren\.map\(\(c\) => c\.manifestNo\)\)\]\.join\("、"\) : undefined\);/);
     assert.match(f, /const alreadyIn = existingShipmentIds\.has\(s\.id\);/);
     const map = slice("apps/api/src/modules/loading-manifests/routes.ts", 'app.get("/staff/loading-manifests/shipment-map"', "// 装柜详情");
-    assert.match(map, /shipment: \{ select: \{ trackingNo: true, parentTrackingNo: true, packageCount: true \} \}/);
+    // 2026-12-30 第二批多取 orderId：核「跟原单同一张订单」要用
+    assert.match(map, /shipment: \{ select: \{ trackingNo: true, parentTrackingNo: true, packageCount: true, orderId: true \} \}/);
   });
 
   await check("T6 确认收货：国内单号员工真动过这一格才发 —— 跟草稿建出来那一刻比，不跟实时刷新后的新数据比（真函数）", async () => {

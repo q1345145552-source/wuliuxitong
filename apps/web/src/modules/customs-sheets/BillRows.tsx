@@ -66,12 +66,19 @@ function PhotoCell({ scope, version, imageId, choices, disabled, select }: Photo
 type Props = {
   scope: SheetScope; version: number; busy: boolean; index: number;
   base: CustomsBill; bill: BillForm; onUpdate: (i: number, bill: BillForm) => void;
+  /** 给人看的号（2026-12-30 没分柜不显示 -1 第二批）：没分柜的子单是原单号，不传就是物流子单号 */
+  shownNo?: string;
+  /** 这一票本身就是原单（6 月以前原单直接进柜的老样子，同上第二批 Codex 第 1 轮）：标题写「物流单号」 */
+  ownParent?: boolean;
 };
 function fmt(n: number | null, places: number) {
   return n == null || !Number.isFinite(n) ? "—" : Number(n.toFixed(places)).toLocaleString("zh-CN", { maximumFractionDigits: places });
 }
 
-export default memo(function BillRows({ scope, version, busy, index, base, bill, onUpdate }: Props) {
+export default memo(function BillRows({ scope, version, busy, index, base, bill, onUpdate, shownNo, ownParent }: Props) {
+  // 没分柜的子单对外就是原单号、老样子原单直接进柜的本来就是原单：标题写「物流单号」，不写「物流子单」（2026-12-30 第二批）；读屏文字跟着写同一个号
+  const no = shownNo || base.shipmentNo;
+  const notChild = scope.kind !== "preload" && (no !== base.shipmentNo || ownParent === true);
   const split = needsAllocation(base);
   const allocated = bill.lines.reduce((n, l) => n + Number(l.boxes), 0);
   const disabled = !!version || busy;
@@ -81,10 +88,10 @@ export default memo(function BillRows({ scope, version, busy, index, base, bill,
     <tr className={s.batch}><td colSpan={14}>
       <div className={s.group}>
         <strong>{base.mark}</strong>
-        <label>{t("csRef")} <input aria-label={t("csRefAria", { no: base.shipmentNo })} value={bill.reference}
+        <label>{t("csRef")} <input aria-label={t("csRefAria", { no })} value={bill.reference}
           disabled={disabled} maxLength={100} onChange={e => onUpdate(index, { ...bill, reference: e.target.value })} /></label>
         {/* 预装清单上还没装柜、没有子单：写的是父单号和打算装的件数（2026-12-20） */}
-        <span>{t(scope.kind === "preload" ? "csLogNo" : "csLogChild")} {base.shipmentNo}</span>
+        <span>{t(scope.kind === "preload" || notChild ? "csLogNo" : "csLogChild")} {no}</span>
         <span>{t("csLoadedLine", { kind: t(scope.kind === "preload" ? "csPreloaded" : "csLoadedActual"), n: base.loaded, kg: fmt(base.kg, 2), m3: fmt(base.volume, 3) })}</span>
         {billDiffers(base, bill) && <b className={s.warn}>{t("csDiffers")}</b>}
         {split && <b className={allocated === base.loaded ? s.ok : s.warn}>{t("csSplit", { a: allocated, b: base.loaded })}</b>}
@@ -103,7 +110,7 @@ export default memo(function BillRows({ scope, version, busy, index, base, bill,
         const changed = original != null && (typeof original === "number" ? original !== Number(line[field]) : original !== line[field]);
         const text = field === "material" || field === "name" || field === "value";
         return <td className={changed ? s.changed : undefined}>
-          <input aria-label={t("csCellAria", { no: base.shipmentNo, row: j + 1, field: fieldName(field) })}
+          <input aria-label={t("csCellAria", { no, row: j + 1, field: fieldName(field) })}
             disabled={disabled} maxLength={field === "name" ? 300 : 160}
             inputMode={text ? "text" : field === "pcs" || field === "boxes" ? "numeric" : "decimal"}
             value={line[field]} placeholder={missing.includes(field) ? t("csPending") : "—"}
@@ -115,7 +122,7 @@ export default memo(function BillRows({ scope, version, busy, index, base, bill,
         <td><PhotoCell scope={scope} version={version} imageId={line.photo} disabled={busy}
           choices={base.photos} select={photo => update({ photo })} /></td>
         {cell("name", p.name)}
-        {split ? <td><input aria-label={t("csSplitAria", { no: base.shipmentNo, row: j + 1 })} disabled={disabled}
+        {split ? <td><input aria-label={t("csSplitAria", { no, row: j + 1 })} disabled={disabled}
           inputMode="numeric" value={line.boxes} onChange={e => update({ boxes: e.target.value })} /><small>{t("csMax", { n: p.boxes })}</small></td>
           : <td className={s.number}>{line.boxes}</td>}
         {cell("pcs", p.pcs)}

@@ -187,6 +187,8 @@ let trackChildren: any[] = [];         // 它的子单
   orderProductImage: strict("orderProductImage", { async findMany() { return []; } }),
   // 2026-10-08：/staff/shipments 把 count + findMany 放进一个可重复读事务（删单那一刻看列表不 500）；事务里还是这几张表
   async $transaction(fn: any) { return typeof fn === "function" ? fn((globalThis as any).__prisma) : Promise.all(fn); },
+  // 2026-12-30 没分柜不显示 -1 第二批：派送单 / 装柜记录和家底放进只读快照里读（shipments/read-snapshot.ts），事务一开头先声明只读；只认这一句
+  async $executeRawUnsafe(sql: string) { assert.equal(sql, "SET TRANSACTION READ ONLY", `路由多了一句没见过的原生语句：${sql}`); return 0; },
   // 2026-09-28：签收单 / 轨迹多查一次本公司全部柜号（core/container-nos.ts，抹备注里的柜号用），跟品名无关；只认这一句
   async $queryRaw(strings: TemplateStringsArray) {
     const sql = strings.join("?").replace(/\s+/g, " ");
@@ -196,7 +198,7 @@ let trackChildren: any[] = [];         // 它的子单
     // 2026-12-24 签收图多张：轨迹给签收图编号，第一张的版本在数据库里算（只回 id 和 md5 前 16 位，不把图读回来）；这里没有图
     if (/^ SELECT id, left\(md5\(sign_product_image_base64\), 16\) AS v FROM admin_lastmile_orders WHERE id IN \(\?\) AND company_id = \? AND sign_product_image_base64 IS NOT NULL AND sign_product_image_base64 <> '' ?$/.test(sql)) return [];
     // 2026-12-26 没分柜不显示 -1：签收单 / 轨迹查「对外显示的号」的家底（一句查完，shipments/display-tracking-no.ts）。这里只测品名，回空 = 照旧显示子单号
-    if (/SELECT p\.tracking_no AS parent_tracking_no, .* FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no IN \(\?\)/.test(sql)) return [];
+    if (/SELECT p\.tracking_no AS parent_tracking_no, .* FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no = ANY\(\?::text\[\]\)/.test(sql)) return [];
     assert.match(sql, /SELECT DISTINCT btrim\(v\.no\) AS container_no FROM \( SELECT c\.container_no AS no FROM containers c/, `路由多了一句没见过的原生查询：${sql}`);
     return [];
   },

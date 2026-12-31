@@ -111,7 +111,7 @@ const db: any = strict("prisma", {
     if(/SELECT DISTINCT btrim\(v\.no\) AS container_no FROM \( SELECT c\.container_no AS no FROM containers c/.test(sql))return [];
     if(/SELECT lower\(s\.tracking_no\) AS t FROM shipments s JOIN orders o ON o\.id = s\.order_id/.test(sql))return []; // 看的客户自己的运单号（不抹）
     // 2026-12-26：轨迹查「对外显示的号」的家底（一句查完），不是锁，跟删轨迹无关；回空 = 照旧显示子单号
-    if(/SELECT p\.tracking_no AS parent_tracking_no, .* FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no IN \(\?\)/.test(sql))return [];
+    if(/SELECT p\.tracking_no AS parent_tracking_no, .* FROM shipments AS p LEFT JOIN shipments AS c ON c\.parent_tracking_no = p\.tracking_no AND c\.company_id = p\.company_id WHERE p\.company_id = \? AND p\.parent_tracking_no IS NULL AND p\.tracking_no = ANY\(\?::text\[\]\)/.test(sql))return [];
     assert.match(sql,/SELECT id FROM (admin_lastmile_orders|shipments).*FOR UPDATE/i);
     let id=values[0];if(sql.includes("tracking_no"))id=ships.find(s=>s.trackingNo===id)?.id;
     const key=`${sql.includes("admin_lastmile_orders")?"lastmile":"shipment"}:${id}`;locks.push(key);afterLock(key);return [{id}];
