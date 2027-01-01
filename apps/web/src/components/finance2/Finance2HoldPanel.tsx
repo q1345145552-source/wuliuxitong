@@ -56,8 +56,12 @@ export function Finance2HoldPanel() {
 
   const pollMsRef = useRef(0);
   const loadRef = useRef<() => void>(() => {});
-  /** 换轮询间隔：一样就不动 */
+  /** 这块还挂着没有（2026-12-31 两家审查第 17 轮 Codex 建议 4）：卸掉以后（员工端、管理员端切到别的菜单，尾端派送整块不画，这一块跟着卸）
+      迟到的「重新核对」「更新名单」回来还会叫一次拉名单 —— 原来那一次自己领新号，号又对上了，拉完又排上轮询，卸掉的面板一直在后台拉名单 */
+  const aliveRef = useRef(true);
+  /** 换轮询间隔：一样就不动；卸掉了不排 */
   const schedule = useCallback((ms: number) => {
+    if (!aliveRef.current) return;
     if (pollMsRef.current === ms && timerRef.current !== null) return;
     if (timerRef.current !== null) window.clearInterval(timerRef.current);
     pollMsRef.current = ms;
@@ -65,6 +69,7 @@ export function Finance2HoldPanel() {
   }, []);
 
   const load = useCallback(async () => {
+    if (!aliveRef.current) return; // 卸掉了：不拉
     const mine = ++seq.current;
     // 这次拉名单是第几次计数时发出去的（发之前就取：核对结果的计数也是当场取的，两边才比得出谁早谁晚）
     const startedAt = ++resultSeq.current;
@@ -101,6 +106,7 @@ export function Finance2HoldPanel() {
   loadRef.current = () => { void load(); };
 
   useEffect(() => {
+    aliveRef.current = true;
     void load();
     const onBlocked = () => {
       void load();
@@ -110,6 +116,7 @@ export function Finance2HoldPanel() {
     };
     window.addEventListener(FINANCE2_HOLD_EVENT, onBlocked);
     return () => {
+      aliveRef.current = false;
       seq.current++; // 还在路上的那次回来也不再排下一轮（不然页面关了还留着定时器）
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
       timerRef.current = null;

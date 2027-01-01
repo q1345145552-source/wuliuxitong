@@ -88,7 +88,7 @@ async function main(): Promise<void> {
     const { LASTMILE_DISPATCHABLE_STATUSES } = await import("../packages/shared-types/shipment-status");
     assert.deepEqual([...LASTMILE_DISPATCHABLE_STATUSES], ["inWarehouseTH", "deliveryBooked", "outForDelivery", "delivered"]);
     assert.match(read("apps/web/src/services/business-api.ts"), /const LASTMILE_STATUSES = LASTMILE_DISPATCHABLE_STATUSES\.join\(","\);/);
-    const create = slice("apps/api/src/modules/admin-ops/routes.ts", 'app.post("/admin/lastmile/orders"', "const toMove = movableRows");
+    const create = slice("apps/api/src/modules/admin-ops/routes.ts", 'app.post("/admin/lastmile/orders"', "const toMove = deliveringNow");
     const skip = create.indexOf("skipped.push(ownShipment.trackingNo)");
     const guard = create.indexOf("LASTMILE_DISPATCHABLE_STATUSES as string[]).includes(ownShipment.currentStatus)");
     assert.ok(skip > 0 && guard > skip, "后端没复查状态，或者复查放在了「已在这张单里就跳过」前面（编辑老单会被别的票卡住）");

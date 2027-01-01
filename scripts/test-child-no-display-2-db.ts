@@ -335,6 +335,7 @@ async function main(): Promise<void> {
       assert.equal(split.status, 409, split.message);
       assert.equal(split.message, "运单 ZZCN2N 刚刚变了（拆出了一部分货、改了号，或者换了一张），这一车都没有建。请刷新页面后重新确认要派哪几张。");
       assert.equal(split.data?.reason, "PASTE_PICK_CHANGED");
+      assert.equal(split.data?.blockedShipmentIds, undefined, "只有「原单上已经开过派送单」那道拦带被挡的那几张");
       const L1 = await sid("ZZCN2L-1");
       const renamed = await dispatch([L1], { pastePicks: [own(L1, "ZZCN2L-OLD")] });
       assert.equal(renamed.status, 409, renamed.message);
@@ -365,14 +366,16 @@ async function main(): Promise<void> {
       assert.equal(good.status, 200, good.message);
       assert.equal(await rowsIn(wd), 2, "追加：还是整票照常加");
       await parentGoods(2);
-      const moveBad = await dispatch([W1], { moveFromDelivering: true, pastePicks: whole });
+      // 确认改派带上确认的是哪几行（派送单行 id + 哪票货 + 哪张派送单；12-31 两家审查第 15、16 轮；只交「挪」的是老页面，见 5k）
+      const confirmed = [{ id: (await pm.adminLastmileOrder.findFirst({ where: { companyId: CO, shipmentId: W1, deliveryNo: wd }, select: { id: true } })).id as string, shipmentId: W1, deliveryNo: wd }];
+      const moveBad = await dispatch([W1], { moveFromDelivering: true, confirmedMoves: confirmed, pastePicks: whole });
       assert.equal(moveBad.status, 409, moveBad.message);
       assert.match(moveBad.message, /已经不是整票在泰国仓了/);
       assert.equal(moveBad.data?.reason, "PASTE_PICK_CHANGED");
       assert.equal(await pm.adminLastmileOrder.count({ where: { companyId: CO, shipmentId: W1, deliveryNo: wd } }), 1, "改派：旧派送单那行没挪");
       assert.equal(await pm.adminLastmileOrder.count({ where: { companyId: CO, shipmentId: W1 } }), 1, "改派：也没新建");
       await parentGoods(0);
-      const moveGood = await dispatch([W1], { moveFromDelivering: true, pastePicks: whole });
+      const moveGood = await dispatch([W1], { moveFromDelivering: true, confirmedMoves: confirmed, pastePicks: whole });
       assert.equal(moveGood.status, 200, moveGood.message);
       assert.equal(await pm.adminLastmileOrder.count({ where: { companyId: CO, shipmentId: W1, deliveryNo: wd } }), 0, "改派：挪到新单了");
       // 往已经全部签收的派送单里追加：409、原因码 CONFLICT —— 不是改派，新页面不弹改派确认（Codex 审查第 5 轮第 17 条：写成 DELIVERING 原来照样全绿）
@@ -383,6 +386,7 @@ async function main(): Promise<void> {
       assert.equal(signedAppend.status, 409, signedAppend.message);
       assert.match(signedAppend.message, /已经全部签收（或已经删空了），不能再往里加运单/);
       assert.equal(signedAppend.data?.reason, "CONFLICT");
+      assert.equal(signedAppend.data?.blockedShipmentIds, undefined, "别的 CONFLICT 不带被挡的那几张（新页面照旧弹提示）");
       } finally { await pm.shipment.update({ where: { id: "zz_cnd2_s_ZZCN2W" }, data: { packageCount: 0 } }); await resetLastmile(); }
     });
     /* 补拦（5g、5h）共用：话的头尾、数派送单行、读状态、「被挡下来」的样子 */
@@ -391,13 +395,15 @@ async function main(): Promise<void> {
     const rows = (where: Row = {}) => pm.adminLastmileOrder.count({ where: { companyId: CO, ...where } });
     const logs = () => pm.statusLog.count({ where: { companyId: CO } });
     const statusOf = async (no: string) => (await pm.shipment.findFirst({ where: { trackingNo: no }, select: { currentStatus: true } })).currentStatus as string;
-    const blocked = (r: { status: number; data: any; message: string }, message: string) => {
+    /** ids：被挡的那几张（回话 data.blockedShipmentIds，按单号排）—— 新页面认它把那句话留在建单按钮下面（2026-12-31） */
+    const blocked = (r: { status: number; data: any; message: string }, message: string, ids: string[]) => {
       assert.equal(r.status, 409, r.message);
       assert.equal(r.message, message);
       assert.equal(r.data?.reason, "CONFLICT", "前端只提示、重拉列表，不弹改派");
+      assert.deepEqual(r.data?.blockedShipmentIds, ids, "被挡的那几张");
       assert.doesNotMatch(r.message, /派送中/, "老页面见到 409 + 这三个字会当成改派弹确认框");
     };
-    await check("5g 原单 0 件、原单上已经开过派送单的子单不许再派（2026-12-31 老板「1，补一道拦」；线上 9-17 定了不动的那 10 票）：新建（自己勾 / 粘原单号勾）、追加、改派都 409 整车不建、一行不写、状态不动、话里没有「派送中」；原单派送单已签收、还在派送都挡；真分柜原单 0 件也挡；原单还有货的不挡；已经在这张派送单里的照旧跳过；原单没派送单的照常", async () => {
+    await check("5g 原单 0 件、原单上已经开过派送单、子单自己一张派送单都没有的不许再派（2026-12-31 老板「1，补一道拦」；线上 9-17 定了不动的那 10 票）：新建（自己勾 / 粘原单号勾）、追加都 409 整车不建、一行不写、状态不动、话里没有「派送中」、回话带被挡的那几张；原单派送单已签收、还在派送都挡；真分柜原单 0 件也挡；原单还有货的不挡；已经在这张派送单里的照旧跳过；子单自己在别的车上派送、确认改派的不挡（12-31 老板「改」，见 5i）；原单没派送单的照常", async () => {
       try {
       const W1 = await sid("ZZCN2W-1");
       const S1 = await sid("ZZCN2S-1");
@@ -407,15 +413,15 @@ async function main(): Promise<void> {
       // 线上那 10 票的样子：派送单开在 0 件的原单上、已签收，原单已签收；子单还在泰国仓、自己没有派送单
       await lm("ZZCN2W", "ZZWD000071", "SIGNED");
       await pm.shipment.update({ where: { id: await sid("ZZCN2W") }, data: { currentStatus: "delivered" } });
-      blocked(await dispatch([W1]), W_SIGNED);
-      blocked(await dispatch([W1], { pastePicks: whole }), W_SIGNED); // 粘原单号自动勾上的那条路（第二批新开的）
+      blocked(await dispatch([W1]), W_SIGNED, [W1]);
+      blocked(await dispatch([W1], { pastePicks: whole }), W_SIGNED, [W1]); // 粘原单号自动勾上的那条路（第二批新开的）
       // 原单件数为空也算 0 件（跟「已分柜、货都在子单上」那道同一口径）；这时显示号规则不算没分柜，话里写子单自己的号
       await pm.shipment.update({ where: { id: await sid("ZZCN2W") }, data: { packageCount: null } });
-      blocked(await dispatch([W1]), "这票货的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：ZZCN2W-1（原单 ZZCN2W：派送单 ZZWD000071 已签收）" + TAIL);
+      blocked(await dispatch([W1]), "这票货的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：ZZCN2W-1（原单 ZZCN2W：派送单 ZZWD000071 已签收）" + TAIL, [W1]);
       await pm.shipment.update({ where: { id: await sid("ZZCN2W") }, data: { packageCount: 0 } });
-      // 原单还有货（L 原单 3 件）就算原单上有派送单也不挡；跟挡的那张一车：整车不建，话里只列挡的那张
+      // 原单还有货（L 原单 3 件）就算原单上有派送单也不挡；跟挡的那张一车：整车不建，话里只列挡的那张、回话也只带它
       await lm("ZZCN2L", "ZZWD000074", "SIGNED");
-      blocked(await dispatch([L1, W1]), W_SIGNED);
+      blocked(await dispatch([L1, W1]), W_SIGNED, [W1]);
       assert.equal(await rows(), 2, "一行没写（只有原单上那两张）");
       assert.equal(await logs(), 0, "一条轨迹没写");
       assert.deepEqual([await statusOf("ZZCN2W-1"), await statusOf("ZZCN2L-1"), await statusOf("ZZCN2W")], ["inWarehouseTH", "inWarehouseTH", "delivered"], "状态都没动");
@@ -423,7 +429,7 @@ async function main(): Promise<void> {
       assert.equal(first.status, 200, `原单还有货的不挡：${first.message}`);
       const wd = first.data.deliveryNo as string;
       // 追加
-      blocked(await call("POST /admin/lastmile/orders", STAFF, { shipmentIds: [W1], deliveryNo: wd }), W_SIGNED);
+      blocked(await call("POST /admin/lastmile/orders", STAFF, { shipmentIds: [W1], deliveryNo: wd }), W_SIGNED, [W1]);
       assert.equal(await rows({ deliveryNo: wd }), 1, "追加：一张没加");
       // 已经在这张派送单里的：照旧跳过，不挡（不写东西）
       await lm("ZZCN2W-1", wd);
@@ -431,21 +437,15 @@ async function main(): Promise<void> {
       assert.equal(again.status, 200, again.message);
       assert.deepEqual([again.data.count, again.data.skipped], [0, ["ZZCN2W-1"]]);
       await pm.adminLastmileOrder.deleteMany({ where: { companyId: CO, deliveryNo: wd, shipmentId: W1 } });
-      // 改派（子单还在别的派送单派送）：员工确认改派以后也挡，旧派送单那行不挪
-      await lm("ZZCN2W-1", "ZZWD000072");
-      blocked(await dispatch([W1], { moveFromDelivering: true }), W_SIGNED);
-      assert.equal(await rows({ shipmentId: W1 }), 1, "改派：旧那行还在、也没新建");
-      assert.equal(await rows({ shipmentId: W1, deliveryNo: "ZZWD000072" }), 1);
-      await pm.adminLastmileOrder.deleteMany({ where: { companyId: CO, deliveryNo: "ZZWD000072" } });
       // 原单那张还在派送（没签收）也挡
       await pm.adminLastmileOrder.updateMany({ where: { companyId: CO, deliveryNo: "ZZWD000071" }, data: { status: "DELIVERING" } });
       const W_DELIVERING = "ZZCN2W（派送单 ZZWD000071 还在派送，开在原单上）";
-      blocked(await dispatch([W1]), `这票货的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：${W_DELIVERING}${TAIL}`);
-      // 真分柜、原单 0 件、原单上有派送单（线上 YW 那票的样子）：也挡，话里写子单自己的号和原单号；两张一起挡写「这 2 票」、按单号排
+      blocked(await dispatch([W1]), `这票货的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：${W_DELIVERING}${TAIL}`, [W1]);
+      // 真分柜、原单 0 件、原单上有派送单、子单自己没派过：也挡，话里写子单自己的号和原单号；两张一起挡写「这 2 票」、按单号排，回话也按单号排
       await lm("ZZCN2S", "ZZWD000073", "SIGNED");
       const S_SIGNED = "ZZCN2S-1（原单 ZZCN2S：派送单 ZZWD000073 已签收）";
-      blocked(await dispatch([S1]), `这票货的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：${S_SIGNED}${TAIL}`);
-      blocked(await dispatch([W1, S1]), `这 2 票的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：${S_SIGNED}；${W_DELIVERING}${TAIL}`);
+      blocked(await dispatch([S1]), `这票货的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：${S_SIGNED}${TAIL}`, [S1]);
+      blocked(await dispatch([W1, S1]), `这 2 票的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：${S_SIGNED}；${W_DELIVERING}${TAIL}`, [S1, W1]);
       assert.equal(await pm.statusLog.count({ where: { companyId: CO, shipmentId: { in: [W1, S1] } } }), 0, "挡下来的子单一条轨迹没写");
       assert.equal(await statusOf("ZZCN2W-1"), "inWarehouseTH");
       // 原单上的派送单没了：照常（粘原单号整票那条也照常）
@@ -455,7 +455,7 @@ async function main(): Promise<void> {
       assert.equal(fine.data.count, 2);
       } finally { await pm.shipment.update({ where: { id: "zz_cnd2_s_ZZCN2W" }, data: { packageCount: 0 } }); await resetLastmile(); }
     });
-    await check("5h 补拦的边角（两家审查第 13 轮建议，程序没改、只补测试）：子单直接加进原单所在的那一车也挡；追加时混着「已在这车」「该挡」「正常」三种照样整车不建；子单已出车、确认改派也挡；子单自己派过已签收、再派也挡；同一原单两张子单都列出来；原单上两张派送单按单号列、用「、」隔开；别家公司的子单记着本公司原单号照常建", async () => {
+    await check("5h 补拦的边角（两家审查第 13 轮建议）：子单直接加进原单所在的那一车也挡；追加时混着「已在这车」「该挡」「正常」三种照样整车不建；同一原单两张子单都列出来；原单上两张派送单按单号列、用「、」隔开；别家公司的子单记着本公司原单号照常建（子单自己派过的不挡，12-31 老板「改」，见 5i）", async () => {
       const W = await sid("ZZCN2W");
       const W1 = await sid("ZZCN2W-1");
       const S1 = await sid("ZZCN2S-1");
@@ -470,44 +470,286 @@ async function main(): Promise<void> {
         const wd = first.data.deliveryNo as string;
         await lm("ZZCN2W", wd);
         const W_HERE = `ZZCN2W（派送单 ${wd} 还在派送，开在原单上）`;
-        blocked(await call("POST /admin/lastmile/orders", STAFF, { shipmentIds: [W1], deliveryNo: wd }), `${HEAD(1)}${W_HERE}${TAIL}`);
-        // ⑤ 追加时一车里混着三种：已经在这车的（L-1，照旧跳过）、该挡的（W-1）、正常的（V-1）→ 整车不建，话里只列挡的那张
-        blocked(await call("POST /admin/lastmile/orders", STAFF, { shipmentIds: [L1, W1, V1], deliveryNo: wd }), `${HEAD(1)}${W_HERE}${TAIL}`);
+        blocked(await call("POST /admin/lastmile/orders", STAFF, { shipmentIds: [W1], deliveryNo: wd }), `${HEAD(1)}${W_HERE}${TAIL}`, [W1]);
+        // ⑤ 追加时一车里混着三种：已经在这车的（L-1，照旧跳过）、该挡的（W-1）、正常的（V-1）→ 整车不建，话里只列挡的那张、回话也只带它
+        blocked(await call("POST /admin/lastmile/orders", STAFF, { shipmentIds: [L1, W1, V1], deliveryNo: wd }), `${HEAD(1)}${W_HERE}${TAIL}`, [W1]);
         assert.equal(await rows({ deliveryNo: wd }), 2, "一张没加（只有 L-1 和原单那两行）");
         assert.equal(await statusOf("ZZCN2V-1"), "inWarehouseTH", "正常那张也没派");
         await resetLastmile();
-        // ② 子单已经出车（派送中、在别的车上），员工确认改派：照样挡，旧那行不挪、状态不动
-        await lm("ZZCN2W", "ZZWD000081", "SIGNED");
-        await lm("ZZCN2W-1", "ZZWD000082");
-        await pm.shipment.update({ where: { id: W1 }, data: { currentStatus: "outForDelivery" } });
-        blocked(await dispatch([W1], { moveFromDelivering: true }), `${HEAD(1)}ZZCN2W（派送单 ZZWD000081 已签收，开在原单上）${TAIL}`);
-        assert.equal(await rows({ shipmentId: W1 }), 1, "旧那行还在、也没新建");
-        assert.equal(await rows({ shipmentId: W1, deliveryNo: "ZZWD000082" }), 1);
-        assert.equal(await statusOf("ZZCN2W-1"), "outForDelivery");
         // 别家公司的子单记着本公司原单号（本公司原单上有派送单）：不算它的原单，照常建
+        await lm("ZZCN2W", "ZZWD000081", "SIGNED");
         const other = await call("POST /admin/lastmile/orders", STAFF2, { shipmentIds: [W8], driverName: "司机", deliveryDate: "2026-12-30" });
         assert.equal(other.status, 200, `别家公司照常：${other.message}`);
         assert.equal(other.data.count, 1);
         await resetLastmile();
-        // ③ 真分柜：子单自己派过、已签收（线上 YW 那两张的样子），原单上也多开过一张 → 再派也挡；④ 同一原单两张一起勾，两张都列出来
+        // ④ 真分柜、子单自己都没派过，原单上开过一张：同一原单两张一起勾，两张都列出来
         await lm("ZZCN2S", "ZZWD000083", "SIGNED");
-        for (const [no, wdNo] of [["ZZCN2S-1", "ZZWD000084"], ["ZZCN2S-2", "ZZWD000085"]]) {
-          await lm(no, wdNo, "SIGNED");
-          await pm.shipment.update({ where: { id: await sid(no) }, data: { currentStatus: "delivered" } });
-        }
         const S_ONE = "原单 ZZCN2S：派送单 ZZWD000083 已签收";
-        blocked(await dispatch([S1]), `${HEAD(1)}ZZCN2S-1（${S_ONE}）${TAIL}`);
-        blocked(await dispatch([S1, S2]), `${HEAD(2)}ZZCN2S-1（${S_ONE}）；ZZCN2S-2（${S_ONE}）${TAIL}`);
+        blocked(await dispatch([S1]), `${HEAD(1)}ZZCN2S-1（${S_ONE}）${TAIL}`, [S1]);
+        blocked(await dispatch([S2, S1]), `${HEAD(2)}ZZCN2S-1（${S_ONE}）；ZZCN2S-2（${S_ONE}）${TAIL}`, [S1, S2]);
         // 原单上两张派送单（一张已签收、一张还在派送）：按单号列，用「、」隔开
         await lm("ZZCN2S", "ZZWD000080");
-        blocked(await dispatch([S2]), `${HEAD(1)}ZZCN2S-2（原单 ZZCN2S：派送单 ZZWD000080 还在派送、ZZWD000083 已签收）${TAIL}`);
-        assert.equal(await rows(), 4, "一行没多（原单两张 + 两张子单各自那张）");
+        blocked(await dispatch([S2]), `${HEAD(1)}ZZCN2S-2（原单 ZZCN2S：派送单 ZZWD000080 还在派送、ZZWD000083 已签收）${TAIL}`, [S2]);
+        assert.equal(await rows(), 2, "一行没多（只有原单那两张）");
         assert.equal(await pm.statusLog.count({ where: { companyId: CO, shipmentId: { in: [W, W1, S1, S2, V1] } } }), 0, "挡下来的一条轨迹没写");
       } finally {
         await resetLastmile();
         await pm.adminLastmileOrder.deleteMany({ where: { companyId: CO2 } });
         await pm.statusLog.deleteMany({ where: { companyId: CO2, shipmentId: W8 } });
         await pm.shipment.update({ where: { id: W8 }, data: { currentStatus: "inWarehouseTH" } });
+      }
+    });
+    await check("5i 子单自己有派送单的不挡（2026-12-31 老板「改」：08-14 定的「签收完再派一趟要放行」；线上一票真分柜的两张子单原来也被挡了）：子单自己派过、已签收 → 照常再派一趟、写轨迹；一车里混着自己派过的和没派过的 → 只挡没派过的那张、回话只带它；子单自己那张删掉了 → 又算没派过、照样挡；子单还在别的车上派送 → 不确认弹改派（DELIVERING，不是这道拦）、确认改派照常挪过来；别的 409 回话里没有 blockedShipmentIds。原单状态跟着子单（两家审查第 15 轮 dsh 建议 2）：再派以后原单变派送中、被挡时原单不动；别家公司挂在这张子单上的派送单不算它自己派过（dsh 建议 3）", async () => {
+      const S = await sid("ZZCN2S");
+      const S1 = await sid("ZZCN2S-1");
+      const S2 = await sid("ZZCN2S-2");
+      const W1 = await sid("ZZCN2W-1");
+      try {
+        // ① 线上那一票真分柜的样子：原单 0 件、原单上多开过一张（已签收），两张子单自己也各派过、都已签收 → 再派一趟照常
+        const yw = async () => {
+          await lm("ZZCN2S", "ZZWD000090", "SIGNED");
+          await pm.shipment.update({ where: { id: S }, data: { currentStatus: "delivered" } });
+          for (const [no, wdNo] of [["ZZCN2S-1", "ZZWD000091"], ["ZZCN2S-2", "ZZWD000092"]]) {
+            await lm(no, wdNo, "SIGNED");
+            await pm.shipment.update({ where: { id: await sid(no) }, data: { currentStatus: "delivered" } });
+          }
+        };
+        await yw();
+        const again = await dispatch([S1, S2]);
+        assert.equal(again.status, 200, `签收完再派一趟：${again.message}`);
+        assert.equal(again.data.count, 2);
+        const wd = again.data.deliveryNo as string;
+        assert.equal(await rows({ deliveryNo: wd }), 2, "新派送单两行");
+        assert.equal(await rows({ shipmentId: { in: [S1, S2] }, status: "SIGNED" }), 2, "自己原来那两张照旧在、照旧已签收");
+        assert.deepEqual([await statusOf("ZZCN2S-1"), await statusOf("ZZCN2S-2")], ["outForDelivery", "outForDelivery"]);
+        assert.equal(await pm.statusLog.count({ where: { companyId: CO, shipmentId: { in: [S1, S2] }, toStatus: "outForDelivery" } }), 2, "轨迹照常写");
+        assert.equal(await statusOf("ZZCN2S"), "outForDelivery", "原单跟着子单（最慢的那张）变派送中");
+        await resetLastmile();
+        // ② 一车里混着自己派过的（S-1）和没派过的（S-2）：只挡 S-2，整车不建、一行不写
+        await yw();
+        await pm.adminLastmileOrder.deleteMany({ where: { companyId: CO, shipmentId: S2 } });
+        await pm.shipment.update({ where: { id: S2 }, data: { currentStatus: "inWarehouseTH" } });
+        const S_ONE = "原单 ZZCN2S：派送单 ZZWD000090 已签收";
+        blocked(await dispatch([S1, S2]), `${HEAD(1)}ZZCN2S-2（${S_ONE}）${TAIL}`, [S2]);
+        assert.equal(await rows(), 2, "一行没多（原单那张 + S-1 自己那张）");
+        assert.equal(await logs(), 0, "一条轨迹没写");
+        assert.deepEqual([await statusOf("ZZCN2S-1"), await statusOf("ZZCN2S-2"), await statusOf("ZZCN2S")], ["delivered", "inWarehouseTH", "delivered"], "状态都没动（原单也没动）");
+        // ③ 子单自己那张派送单删掉了：又算没派过，照样挡
+        await pm.adminLastmileOrder.deleteMany({ where: { companyId: CO, shipmentId: S1 } });
+        blocked(await dispatch([S1]), `${HEAD(1)}ZZCN2S-1（${S_ONE}）${TAIL}`, [S1]);
+        // 别家公司的派送单挂在这张子单上（脏数据，线上没有，防着）：不算它自己派过，照样挡
+        await pm.adminLastmileOrder.create({ data: { id: "zz_cnd2_lm_co2_S1", companyId: CO2, deliveryNo: "ZZWD000099", shipmentId: S1, carrierName: "车队", externalTrackingNo: "x", status: "SIGNED" } });
+        blocked(await dispatch([S1]), `${HEAD(1)}ZZCN2S-1（${S_ONE}）${TAIL}`, [S1]);
+        await resetLastmile();
+        // ④ 子单还在别的车上派送（原单 0 件、原单上那张已签收）：不确认 → 弹改派（DELIVERING），回话不带被挡的那几张；确认改派 → 照常挪过来
+        await lm("ZZCN2W", "ZZWD000093", "SIGNED");
+        await lm("ZZCN2W-1", "ZZWD000094");
+        await pm.shipment.update({ where: { id: W1 }, data: { currentStatus: "outForDelivery" } });
+        const ask = await dispatch([W1]);
+        assert.equal(ask.status, 409, ask.message);
+        assert.equal(ask.data?.reason, "DELIVERING", "走改派那条路，不是这道拦");
+        assert.equal(ask.data?.blockedShipmentIds, undefined);
+        assert.match(ask.message, /^下面运单还在别的派送单里派送中：\nZZCN2W（ZZWD000094）/);
+        assert.deepEqual(ask.data?.delivering, [{ id: "zz_cnd2_lm_ZZCN2W-1_ZZWD000094", shipmentId: W1, deliveryNo: "ZZWD000094" }], "回话带现在查到的在途派送单（带派送单行 id，两家审查第 15、16 轮）");
+        const moved = await dispatch([W1], { moveFromDelivering: true, confirmedMoves: ask.data.delivering });
+        assert.equal(moved.status, 200, `确认改派照常：${moved.message}`);
+        assert.equal(moved.data.moved, 1);
+        assert.equal(await rows({ shipmentId: W1, deliveryNo: "ZZWD000094" }), 0, "旧车那行挪走了");
+        assert.equal(await rows({ shipmentId: W1, deliveryNo: moved.data.deliveryNo }), 1, "挪到新车");
+        assert.equal(await pm.statusLog.count({ where: { companyId: CO, shipmentId: W1, remark: { startsWith: "改派：从 ZZWD000094 转到" } } }), 1, "轨迹记一条改派");
+      } finally {
+        await resetLastmile();
+        await pm.adminLastmileOrder.deleteMany({ where: { companyId: CO2, shipmentId: S1 } });
+      }
+    });
+    await check("5j 删派送单走真接口（两家审查第 15 轮 Codex 第 1 条 / dsh 第 1 条）：原单 0 件、货在子单上，子单再派一趟以后 —— ① 删原单上那张旧的已签收派送单：原单跟着子单还是派送中，不退回已到仓、不写「退回已到仓」轨迹，回话说清；子单不动 ② 删子单新开的那张：子单回已签收（自己原来那张还在），原单跟着回已签收 ③ 那 10 票那种（子单还在仓里、货跟着原单那张走了）：删原单那张还在派送的 → 照旧退回已到仓、写轨迹（不拿子单的状态去改原单） ④ 子单都签收了、原单自己那张还在派送：删了原单跟着子单变已签收、不写轨迹 ⑤ 取消了的子单不算：另一张在派送 → 原单照旧跟着子单。两家审查第 16 轮补：⑥ 退回的子单也不算 ⑦ 子单一张在外一张在仓 → 照旧退仓 ⑧ 子单全都取消 / 退回 → 照旧退仓 ⑨ 原单自己还有货 → 照旧退仓 ⑩ 原单件数为空 → 跟 0 件一样跟着子单 ⑪ 原单自己还有另一张在途派送单 → 照旧保持派送中、话里说在哪一张", async () => {
+      const S = await sid("ZZCN2S");
+      const S1 = await sid("ZZCN2S-1");
+      const S2 = await sid("ZZCN2S-2");
+      const W = await sid("ZZCN2W");
+      const del = (id: string) => call("DELETE /admin/lastmile/orders", STAFF, {}, { id });
+      const rowId = async (shipmentId: string, deliveryNo: string) => (await pm.adminLastmileOrder.findFirst({ where: { companyId: CO, shipmentId, deliveryNo }, select: { id: true } })).id as string;
+      try {
+        await lm("ZZCN2S", "ZZWD000110", "SIGNED");
+        for (const [no, wdNo] of [["ZZCN2S-1", "ZZWD000111"], ["ZZCN2S-2", "ZZWD000112"]]) {
+          await lm(no, wdNo, "SIGNED");
+          await pm.shipment.update({ where: { id: await sid(no) }, data: { currentStatus: "delivered" } });
+        }
+        await pm.shipment.update({ where: { id: S }, data: { currentStatus: "delivered" } });
+        const again = await dispatch([S1]);
+        assert.equal(again.status, 200, again.message);
+        const wd = again.data.deliveryNo as string;
+        assert.deepEqual([await statusOf("ZZCN2S-1"), await statusOf("ZZCN2S-2"), await statusOf("ZZCN2S")], ["outForDelivery", "delivered", "outForDelivery"]);
+        const logsBefore = await logs();
+        // ① 删原单上那张旧的已签收派送单
+        const one = await del(await rowId(S, "ZZWD000110"));
+        assert.equal(one.status, 200, one.message);
+        assert.equal(one.data.reverted, false);
+        assert.equal(one.data.message, "已删除。这票货的货都在子单上，子单都已经派出去了或签收了，原单状态跟着子单（现在是「派送中」），没有退回「已到仓」。");
+        assert.equal(await statusOf("ZZCN2S"), "outForDelivery", "原单跟着子单：还是派送中（原来被写成已到泰国仓）");
+        assert.deepEqual([await statusOf("ZZCN2S-1"), await statusOf("ZZCN2S-2")], ["outForDelivery", "delivered"], "子单不动");
+        assert.equal(await logs(), logsBefore, "一条轨迹没写（原来写「删除派送单（ZZWD000110），退回已到仓」）");
+        assert.equal(await rows({ shipmentId: S }), 0, "那张是真删了");
+        // ② 删子单新开的那张：子单自己原来那张签收单还在 → 回已签收；原单跟着回已签收
+        const two = await del(await rowId(S1, wd));
+        assert.equal(two.status, 200, two.message);
+        assert.match(two.data.message, /在派送单 ZZWD000111 里已经签收/);
+        assert.deepEqual([await statusOf("ZZCN2S-1"), await statusOf("ZZCN2S")], ["delivered", "delivered"]);
+        await resetLastmile();
+        // ③ 那 10 票那种：派送单开在 0 件的原单上、还在派送，原单派送中；子单还在泰国仓、自己没派过 → 删原单那张照旧退回已到仓、写轨迹
+        await lm("ZZCN2W", "ZZWD000113");
+        await pm.shipment.update({ where: { id: W }, data: { currentStatus: "outForDelivery" } });
+        const three = await del(await rowId(W, "ZZWD000113"));
+        assert.equal(three.status, 200, three.message);
+        assert.equal(three.data.reverted, true);
+        assert.equal(await statusOf("ZZCN2W"), "inWarehouseTH");
+        assert.equal(await pm.statusLog.count({ where: { companyId: CO, shipmentId: W, remark: "删除派送单（ZZWD000113），退回已到仓" } }), 1, "轨迹照旧写");
+        assert.equal(await statusOf("ZZCN2W-1"), "inWarehouseTH", "子单不动");
+        await resetLastmile();
+        // ④ 子单都签收了（各自的签收单在），原单自己那张还在派送：删了 → 原单跟着子单变已签收，不写轨迹
+        for (const [no, wdNo] of [["ZZCN2S-1", "ZZWD000114"], ["ZZCN2S-2", "ZZWD000115"]]) {
+          await lm(no, wdNo, "SIGNED");
+          await pm.shipment.update({ where: { id: await sid(no) }, data: { currentStatus: "delivered" } });
+        }
+        await lm("ZZCN2S", "ZZWD000116");
+        await pm.shipment.update({ where: { id: S }, data: { currentStatus: "outForDelivery" } });
+        const four = await del(await rowId(S, "ZZWD000116"));
+        assert.equal(four.status, 200, four.message);
+        assert.equal(four.data.message, "已删除。这票货的货都在子单上，子单都已经派出去了或签收了，原单状态跟着子单（现在是「已签收」），没有退回「已到仓」。");
+        assert.equal(await statusOf("ZZCN2S"), "delivered", "原单跟着子单变已签收");
+        assert.equal(await logs(), 0, "不写轨迹");
+        await resetLastmile();
+        // ⑤ 取消了的子单不算（货不会再往前走了）：S-2 取消、S-1 再派一趟 → 删原单那张旧的已签收派送单，原单照旧跟着 S-1
+        await lm("ZZCN2S", "ZZWD000117", "SIGNED");
+        await lm("ZZCN2S-1", "ZZWD000118", "SIGNED");
+        await pm.shipment.update({ where: { id: S1 }, data: { currentStatus: "delivered" } });
+        await pm.shipment.update({ where: { id: S2 }, data: { currentStatus: "cancelled" } });
+        await pm.shipment.update({ where: { id: S }, data: { currentStatus: "delivered" } });
+        const five = await dispatch([S1]);
+        assert.equal(five.status, 200, five.message);
+        assert.equal(await statusOf("ZZCN2S"), "outForDelivery");
+        const gone = await del(await rowId(S, "ZZWD000117"));
+        assert.equal(gone.status, 200, gone.message);
+        assert.equal(gone.data.reverted, false);
+        assert.equal(await statusOf("ZZCN2S"), "outForDelivery", "取消的那张不算：原单照旧跟着在派送的 S-1");
+        await resetLastmile();
+        /** 原单自己开一张还在派送的派送单、原单派送中，子单的样子按 kids 摆（status、自己有没有派送单），删原单那张，回话 + 原单状态 + 退仓轨迹条数 */
+        const parentRowDeleted = async (wdNo: string, kids: Array<[string, string, string | null]>) => {
+          for (const [no, kidStatus, kidWd] of kids) {
+            if (kidWd) await lm(no, kidWd, kidStatus === "delivered" ? "SIGNED" : "DELIVERING");
+            await pm.shipment.update({ where: { id: await sid(no) }, data: { currentStatus: kidStatus } });
+          }
+          await lm("ZZCN2S", wdNo);
+          await pm.shipment.update({ where: { id: S }, data: { currentStatus: "outForDelivery" } });
+          const r = await del(await rowId(S, wdNo));
+          assert.equal(r.status, 200, r.message);
+          const back = await pm.statusLog.count({ where: { companyId: CO, shipmentId: S, remark: `删除派送单（${wdNo}），退回已到仓` } });
+          const result = { reverted: r.data.reverted, message: r.data.message ?? null, parent: await statusOf("ZZCN2S"), back };
+          await resetLastmile();
+          return result;
+        };
+        const backToWarehouse = { reverted: true, message: null, parent: "inWarehouseTH", back: 1 };
+        const followKids = (shown: string, parent: string) => ({ reverted: false, message: `已删除。这票货的货都在子单上，子单都已经派出去了或签收了，原单状态跟着子单（现在是「${shown}」），没有退回「已到仓」。`, parent, back: 0 });
+        // ⑥ 退回的子单也不算（跟取消一样）：另一张在派送 → 跟着子单
+        assert.deepEqual(await parentRowDeleted("ZZWD000130", [["ZZCN2S-1", "outForDelivery", "ZZWD000131"], ["ZZCN2S-2", "returned", null]]), followKids("派送中", "outForDelivery"), "⑥");
+        // ⑦ 子单一张在外一张在仓：不全在外 → 照旧退仓（不拿子单的状态改原单）
+        assert.deepEqual(await parentRowDeleted("ZZWD000132", [["ZZCN2S-1", "outForDelivery", "ZZWD000133"], ["ZZCN2S-2", "inWarehouseTH", null]]), backToWarehouse, "⑦");
+        // ⑧ 子单全都取消 / 退回（没有还会往前走的）→ 照旧退仓（原来按子单算会把原单写成「退回」）
+        assert.deepEqual(await parentRowDeleted("ZZWD000134", [["ZZCN2S-1", "cancelled", null], ["ZZCN2S-2", "returned", null]]), backToWarehouse, "⑧");
+        // ⑨ 原单自己还有货（不是汇总出来的状态）→ 照旧退仓，子单不动
+        await pm.shipment.update({ where: { id: S }, data: { packageCount: 2 } });
+        assert.deepEqual(await parentRowDeleted("ZZWD000135", [["ZZCN2S-1", "outForDelivery", "ZZWD000136"], ["ZZCN2S-2", "delivered", "ZZWD000137"]]), backToWarehouse, "⑨");
+        // ⑩ 原单件数为空：跟 0 件一样（件数为空也算 0，跟补拦同一口径）
+        await pm.shipment.update({ where: { id: S }, data: { packageCount: null } });
+        assert.deepEqual(await parentRowDeleted("ZZWD000138", [["ZZCN2S-1", "outForDelivery", "ZZWD000139"], ["ZZCN2S-2", "delivered", "ZZWD000140"]]), followKids("派送中", "outForDelivery"), "⑩");
+        await pm.shipment.update({ where: { id: S }, data: { packageCount: 0 } });
+        // ⑪ 原单自己还有另一张在途派送单：照旧保持派送中，话里说在哪一张（放在「跟着子单」前面，原来的口径）
+        await lm("ZZCN2S", "ZZWD000141");
+        const kept = await parentRowDeleted("ZZWD000142", [["ZZCN2S-1", "outForDelivery", "ZZWD000143"], ["ZZCN2S-2", "delivered", "ZZWD000144"]]);
+        assert.deepEqual(kept, { reverted: false, message: "已删除。这票货还在派送单 ZZWD000141 里派送中，所以运单状态保持「派送中」。", parent: "outForDelivery", back: 0 }, "⑪");
+      } finally {
+        await resetLastmile();
+        await pm.shipment.update({ where: { id: "zz_cnd2_s_ZZCN2S-2" }, data: { currentStatus: "inWarehouseTH" } });
+        await pm.shipment.update({ where: { id: "zz_cnd2_s_ZZCN2S" }, data: { packageCount: 0 } });
+      }
+    });
+    await check("5k 确认改派只挪确认过的那几行（两家审查第 15 轮 Codex 第 2 条；第 16 轮按派送单行 id 认）：① 回话带现在的在途派送单（带行 id） ② 员工点确定之前别人把另一张派上了别的车，带着确认的（只有一张）重发 → 409 重新确认、话里说派送信息又变了、按派送单号列全部、一行不写 ③ 同一票换了一辆车也不算确认过；③b 同一行被原地改了车号也不算 ④ 带着现在的全部重发 → 照常挪、两条改派轨迹 ⑤ 老页面只交「挪」不带确认的是哪几张：碰上要改派的整车不建、叫刷新、原因码 CONFLICT、话里没有「派送中」；没碰上的照常建 ⑥ 格式不对 400 ⑦ 一车里混着确认改派的和该挡的子单：确认了也整车不建、旧车那行没挪", async () => {
+      const L1 = await sid("ZZCN2L-1");
+      const V1 = await sid("ZZCN2V-1");
+      const W1 = await sid("ZZCN2W-1");
+      /** 确认的一行：lm() 建的派送单行 id 是 zz_cnd2_lm_<单号>_<派送单号> */
+      const pair = (no: string, shipmentId: string, deliveryNo: string) => ({ id: `zz_cnd2_lm_${no}_${deliveryNo}`, shipmentId, deliveryNo });
+      const out = async (no: string, wdNo: string) => {
+        await lm(no, wdNo);
+        await pm.shipment.update({ where: { id: await sid(no) }, data: { currentStatus: "outForDelivery" } });
+      };
+      try {
+        await out("ZZCN2L-1", "ZZWD000121");
+        // ① 第一次没确认：409 DELIVERING，回话带它
+        const ask = await dispatch([L1, V1]);
+        assert.equal(ask.status, 409, ask.message);
+        assert.equal(ask.data?.reason, "DELIVERING");
+        assert.deepEqual(ask.data?.delivering, [pair("ZZCN2L-1", L1, "ZZWD000121")]);
+        // ② 点确定之前，别人把 V-1 派上了 ZZWD000122：带着确认的（只有 L-1 那张）重发 → 重新确认，一行不写
+        await out("ZZCN2V-1", "ZZWD000122");
+        const changed = await dispatch([L1, V1], { moveFromDelivering: true, confirmedMoves: ask.data.delivering });
+        assert.equal(changed.status, 409, changed.message);
+        assert.equal(changed.data?.reason, "DELIVERING", "页面照旧弹改派确认");
+        // 按派送单号排（第 16 轮起：原来跟着库里查出来的顺序，每次可能不一样）
+        assert.equal(changed.message, "确认改派以后，派送信息又变了（可能有人同时在派这几票），请重新确认。\n下面运单还在别的派送单里派送中：\nZZCN2L-1（ZZWD000121）\nZZCN2V-1（ZZWD000122）\n请确认改派后重试，未送达的货不要点签收。", "列现在的全部");
+        assert.deepEqual(changed.data.delivering, [pair("ZZCN2L-1", L1, "ZZWD000121"), pair("ZZCN2V-1", V1, "ZZWD000122")], "回话也是全部");
+        assert.equal(await rows(), 2, "一行没写（两张旧车都还在）");
+        assert.equal(await logs(), 0, "一条轨迹没写");
+        // ③ 同一票换了一辆车：确认的是 ZZWD000121，现在它在 ZZWD000123 → 也不算确认过
+        await pm.adminLastmileOrder.deleteMany({ where: { companyId: CO, shipmentId: L1 } });
+        await lm("ZZCN2L-1", "ZZWD000123");
+        const moved1 = await dispatch([L1], { moveFromDelivering: true, confirmedMoves: [pair("ZZCN2L-1", L1, "ZZWD000121")] });
+        assert.equal(moved1.status, 409, moved1.message);
+        assert.deepEqual(moved1.data?.delivering, [pair("ZZCN2L-1", L1, "ZZWD000123")]);
+        assert.equal(await rows({ shipmentId: L1, deliveryNo: "ZZWD000123" }), 1, "没挪");
+        // ③b 同一行被原地改了车号（拆派仓回传会这样并车，行 id 不变）：确认的是 ZZWD000123，现在这一行在 ZZWD000128 → 也不算确认过（第 16 轮 Codex 第 1 条）
+        await pm.adminLastmileOrder.update({ where: { id: "zz_cnd2_lm_ZZCN2L-1_ZZWD000123" }, data: { deliveryNo: "ZZWD000128" } });
+        const inPlace = await dispatch([L1], { moveFromDelivering: true, confirmedMoves: [pair("ZZCN2L-1", L1, "ZZWD000123")] });
+        assert.equal(inPlace.status, 409, inPlace.message);
+        assert.deepEqual(inPlace.data?.delivering, [{ id: "zz_cnd2_lm_ZZCN2L-1_ZZWD000123", shipmentId: L1, deliveryNo: "ZZWD000128" }]);
+        assert.equal(await rows({ shipmentId: L1, deliveryNo: "ZZWD000128" }), 1, "没挪");
+        await pm.adminLastmileOrder.update({ where: { id: "zz_cnd2_lm_ZZCN2L-1_ZZWD000123" }, data: { deliveryNo: "ZZWD000123" } });
+        // ④ 带着现在的全部重发（多交一张已经不在派送的也不要紧）→ 照常挪
+        const ok = await dispatch([L1, V1], { moveFromDelivering: true, confirmedMoves: [pair("ZZCN2L-1", L1, "ZZWD000123"), pair("ZZCN2V-1", V1, "ZZWD000122"), pair("ZZCN2L-1", L1, "ZZWD000121")] });
+        assert.equal(ok.status, 200, ok.message);
+        assert.deepEqual([ok.data.count, ok.data.moved], [2, 2]);
+        assert.equal(await rows({ deliveryNo: { in: ["ZZWD000122", "ZZWD000123"] } }), 0, "旧车那两行挪走了");
+        assert.equal(await rows({ deliveryNo: ok.data.deliveryNo }), 2);
+        assert.equal(await pm.statusLog.count({ where: { companyId: CO, remark: { startsWith: "改派：从 ZZWD00012" } } }), 2, "两条改派轨迹");
+        await resetLastmile();
+        // ⑤ 老页面：只交「挪」、不带确认的是哪几张
+        await out("ZZCN2L-1", "ZZWD000124");
+        const old = await dispatch([L1, V1], { moveFromDelivering: true });
+        assert.equal(old.status, 409, old.message);
+        assert.equal(old.message, "这个页面是旧版的，要改派得先刷新页面（按 F5），刷新后重新勾选再建。这一车都没有建。");
+        assert.equal(old.data?.reason, "CONFLICT", "老页面只提示，不弹改派");
+        assert.doesNotMatch(old.message, /派送中/, "老页面见到 409 + 这三个字会当成改派弹确认框");
+        assert.equal(old.data?.delivering, undefined);
+        assert.equal(await rows(), 1, "一行没写");
+        assert.equal(await statusOf("ZZCN2V-1"), "inWarehouseTH");
+        const oldFine = await dispatch([V1], { moveFromDelivering: true });
+        assert.equal(oldFine.status, 200, `没碰上要改派的照常建：${oldFine.message}`);
+        await resetLastmile();
+        // ⑥ 格式不对 400
+        for (const bad of ["x", [pair("ZZCN2L-1", L1, "ZZWD000121"), { shipmentId: L1 }], [{ id: "x", shipmentId: L1, deliveryNo: 121 }], [{ shipmentId: L1, deliveryNo: "ZZWD000121" }], [null]]) {
+          const r = await dispatch([L1], { moveFromDelivering: true, confirmedMoves: bad });
+          assert.equal(r.status, 400, JSON.stringify(bad));
+          assert.equal(r.message, "改派确认的格式不对");
+        }
+        // ⑦ 一车里混着「在别的车上派送、确认了」的（L-1）和该挡的子单（W-1：原单 0 件、原单上开过派送单、自己没派过）：确认了也整车不建
+        await out("ZZCN2L-1", "ZZWD000125");
+        await lm("ZZCN2W", "ZZWD000126", "SIGNED");
+        const mixed = await dispatch([L1, W1], { moveFromDelivering: true, confirmedMoves: [pair("ZZCN2L-1", L1, "ZZWD000125")] });
+        blocked(mixed, `${HEAD(1)}ZZCN2W（派送单 ZZWD000126 已签收，开在原单上）${TAIL}`, [W1]);
+        assert.equal(await rows({ shipmentId: L1, deliveryNo: "ZZWD000125" }), 1, "旧车那行没挪");
+        assert.equal(await logs(), 0, "一条轨迹没写");
+      } finally {
+        await resetLastmile();
       }
     });
     await check("5d 撤销签收：成功那句写显示号；运单状态不对的报错也写显示号", async () => {

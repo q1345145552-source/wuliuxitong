@@ -373,6 +373,8 @@ async function main(): Promise<void> {
   });
   await test("E7b 开关 off 时三个入口一条都不多查（先看开关再查库）", () => {
     assert.match(read("apps/api/src/modules/admin-ops/routes.ts"), /if \(finance2HoldsConfig\(\)\) \{ \/\/ 开关 off 时一条都不多查/);
+    // 查名单要用的那几句在开关里面（2026-12-31 两家审查第 18 轮 Codex 建议 3：原来只认注释，挪到开关外面照样过）
+    assert.match(read("apps/api/src/modules/admin-ops/routes.ts"), /if \(finance2HoldsConfig\(\)\) \{ \/\/ 开关 off 时一条都不多查[^\n]*\n\s*const preRows = await tx\.shipment\.findMany\(\{[\s\S]{0,300}?\}\);\n\s*const releasing = preRows\.filter[^\n]*\n\s*holdNotice = \(await assertReleasable\(/);
     assert.match(read("apps/api/src/modules/loading-manifests/routes.ts"), /RELEASE_STATUSES\.has\(finalStatus\) && finance2HoldsConfig\(\)/);
     assert.match(read("apps/api/src/modules/finance2-holds/gate.ts"), /if \(!finance2HoldsConfig\(\)\) return;\n\s+const result = await evaluateRelease\(prisma, await loadCandidates/);
     assert.ok(!read("apps/api/src/modules/containers/routes.ts").includes("order: { select: { clientId: true } } },\n          });\n          let moving"), "柜子推进不再无条件多查客户");

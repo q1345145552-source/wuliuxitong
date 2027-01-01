@@ -63,6 +63,15 @@ function addressLabel(order: LastmileOrderItem): string {
 const isDeliveringConflictText = (message: string): boolean =>
   message.startsWith("下面运单还在别的派送单里派送中：") || /正在 \S+ 派送中，派送信息已变化，请重新确认改派。$/.test(message);
 
+/** 确认改派的一行：派送单行 id、哪票货（运单 id）、在哪张派送单上（2026-12-31 两家审查第 15 轮 Codex 第 2 条；第 16 轮第 2 条加了行 id）。
+    确认框里列的就是这几行，发的时候交给后台（confirmedMoves），后台只挪这几行 */
+type MovePair = { id: string; shipmentId: string; deliveryNo: string };
+const isMovePair = (value: unknown): value is MovePair => {
+  if (!value || typeof value !== "object") return false;
+  const { id, shipmentId, deliveryNo } = value as Record<string, unknown>;
+  return typeof id === "string" && typeof shipmentId === "string" && typeof deliveryNo === "string";
+};
+
 /** 粘贴那几句里「还没办好」的：原来对上的那张变了、分成了几张（连同分成的是哪几张单：id + 写的号）、说不清、先没勾、已经取消勾选 ——
     点建时、改派重发前跟手上那份一比，变了就不建（勾的单一样、原单号却分成了两张这种，Codex 审查第 7 轮第 8、10 条；
     分成两张变成三张也算，第 8 轮第 7 条；同号换了一张（卸了重装）也算，第 9 轮第 5 条） */
@@ -77,6 +86,22 @@ const heldToSay = (segments: string[]): string =>
 
 export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspaceProps) {
   const [activeView, setActiveView] = useState<"tasks" | "create">("tasks");
+  /** 现在显示的是哪一块、整个尾端派送在不在屏上：建单回话回来时要知道员工还在不在建单那块（两家审查第 15 轮 Codex 第 3 条）。
+      换块一律走 showView，当场写进 ref（别等重画）；visible 是外面传的，每次画都记；关掉了（整柜那一页切走会卸掉）记在 mountedRef */
+  const activeViewRef = useRef(activeView);
+  const showView = (view: "tasks" | "create") => {
+    activeViewRef.current = view;
+    setActiveView(view);
+  };
+  const visibleRef = useRef(props.visible !== false);
+  visibleRef.current = props.visible !== false;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  /** 员工这会儿看得见建单那块：没关掉、尾端派送在屏上、页签是「创建 WD」 */
+  const onCreateNow = () => mountedRef.current && visibleRef.current && activeViewRef.current === "create";
   /* 批量粘贴勾选的整套状态（勾着哪几张、每张是哪个号勾上的、员工自己勾的 / 取消过的、自动撤掉过的号、等列表拉完再比的那段字、几句提示），
      放在一个对象里，每个动作一个纯函数算下一份（paste-session.ts）—— 2026-12-30 没分柜不显示 -1 第二批，Codex 审查第 3 轮：
      原来十来个状态、三个 effect 互相抢着改，等加载 / 自动重比 / 员工取消 / 同号换单交叉起来就勾错、勾多、只派一部分。
@@ -120,6 +145,10 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
   const shadowRef = useRef<PasteSession | null>(null);
   /** 点建那一刻的列表和样子：请求在路上时页面上那几句话按它算（不然列表一变就冒出「建单会失败」，可这次请求其实建成了，Codex 第 6 轮建议 14） */
   const submitListRef = useRef<{ list: typeof props.lmShipments; status: ListStatus } | null>(null);
+  /** 被「原单上已经开过派送单」那道拦挡下（后台回话带 blockedShipmentIds）：那句话 + 被挡的那几张。
+      话长，原来走 2.2 秒的提示，员工还没看清是哪一票就收了（2026-12-31 老板「改」）—— 留在建单按钮下面，
+      员工把那几张都去掉、点「知道了」、再点建、建成了或清了草稿才收。别的提示照旧 */
+  const [blockedNote, setBlockedNote] = useState<{ message: string; ids: string[] } | null>(null);
 
   const allGroups = useMemo(() => buildLastmileWdGroups(props.lmOrderList), [props.lmOrderList]);
   const summary = useMemo(() => lastmileSummaryOf(allGroups), [allGroups]);
@@ -180,6 +209,11 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setPhoneNumber("");
     setDeliveryDate("");
   };
+
+  /* 被挡下的那几张员工都去掉了（自己取消勾、清空已选、粘贴核对撤掉、建成了或取消追加清了草稿）：那句话就收 */
+  useEffect(() => {
+    if (blockedNote && !blockedNote.ids.some((id) => selected.has(id))) setBlockedNote(null);
+  }, [blockedNote, selected]);
 
   /** 手上那份不能当真：搜不到 / 对不上不能说「没有」（2026-12-25 Codex 审查第 1、3、4 轮）。
       "cut"：有一份、但报了错（超过上限没拿全，或者刷新没成功、手上是旧的 —— 原因写在列表下面）；
@@ -245,6 +279,9 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
 
   const submitDispatch = async () => {
     if (dispatchPending.current) return;
+    /* 再点建：上一次被挡的那句话先收掉（老板说的「再点建就收」）—— 这次在发请求之前就被拦下来也一样（两家审查第 15 轮 Codex 第 4 条 / dsh 第 4 条：
+       原来要等请求真发出去才收，「可派送运单还在加载」那种提示出来了、旧的那句还挂着）。这次的结果再说这次的 */
+    setBlockedNote(null);
     /* 列表刚变、还没来得及核（页面画了、effect 还没跑）就点了建：先拿最新画出来的那份列表核一遍 —— 勾的单、交后台核的、还没办好的那几句
        有变化就不建，屏上换成核过的那份，请员工看过再点（Codex 审查第 7 轮第 8 条：原来只有回 409 重发前才补核） */
     const latest = listNowRef.current;
@@ -281,17 +318,33 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
       props.onToast("请先勾选运单");
       return;
     }
+    /* 页面自己看出来要改派的那几行：勾着的这几票、还在派送、派送单号不是要追加的这一车（新建时就是空号的行），而且这一票不是已经在要追加的那一车里
+       （后台照旧跳过它、不派不挪，2026-12-31 两家审查第 18 轮：跟后台锁前、锁后那两道一个口径）。确认框和确认清单都从这一份出（第 19 轮 Codex 第 2 条：
+       原来分开算，新建时空派送单号的在途行确认框里没列、清单里却交了，后台就把它挪了） */
+    const picked = new Set(shipmentIds);
+    const inAppendTarget = new Set(appendTarget ? props.lmOrderList.filter((order) => order.deliveryNo === appendTarget).map((order) => order.shipmentId) : []);
+    const localMoves = props.lmOrderList.filter((order) => order.status === "DELIVERING" && picked.has(order.shipmentId)
+      && order.deliveryNo !== appendTarget && !inAppendTarget.has(order.shipmentId));
     const conflicts = shipmentIds.flatMap((id) => {
-      const numbers = otherDeliveries(id);
+      const numbers = [...new Set(localMoves.filter((order) => order.shipmentId === id).map((order) => order.deliveryNo))];
       // 写给人看的号（没分柜的是原单号，2026-12-30 第二批）
       const shipment = props.lmShipments.find((one) => one.id === id);
       const label = shipment ? shownNo(shipment) : id;
       return numbers.length > 0 ? [`${label}（${numbers.join("、")}）`] : [];
     });
     const confirmMove = (details: string) => confirm(`${details}\n确定要挪到这张单吗？旧单里会去掉，客户轨迹记一条「改派」。`);
+    /* 确认改派的是哪几行（2026-12-31 两家审查第 15 轮 Codex 第 2 条）：确认框里列的「派送单行 id、哪票货、在哪张派送单上」，发的时候一起交给后台 ——
+       后台只挪这几行；查到别的（员工点确定之前别人刚派上车的、换了一辆车的、删了又新加的一行）整车不建，回 409 再确认一次。
+       原来只交一个「挪」：确认框里只列了一张，后台查到两张就挪两张 */
+    const confirmedMoves = new Map<string, MovePair>();
+    const confirmPairs = (pairs: MovePair[]) => {
+      for (const pair of pairs) confirmedMoves.set(JSON.stringify([pair.id, pair.shipmentId, pair.deliveryNo]), pair);
+    };
     let moveFromDelivering = false;
     if (conflicts.length > 0) {
       if (!confirmMove(`下面 ${conflicts.length} 票还在别的派送单里派送中：\n${conflicts.join("\n")}`)) return;
+      // 确认框里列的就是这几行
+      confirmPairs(localMoves.map((order) => ({ id: order.id, shipmentId: order.shipmentId, deliveryNo: order.deliveryNo })));
       moveFromDelivering = true;
     }
     dispatchPending.current = true;
@@ -301,6 +354,9 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     setBusy(true);
     let created = false;
     let reloadAfter = false;
+    /** 这次被「原单上已经开过派送单」挡下了：那句话和被挡的那几张（最后看还勾没勾着，定留在按钮下面还是弹提示）。
+        包一层对象：在循环里的 catch 里赋值，直接用 let 的话 TypeScript 在 finally 里推成「不可能有值」 */
+    const blockedFail: { now: { message: string; ids: string[] } | null } = { now: null };
     try {
       let result: { deliveryNo?: string; count: number; moved: number; skipped: string[]; holdNotice?: string | null } | undefined;
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -315,23 +371,41 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
             phoneNumber: appendTarget ? undefined : phoneNumber.trim(),
             deliveryDate: appendTarget ? undefined : deliveryDate,
             moveFromDelivering,
+            ...(moveFromDelivering ? { confirmedMoves: [...confirmedMoves.values()] } : {}),
             ...(pastePicks.length > 0 ? { pastePicks } : {}),
           }),
         });
         /* 409 是不是「还在别的派送单派送中、要不要改派」：新后台回话里带原因（data.reason，2026-12-30 第二批 Codex 审查第 3 轮 ——
-           原来只看话里有没有「派送中」三个字，单号里正好带这三个字就会误弹改派）；老后台不带原因，照旧看话 */
-        const reasonOf = response.status === 409 && typeof response.clone === "function"
-          ? response.clone().json().then((body: { data?: { reason?: unknown } } | null) => (typeof body?.data?.reason === "string" ? body.data.reason : undefined)).catch(() => undefined)
-          : Promise.resolve(undefined);
+           原来只看话里有没有「派送中」三个字，单号里正好带这三个字就会误弹改派）；老后台不带原因，照旧看话。
+           被「原单上已经开过派送单」挡下的还带那几张的 id（data.blockedShipmentIds，2026-12-31）；老后台不带，照旧弹提示。
+           要改派的还带现在查到的在途派送单（data.delivering，两家审查第 15 轮 Codex 第 2 条）：员工确认了就把这几张交回去；老后台不带，照旧只交「挪」（老后台本来就不认） */
+        const conflictOf: Promise<{ reason: string | undefined; blockedIds: string[]; delivering: MovePair[] }> = response.status === 409 && typeof response.clone === "function"
+          ? response.clone().json().then((body: { data?: { reason?: unknown; blockedShipmentIds?: unknown; delivering?: unknown } } | null) => ({
+            reason: typeof body?.data?.reason === "string" ? body.data.reason : undefined,
+            blockedIds: Array.isArray(body?.data?.blockedShipmentIds) ? body.data.blockedShipmentIds.filter((id): id is string => typeof id === "string") : [],
+            delivering: Array.isArray(body?.data?.delivering) ? body.data.delivering.filter(isMovePair) : [],
+          })).catch(() => ({ reason: undefined, blockedIds: [], delivering: [] }))
+          : Promise.resolve({ reason: undefined, blockedIds: [], delivering: [] });
         try {
           result = await parseApiResponse<{ deliveryNo?: string; count: number; moved: number; skipped: string[]; holdNotice?: string | null }>(response);
           break;
         } catch (error) {
-          const reason = await reasonOf;
+          const { reason, blockedIds, delivering: deliveringNow } = await conflictOf;
           // 老后台不带原因：只认后台真的那两句改派原话（isDeliveringConflictText；Codex 第 4 轮建议 10、第 5、6 轮建议：原来话里有「派送中」三个字就算）
           const delivering = reason !== undefined
             ? reason === "DELIVERING"
             : error instanceof Error && isDeliveringConflictText(error.message);
+          /* 员工这会儿不在建单那块（切去看派送任务了、尾端派送不在屏上或者关掉了）：不弹改派确认、不重发 —— 他看不到要挪到哪一车
+             （两家审查第 16 轮 Codex 建议 7）；改派重发回来又要改派也一样（第 17 轮 dsh 建议 2）。说一声没建（追加的写明是哪一车：
+             再点回「创建 WD」追加的草稿会清掉，要从那一车重新点「追加运单」，第 17 轮 Codex 建议 3），可派送运单照样重拉 */
+          if (response.status === 409 && error instanceof Error && delivering && !onCreateNow()) {
+            reloadAfter = true;
+            void props.onReloadOrders(); // 派送单列表也重拉：提示叫员工回「派送任务」看那一车，屏上要是最新的（第 18 轮 Codex 可不改 6 / dsh 建议 2）
+            props.onToast(appendTarget
+              ? `追加到 ${appendTarget} 的这几票没有加上：有运单还在别的派送单里派送中。要改派请回到「派送任务」，在 ${appendTarget} 点「追加运单」重新勾选，看清确认框再挪`
+              : "这一车没有建：有运单还在别的派送单里派送中。要改派请回到「创建 WD」核对勾选、再点一次建，看清确认框再挪");
+            return;
+          }
           if (attempt === 0 && response.status === 409 && error instanceof Error && delivering) {
             /* 等回话这会儿列表变了（请求在路上时勾选不动）：先拿现在的列表把粘贴勾上的核一遍（不对的撤掉、写明），
                勾选或交后台核的跟发出去那份不一样了就不重发，请员工看过再建（Codex 审查第 4 轮第 6 条、第 5 轮第 6 条）。
@@ -362,9 +436,17 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               return;
             }
             if (!confirmMove(error.message)) return;
+            /* 后台这次列的是现在的全部（话里列的就是它们）：整份换掉上一次确认的（两家审查第 16 轮 Codex 第 2 条：原来两次合在一起交，
+               第一次确认的那行早没了、同一票又被加回原来那辆车，旧确认照样算数）。老后台不带：留着（老后台本来就不认） */
+            if (deliveringNow.length > 0) {
+              confirmedMoves.clear();
+              confirmPairs(deliveringNow);
+            }
             moveFromDelivering = true;
             continue;
           }
+          // 被「原单上已经开过派送单」挡下：那句话不走 2.2 秒的提示，下面 finally 里看那几张还勾没勾着
+          if (blockedIds.length > 0 && error instanceof Error) blockedFail.now = { message: error.message, ids: blockedIds };
           throw error;
         }
       }
@@ -384,15 +466,25 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
         (result.holdNotice ? `。⚠️ ${result.holdNotice}` : ""));
       resetCreateDraft();
       setAppendTarget("");
-      setActiveView("tasks");
+      showView("tasks");
       await props.onReloadOrders();
     } catch (error) {
-      props.onToast(error instanceof Error ? error.message : "创建失败");
+      if (!blockedFail.now) props.onToast(error instanceof Error ? error.message : "创建失败");
       reloadAfter = true;
     } finally {
       // 没建成：屏上换成影子（请求在路上那会儿列表变了的都核过了），换之前再拿最新画出来的那份列表核一遍 —— 回话正好落在「画了、effect 还没跑」
       // 的空档里、接着又重拉了列表（在拉时那一轮只记看到的），那份列表看到的不能丢（Codex 审查第 7 轮第 9 条）；建成了草稿已经清掉
-      if (!created && shadowRef.current) setPaste(pasteListChanged(shadowRef.current, listNowRef.current.list, listNowRef.current.status, false));
+      const after = !created && shadowRef.current ? pasteListChanged(shadowRef.current, listNowRef.current.list, listNowRef.current.status, false) : null;
+      if (after) setPaste(after);
+      /* 被挡下的那几张还勾着：那句话留在建单按钮下面（员工都去掉了才收）；等回话这会儿那几张已经被核掉、不勾了：留着对不上，照旧弹提示。
+         员工这会儿不在建单那块（切去看派送任务了、尾端派送不在屏上或者关掉了）也照旧弹提示（两家审查第 15 轮 Codex 第 3 条）：
+         留在按钮下面他看不到；追加的再点回「创建 WD」草稿一清，那句话跟着没了，员工不知道为什么没加上 */
+      const fail = blockedFail.now;
+      if (fail) {
+        const kept = after ?? pasteRef.current;
+        if (onCreateNow() && fail.ids.some((id) => kept.selected.has(id))) setBlockedNote(fail);
+        else props.onToast(fail.message);
+      }
       shadowRef.current = null;
       submitListRef.current = null;
       dispatchPending.current = false;
@@ -412,7 +504,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
     }
     resetCreateDraft();
     setAppendTarget(deliveryNo);
-    setActiveView("create");
+    showView("create");
     requestAnimationFrame(() => workspaceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
 
@@ -725,7 +817,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
           type="button"
           className={activeView === "tasks" ? "is-active" : ""}
           style={{ background: "var(--white)" }}
-          onClick={() => setActiveView("tasks")}
+          onClick={() => showView("tasks")}
         >
           派送任务 <span>{allGroups.length}</span>
         </button>
@@ -739,7 +831,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               if (appendTarget) resetCreateDraft();
               setAppendTarget("");
             }
-            setActiveView("create");
+            showView("create");
           }}
         >
           创建 WD {selected.size > 0 && <span>{selected.size}</span>}
@@ -762,7 +854,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
                 className="lastmile-button lastmile-button--secondary"
                 style={{ background: "var(--white)" }}
                 disabled={busy /* 建单请求在路上：不清草稿（Codex 第 5 轮第 7 条） */}
-                onClick={() => { if (dispatchPending.current) return; resetCreateDraft(); setAppendTarget(""); setActiveView("tasks"); }}
+                onClick={() => { if (dispatchPending.current) return; resetCreateDraft(); setAppendTarget(""); showView("tasks"); }}
               >
                 取消追加
               </button>
@@ -981,6 +1073,16 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
               >
                 {busy ? "处理中…" : appendTarget ? `追加到 ${appendTarget}` : "创建 WD 派送任务"}
               </button>
+              {blockedNote && (
+                /* 被「原单上已经开过派送单」挡下的那句话（2026-12-31 老板「改」）：不自己收，员工把那几张都去掉、点「知道了」、再点建、建成了或清了草稿才收 */
+                <div className="lastmile-alert lastmile-alert--error" role="alert" style={{ margin: "10px 0 0" }}>
+                  <span>{blockedNote.message}</span>
+                  <button type="button" className="lastmile-button lastmile-button--secondary" style={{ background: "var(--white)", justifySelf: "start" }}
+                    onClick={() => setBlockedNote(null)}>
+                    知道了
+                  </button>
+                </div>
+              )}
               <p className="lastmile-submit-note">提交后这些运单会立即进入「派送中」，且写入客户物流轨迹。</p>
             </aside>
           </div>
@@ -1038,7 +1140,7 @@ export default function LastmileDispatchWorkspace(props: LastmileDispatchWorkspa
             <div className="lastmile-empty-state">
               <strong>还没有 WD 派送任务</strong>
               <span>先选择已进入泰国尾端阶段的运单，再创建第一张 WD。</span>
-              <button type="button" className="lastmile-button lastmile-button--primary" style={{ background: "var(--ink)" }} onClick={() => setActiveView("create")}>创建 WD</button>
+              <button type="button" className="lastmile-button lastmile-button--primary" style={{ background: "var(--ink)" }} onClick={() => showView("create")}>创建 WD</button>
             </div>
           ) : filteredGroups.length === 0 && props.ordersLoading ? (
             // 正在刷新（点了「刷新」/ 刚切进来）、手上那份又搜不到：查询中，刷完再说有没有（2026-12-25）

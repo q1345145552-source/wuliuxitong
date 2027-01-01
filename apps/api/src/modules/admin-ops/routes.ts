@@ -31,14 +31,25 @@ import { readSnapshot } from "../shipments/read-snapshot";
  * reason：给前端认的原因（建派送单那条路放进回话 data.reason，2026-12-30 没分柜不显示 -1 第二批，Codex 审查第 3 轮）——
  * DELIVERING 还在别的派送单派送中（前端弹改派确认）；PASTE_PICK_CHANGED 粘贴勾上的那张变了（前端重拉列表、撤掉、请员工重新确认）；
  * 别的都是 CONFLICT。原来前端只看话里有没有「派送中」三个字，单号里正好带这三个字就会误弹改派
+ * blockedShipmentIds：只有「原单上已经开过派送单」那道拦带（被挡的那几张子单的 id，回话 data.blockedShipmentIds）——
+ * 新页面把那句话留在建单按钮下面，员工把这几张都去掉才收（2026-12-31 老板「改」：原来 2.2 秒的提示还没看完就收了）；
+ * 原因码照旧 CONFLICT，老页面不认这个字段，照旧弹提示
+ * delivering：DELIVERING 带（回话 data.delivering）—— 现在查到的全部在途派送单，一行一条「派送单行 id、哪票货、在哪张派送单上」；
+ * 新页面确认改派以后原样交回来（confirmedMoves），后台只挪这几行（2026-12-31 两家审查第 15 轮 Codex 第 2 条、第 16 轮第 1、2 条）
  */
 type ConflictReason = "DELIVERING" | "PASTE_PICK_CHANGED" | "HOLD" | "CONFLICT";
+/** 一行在途派送单：派送单行 id、哪票货（运单 id）、在哪张派送单上 */
+type DeliveringPair = { id: string; shipmentId: string; deliveryNo: string };
 class LastmileConflictError extends Error {
   readonly reason: ConflictReason;
-  constructor(message: string, reason: ConflictReason = "CONFLICT") {
+  readonly blockedShipmentIds?: string[];
+  readonly delivering?: DeliveringPair[];
+  constructor(message: string, reason: ConflictReason = "CONFLICT", extra: { blockedShipmentIds?: string[]; delivering?: DeliveringPair[] } = {}) {
     super(message);
     this.name = "LastmileConflictError";
     this.reason = reason;
+    this.blockedShipmentIds = extra.blockedShipmentIds;
+    this.delivering = extra.delivering;
   }
 }
 
@@ -728,6 +739,25 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       fail(res, 400, "VALIDATION_ERROR", "改派标志必须是布尔值");
       return;
     }
+    /* 确认改派的是哪几行（2026-12-31 两家审查第 15 轮 Codex 第 2 条）：[{ id, shipmentId, deliveryNo }] = 确认框里列的「派送单行 id、哪票货、在哪张派送单上」。
+       原来确认改派只交一个 moveFromDelivering: true，后台再查一遍、查到的全当员工同意了 —— 确认框里只列了一张，
+       员工点确定之前另一张被别人派上了别的车，也会一起挪过来（别人那张派送单里就没了它）。
+       现在只挪确认过的：查到的在途派送单有一行对不上（换了一辆车、同一辆车里删了又新加的一行、同一行被原地改了车号都算），
+       整车不建、回 409 DELIVERING 带上现在的全部，请员工重新确认（第 16 轮第 1、2 条：原来只认「票 + 车」，第一次确认的那行没了、
+       同一票又被加回原来那辆车，旧确认照样算数；拆派仓回传把同一行原地并到别的车号上，等锁那一下就变了）。
+       新页面才带；老页面只交 true —— 碰上要改派的整车不建、请员工刷新页面（不能再把 true 当成「查到多少挪多少」） */
+    const rawConfirmed = (req.body as { confirmedMoves?: unknown } | undefined)?.confirmedMoves;
+    const pairOk = (p: unknown): p is DeliveringPair => {
+      if (!p || typeof p !== "object") return false;
+      const { id, shipmentId, deliveryNo } = p as Record<string, unknown>;
+      return typeof id === "string" && typeof shipmentId === "string" && typeof deliveryNo === "string";
+    };
+    if (rawConfirmed !== undefined && (!Array.isArray(rawConfirmed) || !rawConfirmed.every(pairOk))) {
+      fail(res, 400, "VALIDATION_ERROR", "改派确认的格式不对");
+      return;
+    }
+    const pairKey = (row: DeliveringPair) => JSON.stringify([row.id.trim(), row.shipmentId.trim(), row.deliveryNo.trim()]);
+    const confirmedMoves = rawConfirmed === undefined ? null : new Set((rawConfirmed as DeliveringPair[]).map(pairKey));
     let driverName = body.driverName?.trim() || "";
     let licensePlate = body.licensePlate?.trim() || "";
     let phoneNumber = body.phoneNumber?.trim() || "";
@@ -772,23 +802,16 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
     // 复用已有派送单号（追加模式）；新号在下面写单的事务里再算
     let deliveryNo = existingDeliveryNo ?? "";
     if (existingDeliveryNo) {
-      // 追加到已有派送单，继承司机信息
-      const exist = await prisma.adminLastmileOrder.findFirst({ where: { deliveryNo: existingDeliveryNo, companyId: auth.companyId }, select: { deliveryNo: true, driverName: true, licensePlate: true, phoneNumber: true, deliveryDate: true } });
+      /* 追加到已有派送单：这里只看这个号有没有过。司机、车牌、电话、派送日期到下面事务里锁住这车的行以后再抄
+         （2027-01-01 两家审查第 21 轮 Codex 第 1 条：原来在这里就抄、轨迹也在事务外拼好 —— 等锁那一下拆派仓把这车的司机车牌换了 / 补齐了，
+         新加的这一票还写旧司机、客户轨迹也写旧司机） */
+      const exist = await prisma.adminLastmileOrder.findFirst({ where: { deliveryNo: existingDeliveryNo, companyId: auth.companyId }, select: { id: true } });
       if (!exist) { fail(res, 404, "NOT_FOUND", "deliveryNo not found"); return; }
-      // 追加时不传司机信息则继承已有值
-      if (!driverName) driverName = exist.driverName ?? "";
-      if (!licensePlate) licensePlate = exist.licensePlate ?? "";
-      if (!phoneNumber) phoneNumber = exist.phoneNumber ?? "";
-      if (!deliveryDate) deliveryDate = exist.deliveryDate ?? "";
     }
 
     // 2026-08-06：原来是「一个运单一个事务」，循环里第 N 个失败时，前 N-1 个已经提交了 ——
     // 运单状态被改成「派送中」、派送单却没建成，留下查不到派送单的孤儿运单（生产实测 3 张）。
     // 现在整车放进**同一个事务**：要么全部成功，要么一条都不写。
-    // 2026-08-06：出车这条轨迹带上司机姓名和电话，客户看到的是
-    // 「司机【张三 - 0993176818】正在为您派送，请注意查收」。
-    // ⚠️ 司机信息不是必填 —— 没填就退回原来的写法，别弄出「司机【】」这种东西。
-    const driverLabel = [driverName, phoneNumber].filter(Boolean).join(" - ");
 
     const results: Array<{ id: string; shipmentId: string }> = [];
     let moved = 0;
@@ -820,50 +843,96 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
           // 号只往上加、删了也不回收（2026-09-29 老板选 A）：最大号只是底，真正发号看 number_sequences（core/number-sequence.ts）
           deliveryNo = `WD${String(await nextSequenceValue(tx, "WD", num)).padStart(6, "0")}`;
         }
-        /* 追加：目标那车现在的派送单行，下面跟要改派的旧行一起按 id 排序上锁（2026-10-18 全系统审查 B-P2-1） */
-        const targetRowIds = existingDeliveryNo
-          ? (await tx.adminLastmileOrder.findMany({ where: { deliveryNo: existingDeliveryNo, companyId: auth.companyId }, select: { id: true } })).map((row) => row.id)
-          : [];
-        const deliveringRows = await tx.adminLastmileOrder.findMany({
-          where: { shipmentId: { in: shipmentIds }, companyId: auth.companyId, status: "DELIVERING" },
-          select: { id: true, shipmentId: true, deliveryNo: true },
+        /* 锁前一次读完（同一条查询、同一时刻；2026-12-31 两家审查第 19 轮 Codex 第 1 条：原来分两条查，中间有人把一票挪出目标车，
+           「已经在目标车上的」还算它、它在别的车上那一行又查到了，就漏问它，员工确认完重发再 409，追加就失败了）：
+           ① 追加时目标那车现在的派送单行（哪个状态都算）—— 下面跟要改派的旧行一起按 id 排序上锁（2026-10-18 全系统审查 B-P2-1）；
+           ② 这几票在别的派送单里还在派送的那几行（按派送单号、运单排，话里每次一样）。锁完运单以后另外再读一遍（见下面「锁完以后再看一遍」） */
+        const picked = new Set(shipmentIds);
+        const beforeLock = await tx.adminLastmileOrder.findMany({
+          where: {
+            companyId: auth.companyId,
+            OR: [
+              ...(existingDeliveryNo ? [{ deliveryNo: existingDeliveryNo }] : []),
+              { shipmentId: { in: shipmentIds }, status: "DELIVERING", deliveryNo: { not: deliveryNo } },
+            ],
+          },
+          select: { id: true, shipmentId: true, deliveryNo: true, status: true },
+          orderBy: [{ deliveryNo: "asc" }, { shipmentId: "asc" }],
         });
-        const conflicts = deliveringRows.filter((row) => row.deliveryNo !== deliveryNo);
-        if (!moveFromDelivering && conflicts.length > 0) {
+        const targetRows = existingDeliveryNo ? beforeLock.filter((row) => row.deliveryNo === existingDeliveryNo) : [];
+        const targetRowIds = targetRows.map((row) => row.id);
+        /** 锁前看到的「已经在这张派送单里的」（追加时）：锁前那一道也不管它们 —— 下面逐票时照旧跳过、不派不挪，问员工要不要改派没意义
+            （第 18 轮 Codex 第 1 条 / dsh 建议 1：原来锁前算它、锁后不算，员工确认了锁后列的那几张重发，锁前那一道又把它算进来、再 409，追加就失败了）。
+            只给锁前那一道用；锁后那一遍照旧重新读（等锁那一下它可能被挪走了，不能沿用这一份） */
+        const hereBefore = new Set(targetRows.map((row) => row.shipmentId));
+        /* 这几票在别的派送单里还在派送的那几行（按派送单号、运单排，话里每次一样）：锁完运单以后再读一遍用（锁前那一遍在上面那一条里） */
+        const deliveringElsewhere = () => tx.adminLastmileOrder.findMany({
+          where: { shipmentId: { in: shipmentIds }, companyId: auth.companyId, status: "DELIVERING", deliveryNo: { not: deliveryNo } },
+          select: { id: true, shipmentId: true, deliveryNo: true },
+          orderBy: [{ deliveryNo: "asc" }, { shipmentId: "asc" }],
+        });
+        /** 老页面确认了改派（只交 true、不带确认的是哪几行）：不知道员工看到的是哪几张，不挪，请他刷新（见上面 confirmedMoves）。
+            ⚠️ 话里不能有「派送中」三个字：老页面见到 409 + 这三个字会当成改派、弹确认框重发 */
+        const oldPageMoving = () => new LastmileConflictError("这个页面是旧版的，要改派得先刷新页面（按 F5），刷新后重新勾选再建。这一车都没有建。");
+        /** 还在别的派送单里派送中 → 409 DELIVERING（页面弹改派确认）。话里、回话 data.delivering 里都是现在查到的全部（带派送单行 id）：
+            员工重新确认的就是这一整份，新页面拿它整份换掉上一次确认的（第 16 轮 Codex 第 2 条）。
+            话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：页面把这句原样放进改派确认框，跟列表上看到的号要一样。
+            接下来就是报错回滚，在事务里多查一句没关系；⚠️「派送中」三个字不能动 */
+        const deliveringConflict = async (rows: DeliveringPair[]) => {
           const shipments = await tx.shipment.findMany({
             where: { id: { in: shipmentIds }, companyId: auth.companyId },
             select: { id: true, trackingNo: true, parentTrackingNo: true },
           });
-          /* 话里写对外显示的号（2026-12-30 没分柜不显示 -1 第二批）：页面把这句原样放进改派确认框，跟列表上看到的号要一样。
-             接下来就是报错回滚，在事务里多查一句没关系；⚠️「派送中」三个字不能动 */
           const shown = await displayNosForMessage(tx, auth.companyId, shipments);
           const numbers = new Map(shipments.map((row) => [row.id, displayNoOr(shown, row.trackingNo)]));
-          throw new LastmileConflictError("下面运单还在别的派送单里派送中：\n" +
-            conflicts.map((row) => `${numbers.get(row.shipmentId) ?? row.shipmentId}（${row.deliveryNo}）`).join("\n") +
-            "\n请确认改派后重试，未送达的货不要点签收。", "DELIVERING");
-        }
+          return new LastmileConflictError(
+            (moveFromDelivering ? "确认改派以后，派送信息又变了（可能有人同时在派这几票），请重新确认。\n" : "") +
+            "下面运单还在别的派送单里派送中：\n" +
+            rows.map((row) => `${numbers.get(row.shipmentId) ?? row.shipmentId}（${row.deliveryNo}）`).join("\n") +
+            "\n请确认改派后重试，未送达的货不要点签收。",
+            "DELIVERING",
+            { delivering: rows.map((row) => ({ id: row.id, shipmentId: row.shipmentId, deliveryNo: row.deliveryNo })) },
+          );
+        };
+        const conflicts: DeliveringPair[] = beforeLock
+          .filter((row) => row.status === "DELIVERING" && row.deliveryNo !== deliveryNo && picked.has(row.shipmentId) && !hereBefore.has(row.shipmentId))
+          .map((row) => ({ id: row.id, shipmentId: row.shipmentId, deliveryNo: row.deliveryNo }));
+        if (moveFromDelivering && conflicts.length > 0 && confirmedMoves === null) throw oldPageMoving();
+        // 没确认的：没点确认改派的全算；点了的，只认确认框里列过的那几行（行 id、哪票货、哪张派送单都对得上）
+        const unconfirmed = moveFromDelivering ? conflicts.filter((row) => !(confirmedMoves as Set<string>).has(pairKey(row))) : conflicts;
+        if (unconfirmed.length > 0) throw await deliveringConflict(conflicts);
         // 与签收/删除一致：旧派送单（id 有序）先于运单；锁后重读，保留已签收历史。
         const oldIds = moveFromDelivering ? conflicts.map((row) => row.id) : [];
-        // 目标车次的行和要改派的旧行放在一起按 id 排序锁（两个人互相往对方的车里改派也不会反向等）
+        // 目标车次的行和要改派的旧行放在一起按 id 排序锁（两个人互相往对方的车里改派也不会反向等）。
+        // 记下真锁住了的（等锁那一下被删掉的拿不到；跟锁运单那边一样，每一把 FOR UPDATE 都看拿没拿到行）：下面「这车还在派送」只认这几行
+        const lockedRowIds: string[] = [];
         for (const rowId of [...new Set([...targetRowIds, ...oldIds])].sort()) {
-          await tx.$queryRaw`SELECT id FROM admin_lastmile_orders WHERE id = ${rowId} AND company_id = ${auth.companyId} FOR UPDATE`;
+          const got = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM admin_lastmile_orders WHERE id = ${rowId} AND company_id = ${auth.companyId} FOR UPDATE`;
+          lockedRowIds.push(...got.map((row) => row.id));
         }
         /* 追加只许加到还在派送的车上（2026-10-18 全系统审查 B-P2-1）：原来只在事务外查「这个号有没有过」，
            已经全部签收（页面显示「派送完成」）的车次、甚至刚被删空的车次照样能加进去 —— 旧车次又变回派送中、
            后出发的货记在早就结束的车上。锁住这车的行以后再数一遍「派送中」的（同时在签收 / 删除的会先排完） */
-        if (existingDeliveryNo) {
-          const stillDelivering = await tx.adminLastmileOrder.count({ where: { deliveryNo: existingDeliveryNo, companyId: auth.companyId, status: "DELIVERING" } });
-          if (stillDelivering === 0) {
-            throw new LastmileConflictError(`派送单 ${existingDeliveryNo} 已经全部签收（或已经删空了），不能再往里加运单。请新建一个派送单`);
-          }
-        }
-        const movableRows = oldIds.length > 0 ? await tx.adminLastmileOrder.findMany({
-          where: { id: { in: oldIds }, companyId: auth.companyId, status: "DELIVERING" },
-          select: { id: true, shipmentId: true, deliveryNo: true },
+        /** 追加时这车现在还在派送的行（锁住的、没锁住的都在里头），锁住以后一次读完（2027-01-01 两家审查第 22 轮 Codex 第 1～3 条）：
+            下面「还能不能往里加」、真要往里写新行之前「抄司机资料」都用这一份 */
+        const truckRows = existingDeliveryNo ? await tx.adminLastmileOrder.findMany({
+          where: { deliveryNo: existingDeliveryNo, companyId: auth.companyId, status: "DELIVERING" },
+          select: { id: true, driverName: true, licensePlate: true, phoneNumber: true, deliveryDate: true },
+          orderBy: { id: "asc" },
         }) : [];
-        const departRemark = driverLabel
-          ? `司机【${driverLabel}】正在为您派送，请注意查收`
-          : `正在为您派送，请注意查收（${deliveryNo}）`;
+        const lockedRowSet = new Set(lockedRowIds);
+        const lockedTruckRows = truckRows.filter((row) => lockedRowSet.has(row.id));
+        // ⚠️ 话里不能有「派送中」三个字（老页面会当成改派）
+        const changedMsg = `派送单 ${existingDeliveryNo} 刚刚有变化（有人同时在往里加运单或签收），这一车都没有加。请刷新页面看一下再追加`;
+        /* 还能不能往里加：只认上面锁住的那几行（2026-12-31 两家审查第 19 轮 Codex 第 3 条）—— 目标车次原来的行，加上确认要改派的旧行
+           （第 20 轮 Codex 第 1 条：等锁那一下旧行可能被拆派仓原地并进了目标车，它也锁住了、也在派送，车次没结束），都还得是这个车号、还在派送。
+           原来数整辆车，别人刚加进来、这里没锁住的一行也算 —— 那一行随后被删掉，车其实已经全部签收 / 删空了，这里照样往里加，旧车次又活过来。
+           锁住的那几行没有一行还在派送就不加：车里只剩没锁住的行在派送，这里看不住它，说一声刚刚有变化、请员工刷新再追加；都没了说已经全部签收 */
+        if (existingDeliveryNo && lockedTruckRows.length === 0) {
+          throw new LastmileConflictError(truckRows.length > 0
+            ? changedMsg
+            : `派送单 ${existingDeliveryNo} 已经全部签收（或已经删空了），不能再往里加运单。请新建一个派送单`);
+        }
         /**
          * ⚠️⚠️ **锁序：先把这批运单按 id 排序全部锁完，再逐个干活**（2026-08-29 改）。
          *
@@ -941,7 +1010,10 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
            新派的那张再一删，原单还会从「已签收」退回泰国仓。那几票的数据不动（9-17 定的「不改线上数据」），这里挡住：
            这一车里只要有一张这样的子单，整车不建，话里写清是哪张、原单在哪张派送单上，请员工先核对。
            只挡原单 0 件（件数为空也算 0，跟下面那道同一口径）的 —— 原单自己还有货（真分柜、原单剩货单独派）不挡；
-           已经在这张派送单里的（下面会跳过、不写）不查。子单和原单上面都锁了，件数、派送单都是锁后读的。
+           子单自己有派送单的不挡（2026-12-31 老板「改」）：不管签没签收、是不是就在这张派送单里 —— 它自己派过，
+           签收完再派一趟是 08-14 定的正常业务（线上一票真分柜的两张子单就是这样，原来也被挡了）；还在别的车上派送的走改派那条路；
+           已经在这张派送单里的下面照旧跳过。只挡子单自己一张派送单都没有的（那 10 票：货跟着原单那张走了，子单从没派过）。
+           子单和原单上面都锁了，件数、派送单都是锁后读的。
            ⚠️ 话里不能有「派送中」三个字：老页面见到 409 + 这三个字会当成改派、弹确认框重发 */
         {
           const kids = await tx.shipment.findMany({
@@ -969,11 +1041,12 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
               const no = parentNoOf.get(row.shipmentId) as string;
               wdsOf.set(no, [...(wdsOf.get(no) ?? []), `${row.deliveryNo} ${row.status === "SIGNED" ? "已签收" : "还在派送"}`]);
             }
-            const here = new Set((await tx.adminLastmileOrder.findMany({
-              where: { shipmentId: { in: kids.map((row) => row.id) }, companyId: auth.companyId, deliveryNo },
+            // 子单自己的派送单（哪一张、什么状态都算；这张派送单里的也在内）：有的不挡
+            const dispatchedSelf = new Set((await tx.adminLastmileOrder.findMany({
+              where: { shipmentId: { in: kids.map((row) => row.id) }, companyId: auth.companyId },
               select: { shipmentId: true },
             })).map((row) => row.shipmentId));
-            const blocked = kids.filter((row) => !here.has(row.id) && wdsOf.has(row.parentTrackingNo as string));
+            const blocked = kids.filter((row) => !dispatchedSelf.has(row.id) && wdsOf.has(row.parentTrackingNo as string));
             if (blocked.length > 0) {
               // 话里写对外显示的号（跟列表上一样）；没分柜的那张显示号就是原单号，不写成「运单 X 的原单 X」。接下来就是报错回滚
               const shown = await displayNosForMessage(tx, auth.companyId, blocked);
@@ -986,28 +1059,49 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
                   return no === parentNo ? `${no}（派送单 ${wds}，开在原单上）` : `${no}（原单 ${parentNo}：派送单 ${wds}）`;
                 }).join("；") +
                 "。请先核对货是不是已经送到了：送到了的别再派，从这一车里去掉后再建。",
+                "CONFLICT",
+                { blockedShipmentIds: blocked.map((row) => row.id) }, // 新页面认这几张：话留在建单按钮下面，都去掉了才收
               );
             }
           }
         }
         /** 父单留到最后统一同步，别夹在子单锁中间（见上面 ②） */
         const parentNosToSync = new Set<string>();
+        /** 已经在这张派送单里的（哪个状态都算，签收过的也在内）：下面逐票时照旧跳过，不派、不挪。
+            扣货名单、锁完以后再看一遍都不管它们（第 17 轮 Codex 建议 2：原来锁后那一遍把它在别的车上新冒出来的一行也算进去，
+            叫员工确认一个根本不会做的改派）。派送单行、运单都锁住了，这时候读的就是要用的 */
+        const alreadyHere = new Set((await tx.adminLastmileOrder.findMany({
+          where: { shipmentId: { in: orderedIds }, companyId: auth.companyId, deliveryNo },
+          select: { shipmentId: true },
+        })).map((row) => row.shipmentId));
         /* 财务系统2 扣货名单（2026-11-19 第 9 期）：出车 = 往外放货。锁后按这一车要新放出去的票查名单，
            有被扣的整车不建（事务一起撤），报错里列出唛头和运单号、写明按几点的名单。
            不查的两种：已经在这张派送单里的（下面会跳过）、本来就在派送中只是改派换车的（货早就出去了，不是新放）。
            ⚠️ 报错的话里不能有「派送中」三个字：前端 LastmileDispatchWorkspace 见到 409 + 「派送中」会当成改派、弹确认框重发 */
-        if (finance2HoldsConfig()) { // 开关 off 时一条都不多查
+        if (finance2HoldsConfig()) { // 开关 off 时一条都不多查（上面「已经在这张派送单里的」那句锁后那一遍也要用，不算这一段的）
           const preRows = await tx.shipment.findMany({
             where: { id: { in: orderedIds }, companyId: auth.companyId },
             select: { id: true, trackingNo: true, parentTrackingNo: true, currentStatus: true, order: { select: { clientId: true } } },
           });
-          const alreadyHere = new Set((await tx.adminLastmileOrder.findMany({
-            where: { shipmentId: { in: orderedIds }, companyId: auth.companyId, deliveryNo },
-            select: { shipmentId: true },
-          })).map((row) => row.shipmentId));
           const releasing = preRows.filter((row) => row.currentStatus !== "outForDelivery" && !alreadyHere.has(row.id));
           holdNotice = (await assertReleasable(tx, releasing.map(toCandidate), { entry: "尾端派送出车", operatorId: auth.userId, companyId: auth.companyId })).notice;
         }
+        /* 锁完以后再看一遍这几票现在的在途派送单（2026-12-31 两家审查第 16 轮 Codex 第 1 条、建议 6）。
+           上面锁前那道只核过锁前的样子：等锁那一下，要挪的那一行可能被原地改了车号（拆派仓回传会把同一行并到同车的另一个 WD 号上，行 id 不变），
+           也可能又冒出来一行（别人刚给它建的）。派送单行、运单现在都锁住了，别的路改不了这几票的派送单（拆派仓回传也是先锁运单再动派送单），
+           所以这时候的就是要动的：每一行都得是员工确认过的（行 id、哪票货、哪张派送单都对得上）而且上面锁住了，原来的签收 / 删除会先排完；
+           有一行不是，整车不建（不倒过来补拿派送单行锁：锁序是派送单行在运单前面）—— 老页面叫刷新，别的回 409 带现在的全部、请员工重新确认。
+           原来是循环里逐票查「新冒出来的」那一道（话里只写那一票），挪的却是锁前读的那几行、没再核车号 */
+        const deliveringNow = (await deliveringElsewhere()).filter((row) => !alreadyHere.has(row.shipmentId));
+        const lockedOld = new Set(oldIds);
+        if (deliveringNow.some((row) => !moveFromDelivering || confirmedMoves === null || !confirmedMoves.has(pairKey(row)) || !lockedOld.has(row.id))) {
+          if (moveFromDelivering && confirmedMoves === null) throw oldPageMoving();
+          throw await deliveringConflict(deliveringNow);
+        }
+        /* 逐票分两遍（2027-01-01 两家审查第 23 轮 Codex 建议 4）：第一遍只读，核每一票能不能派（运单在不在、待入库、已分柜、已经在这张单里的跳过、在不在泰国仓）；
+           都核过了、下面司机资料也核过了，第二遍才写。原来核和写在一个循环里，司机资料对不上那句排在前面就盖住了运单自己的问题 ——
+           员工照「新建一个派送单」去新建，待入库 / 不在泰国仓 / 已分柜的照样派不了。一车要么全写要么一行不写，跟原来一样（出错整个事务撤回） */
+        const toDispatch: Array<{ id: string; trackingNo: string; currentStatus: string; parentTrackingNo: string | null }> = [];
         for (const sid of orderedIds) {
           /**
            * ⚠️ 一票货不能同时在两张「还没签收」的派送单里（2026-08-25 新增）。
@@ -1064,11 +1158,8 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
                 : `运单 ${ownShipment.trackingNo} 已分柜、货都在子单上，请勾选它的子单`);
             }
           }
-          const inTarget = await tx.adminLastmileOrder.findFirst({
-            where: { shipmentId: sid, companyId: auth.companyId, deliveryNo },
-            select: { id: true },
-          });
-          if (inTarget) {
+          // 已经在这张派送单里的：跳过（用上面锁完以后读的那一份，第 18 轮 Codex 建议 3：原来每票再查一次，条件一模一样）
+          if (alreadyHere.has(sid)) {
             skipped.push(ownShipment.trackingNo);
             continue;
           }
@@ -1080,23 +1171,72 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
             const shown = await displayNosForMessage(tx, auth.companyId, [ownShipment]);
             throw new LastmileConflictError(`运单 ${displayNoOr(shown, ownShipment.trackingNo)} 现在不在泰国仓（可能柜子状态刚被撤回，或者刚卸柜），不能派送，这一车都没有建。请刷新页面重新勾选。`);
           }
-          const toMove = movableRows.filter((row) => row.shipmentId === sid);
-          const busy = await tx.adminLastmileOrder.findFirst({
-            where: {
-              shipmentId: sid, companyId: auth.companyId, status: "DELIVERING",
-              id: { notIn: toMove.map((row) => row.id) },
-            },
-            select: { deliveryNo: true },
+          toDispatch.push(ownShipment);
+        }
+        /* 追加时的司机、车牌、电话、派送日期跟着这车抄（页面追加时不交这四样；直接调接口传了的照用传的、不拿来比）。
+           真要往这车里写新行才看（上面核过、真要写的至少一票），放在补拦、扣货、改派复核、逐票核过以后（两家审查第 23 轮：要加的都已经在这车上、一行不写的用不着抄；
+           被补拦挡下的先说补拦那句；运单自己派不了的先说运单那句）。
+           要抄的那几样，这张派送单上的每一行都得是同一个值才抄 —— 签收了的也算（第 23 轮 Codex 第 1 条：只看还在派送的，资料对的那一行一签收，
+           剩下几行的旧资料就「一致」了、照抄旧的）；这时候再读一遍（第 23 轮 Codex 第 2 条：锁运单那一下刚并进来的一行，上面「还能不能加」那一份里没有）。
+           空也算一个值（拆派仓转交那一趟会把司机车牌清空），首尾空白不算。
+           第 21 轮 Codex 第 1 条：原来锁前就从随便一行抄 —— 等锁那一下拆派仓换了 / 补齐了司机，新加的写旧司机；
+           第 22 轮改成「锁住的在途行里最近改过的那一行」也不对（第 22 轮 Codex 第 1～3 条 / dsh 建议 1）：派送单行的更新时间不是司机资料的版本号 ——
+           撤销误签收只改状态也会刷新更新时间、拆派仓并车只改司机车牌不改派送日期、没勾的票等锁时被并进目标车（没锁住）带着新司机。
+           现在不猜：对不上是没锁住的行带来的（等锁那一下刚加进来 / 刚并进来）→ 刚刚有变化，请员工刷新再追加；
+           锁住的那几行自己就对不上（这车几票的资料本来不一样）→ 说清是哪几样，一行不写，请员工新建一个派送单、把司机资料填上；
+           勾的票里有已经在这张单上的，一并说出来、叫员工另建时别再勾上（第 23 轮 Codex 建议 3：签收过的再勾上新建，就是再派一趟），放在话的最前面（第 24 轮可不改 8）。
+           线上 1-1 只读核过（签收了的也算）：一车里各行这四样对不上的，在途 33 张、历史 1738 张都是 0 张。⚠️ 话里不能有「派送中」三个字（老页面会当成改派） */
+        if (existingDeliveryNo && toDispatch.length > 0) {
+          const CREW = [["driverName", "司机"], ["licensePlate", "车牌"], ["phoneNumber", "电话"], ["deliveryDate", "派送日期"]] as const;
+          type CrewKey = (typeof CREW)[number][0];
+          const given: Record<CrewKey, string> = { driverName, licensePlate, phoneNumber, deliveryDate };
+          const crewRows = await tx.adminLastmileOrder.findMany({
+            where: { deliveryNo: existingDeliveryNo, companyId: auth.companyId },
+            select: { id: true, driverName: true, licensePlate: true, phoneNumber: true, deliveryDate: true },
+            orderBy: { id: "asc" },
           });
-          if (busy) {
-            // 新出现的冲突行没有预先锁定；此时不倒过来拿派送单锁，整车回滚后重新确认。
-            // 话里写对外显示的号（2026-12-30 第二批）；⚠️「派送中」三个字不能动：前端见到 409 + 这三个字才弹改派确认框
-            const shown = await displayNosForMessage(tx, auth.companyId, [ownShipment]);
-            throw new LastmileConflictError(
-              `运单 ${displayNoOr(shown, ownShipment.trackingNo)} 正在 ${busy.deliveryNo} 派送中，派送信息已变化，请重新确认改派。`,
-              "DELIVERING",
-            );
+          const crewOf = (row: (typeof crewRows)[number], key: CrewKey) => (row[key] ?? "").trim();
+          const toCopy = CREW.filter(([key]) => !given[key]);
+          const mixed = (list: typeof crewRows) => toCopy.filter(([key]) => new Set(list.map((row) => crewOf(row, key))).size > 1);
+          if (mixed(crewRows).length > 0) {
+            const own = mixed(crewRows.filter((row) => lockedRowSet.has(row.id)));
+            if (own.length === 0) throw new LastmileConflictError(changedMsg);
+            const hereIds = orderedIds.filter((id) => alreadyHere.has(id));
+            const hereRows = hereIds.length === 0 ? [] : await tx.shipment.findMany({
+              where: { id: { in: hereIds }, companyId: auth.companyId },
+              select: { id: true, trackingNo: true, parentTrackingNo: true },
+              orderBy: { trackingNo: "asc" },
+            });
+            // 话里写对外显示的号（跟列表上一样）；接下来就是报错回滚，在事务里多查一句没关系
+            const shown = await displayNosForMessage(tx, auth.companyId, hereRows);
+            const labels = own.map(([, label]) => label).join("、");
+            const hereNos = hereRows.map((row) => displayNoOr(shown, row.trackingNo)).join("、");
+            /* 有已经在这张单上的：先说「没加」和「这几张别再勾上」，再说为什么（第 24 轮 Codex 可不改 8 / 老板 1-1「继续补」：
+               这句走 2.2 秒的提示，原来「别再勾上」放在最后，员工多半只看到「请新建一个派送单」，照原样勾着去新建 —— 签收过的就再派一趟） */
+            throw new LastmileConflictError(hereRows.length === 0
+              ? `派送单 ${existingDeliveryNo} 里几票的${labels}不一样，不知道新加的这票该跟哪一个，这一车都没有加。请新建一个派送单，把司机资料填上`
+              : `派送单 ${existingDeliveryNo} 这一车都没有加。勾的运单里 ${hereNos} 已经在这张派送单上了，另建派送单时别把它们再勾上。` +
+                `这张派送单里几票的${labels}不一样，不知道新加的这票该跟哪一个，请新建一个派送单，把司机资料填上`);
           }
+          // 都一样：照抄（锁住的那几行里取一行，跟哪一行抄都一样）
+          if (!driverName) driverName = crewOf(lockedTruckRows[0], "driverName");
+          if (!licensePlate) licensePlate = crewOf(lockedTruckRows[0], "licensePlate");
+          if (!phoneNumber) phoneNumber = crewOf(lockedTruckRows[0], "phoneNumber");
+          if (!deliveryDate) deliveryDate = crewOf(lockedTruckRows[0], "deliveryDate");
+        }
+        // 2026-08-06：出车这条轨迹带上司机姓名和电话，客户看到的是
+        // 「司机【张三 - 0993176818】正在为您派送，请注意查收」。
+        // ⚠️ 司机信息不是必填 —— 没填就退回原来的写法，别弄出「司机【】」这种东西。
+        // ⚠️ 要在上面抄完这车现在的司机资料以后再拼（第 21 轮 Codex 第 1 条：原来在事务外拼，追加的写的是等锁以前的司机）
+        const driverLabel = [driverName, phoneNumber].filter(Boolean).join(" - ");
+        const departRemark = driverLabel
+          ? `司机【${driverLabel}】正在为您派送，请注意查收`
+          : `正在为您派送，请注意查收（${deliveryNo}）`;
+        // 第二遍：上面核过的那几票真写
+        for (const ownShipment of toDispatch) {
+          const sid = ownShipment.id;
+          // 要挪的就是上面锁完以后核过的那几行（员工确认过、锁住了、车号没变）；原来那几行签收了 / 删掉了的就不在里头，照常再派一趟
+          const toMove = deliveringNow.filter((row) => row.shipmentId === sid);
           for (const old of toMove) {
             await tx.adminLastmileOrder.delete({ where: { id: old.id } });
           }
@@ -1162,7 +1302,11 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       // NOT_FOUND/VALIDATION_ERROR/INTERNAL_ERROR），别顺手写 "CONFLICT" ——
       // 项目里已经有两处那么写、常年挂在 tsc 基线错误里了，不要再添一处
       if (e instanceof LastmileConflictError) {
-        fail(res, 409, "VALIDATION_ERROR", e.message, { reason: e.reason });
+        fail(res, 409, "VALIDATION_ERROR", e.message, {
+          reason: e.reason,
+          ...(e.blockedShipmentIds ? { blockedShipmentIds: e.blockedShipmentIds } : {}),
+          ...(e.delivering ? { delivering: e.delivering } : {}),
+        });
         return;
       }
       if (e?.code === "P2002") {
@@ -1259,6 +1403,11 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
        */
       if (alreadySigned && body.status === "DELIVERING") {
         throw new LastmileConflictError("这张派送单已经签收，不能改回派送中。要再派一趟请重新建一张派送单。");
+      }
+      /* 别的状态也不许改成派送中（2026-12-31 两家审查第 17 轮 Codex 建议 5）：派送单行只有「派送中」「已签收」两种（线上 12-31 只读核过：派送中 74、已签收 3630，没有别的），
+         这句只防历史上万一留下的怪状态 —— 改成派送中这条路不锁运单，建派送单锁完运单以后那一遍就挡不住它。撤销误签收走 /admin/lastmile/unsign */
+      if (body.status === "DELIVERING" && fresh.status !== "DELIVERING") {
+        throw new LastmileConflictError(`这张派送单现在的状态是「${fresh.status}」，不能直接改成派送中。要再派一趟请重新建一张派送单。`);
       }
       /* 签收必须带照片（2026-10-23 安全审查 S3）：页面上不选照片点不了签收，后端原来不查，直接调接口不传照片也能签成。
          按锁后的状态判断（CLAUDE.md 第 28 条）：从没签收 → 签收，这一次必须带；撤销误签收后再签也算这一种（照片保留，但要重拍覆盖）。
@@ -1481,7 +1630,7 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
       await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${row.shipmentId} FOR UPDATE`;
       const ship = await tx.shipment.findUnique({
         where: { id: row.shipmentId },
-        select: { id: true, currentStatus: true, parentTrackingNo: true },
+        select: { id: true, trackingNo: true, currentStatus: true, parentTrackingNo: true, packageCount: true },
       });
       // 只在「还在派送中」时退回。已经签收的不动 —— 货都签收了，不该因为删一张单就变回没送。
       if (!ship || ship.currentStatus !== "outForDelivery") return { deleted: true, reverted: false };
@@ -1498,6 +1647,30 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
         select: { deliveryNo: true },
       });
       if (stillOut) return { deleted: true, reverted: false, stillIn: stillOut.deliveryNo };
+
+      /**
+       * ⚠️ 原单自己 0 件、货都在子单上，子单都已经派出去了或签收了（2026-12-31 两家审查第 15 轮 Codex 第 1 条 / dsh 第 1 条）。
+       *
+       * 这种原单的状态是按子单算的（syncParentStatusFromChildren：跟着走得最慢的子单），不是按原单自己的派送单。
+       * 下面那两条是给「货跟着这张派送单走」的运单写的：原单上没有别的派送单了，就退回「已到仓」、轨迹写「删除派送单，退回已到仓」。
+       * 线上那票真分柜（原单 0 件、原单上多开过一张已签收的派送单，两张子单各自也派过）12-31 放行再派以后：
+       * 子单再派一趟 → 原单跟着变「派送中」；这时删原单上那张旧的已签收派送单，原单会被写成「已到泰国仓」、客户轨迹多一条退仓，可子单还在路上。
+       * 现在：子单（退回、取消的不算）都在派送中或已签收 → 原单照子单重新算一遍（跟子单一动、原单跟着变是同一个函数），不退仓、不写轨迹。
+       * 子单还有在仓里的（那 10 票那种：货跟着原单那张走了、子单从没派过）照旧走下面，不拿子单的状态去改原单（9-17 定的不自动修原单状态）。
+       * 锁：派送单行 → 这张原单（上面锁过）；子单只读不锁（子单状态一动，那条路要同步原单、得先等这把原单锁）。
+       * syncParentStatusFromChildren 里再锁一次原单，同一事务重锁不要紧。
+       */
+      if (!ship.parentTrackingNo && (ship.packageCount ?? 0) === 0) {
+        const kids = await tx.shipment.findMany({
+          where: { parentTrackingNo: ship.trackingNo, companyId: auth.companyId },
+          select: { currentStatus: true },
+        });
+        const live = kids.map((kid) => kid.currentStatus).filter((status) => status !== "returned" && status !== "cancelled");
+        if (live.length > 0 && live.every((status) => status === "outForDelivery" || status === "delivered")) {
+          const followed = await syncParentStatusFromChildren(tx, ship.trackingNo, auth.companyId);
+          return { deleted: true, reverted: false, followsKids: followed ?? ship.currentStatus };
+        }
+      }
 
       /**
        * ⚠️ 这票货可能**已经在另一张派送单里签收过了**（2026-09-11 补）。
@@ -1567,7 +1740,9 @@ export function registerAdminOpsRoutes(app: MinimalHttpApp): void {
         ? `已删除。这票货还在派送单 ${(result as any).stillIn} 里派送中，所以运单状态保持「派送中」。`
         : (result as any).signedIn
           ? `已删除。这票货在派送单 ${(result as any).signedIn} 里已经签收，所以运单保持「已签收」，没有退回「已到仓」。`
-          : undefined,
+          : (result as any).followsKids
+            ? `已删除。这票货的货都在子单上，子单都已经派出去了或签收了，原单状态跟着子单（现在是「${(result as any).followsKids === "delivered" ? "已签收" : "派送中"}」），没有退回「已到仓」。`
+            : undefined,
     });
   });
 

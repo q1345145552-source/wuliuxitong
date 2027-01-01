@@ -59,7 +59,9 @@ async function test(label: string, fn: () => Promise<void>): Promise<void> {
     console.log(`  ✅ ${label}`);
   } catch (e) {
     failures++;
-    console.log(`  ❌ ${label}\n     ${e instanceof Error ? e.message.split("\n").slice(0, 12).join("\n     ") : String(e)}`);
+    // 第一行带上错误类型（AssertionError [ERR_ASSERTION] / TypeError…）：分得清是断言红还是程序崩了（2027-01-01 补拦后续第 24 轮：变异脚本按这个认）
+    const kind = e instanceof Error ? `${e.name}${(e as { code?: unknown }).code ? ` [${String((e as { code?: unknown }).code)}]` : ""}: ` : "";
+    console.log(`  ❌ ${label}\n     ${kind}${e instanceof Error ? e.message.split("\n").slice(0, 12).join("\n     ") : String(e)}`);
   }
 }
 
@@ -446,7 +448,8 @@ async function main(): Promise<void> {
       await db.shipment.update({ where: { trackingNo: "ZZF2H00A1" }, data: { currentStatus: "outForDelivery" } });
       await db.adminLastmileOrder.create({ data: { id: `${P}lm_old`, companyId: CO, deliveryNo: "WDZZF2H01", shipmentId: `${P}s_a1`, carrierName: "自营", driverName: "旧司机", licensePlate: "", phoneNumber: "", deliveryDate: "", externalTrackingNo: "", status: "DELIVERING" } });
       const ids = [`${P}s_a1`];
-      const r = await staff("POST", "/admin/lastmile/orders", { shipmentIds: ids, driverName: "新司机ZZ", licensePlate: "2กข", phoneNumber: "0822222222", moveFromDelivering: true });
+      // 确认改派要带上确认的是哪几行（派送单行 id + 哪票货 + 哪张派送单；2026-12-31 两家审查第 15、16 轮：只交「挪」的是老页面，后台叫刷新）
+      const r = await staff("POST", "/admin/lastmile/orders", { shipmentIds: ids, driverName: "新司机ZZ", licensePlate: "2กข", phoneNumber: "0822222222", moveFromDelivering: true, confirmedMoves: [{ id: `${P}lm_old`, shipmentId: `${P}s_a1`, deliveryNo: "WDZZF2H01" }] });
       assert.equal(r.status, 200, r.text);
       assert.equal(r.body.data.moved, 1);
       await db.adminLastmileOrder.deleteMany({ where: { companyId: CO, shipmentId: `${P}s_a1` } });
@@ -467,6 +470,30 @@ async function main(): Promise<void> {
       assert.equal(r.status, 409, r.text);
       assert.equal(await statusOf("ZZF2H00A1"), "delivered");
       await db.shipment.update({ where: { trackingNo: "ZZF2H00A1" }, data: { currentStatus: "inWarehouseTH" } });
+    });
+
+    await test("D7 往司机资料对不上的车上追加被扣的 A1：先说扣货那句（原因码 HOLD），不说司机资料（2027-01-01 补拦后续第 24 轮：司机资料那一道在扣货后面，第 23 轮 dsh 建议 1 / Codex 建议 6）", async () => {
+      /* 目标车上原有的两票用这一项自己的运单、状态配成「派送中」（第 24 轮 Codex 可不改 7：原来借 B2、C1 —— C1 前面 D4 已经出过车，
+         又被塞进第二张在途派送单；B2 还在泰国仓却有在途派送行，数据本身对不上）。客户是正常的丙，不在扣货名单上 */
+      const d7Ships = [[`${P}s_d7a`, "ZZF2H00D7A"], [`${P}s_d7b`, "ZZF2H00D7B"]];
+      for (const [sid, no] of d7Ships) {
+        await db.shipment.create({ data: { id: sid, companyId: CO, orderId: `${P}o_c1`, trackingNo: no, currentStatus: "outForDelivery", warehouseId: "wh", volumeM3: 1, weightKg: 10, packageCount: 2, transportMode: "sea" } });
+      }
+      for (const [id, sid, name] of [[`${P}lm_d7a`, `${P}s_d7a`, "甲ZZ"], [`${P}lm_d7b`, `${P}s_d7b`, "乙ZZ"]]) {
+        await db.adminLastmileOrder.create({ data: { id, companyId: CO, deliveryNo: "WDZZF2H07", shipmentId: sid, carrierName: "自营", driverName: name, licensePlate: "", phoneNumber: "", deliveryDate: "", externalTrackingNo: "", status: "DELIVERING" } });
+      }
+      try {
+        const r = await staff("POST", "/admin/lastmile/orders", { shipmentIds: [`${P}s_a1`], deliveryNo: "WDZZF2H07" });
+        assert.equal(r.status, 409, r.text);
+        assert.equal(r.body.data?.reason, "HOLD", r.text);
+        assertHoldMessage(r.body.message, [A]);
+        assert.ok(!r.body.message.includes("司机"), r.body.message);
+        assert.equal(await db.adminLastmileOrder.count({ where: { companyId: CO, deliveryNo: "WDZZF2H07" } }), 2, "一行没加");
+        assert.equal(await statusOf("ZZF2H00A1"), "inWarehouseTH");
+      } finally {
+        await db.adminLastmileOrder.deleteMany({ where: { companyId: CO, deliveryNo: "WDZZF2H07" } });
+        await db.shipment.deleteMany({ where: { id: { in: d7Ships.map(([sid]) => sid) } } });
+      }
     });
 
     console.log("\n【入口 3：往「预约派送」的柜子加货 —— 被扣的不装】");

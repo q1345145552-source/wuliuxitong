@@ -2550,6 +2550,9 @@ export default function AdminHomePage() {
           <LastmileDispatchWorkspace
             /* 撤销误签收只开给管理端（2026-09-11） */
             canUnsign
+            /* 在不在屏上（2026-12-31 两家审查第 16 轮：这一块是外面 display:none 藏的，原来不传，工作台以为一直在屏上 ——
+               管理员建单请求在路上切到别的菜单，被挡那句话留在藏起来的那块里、右上角也不弹）。员工端一样传 */
+            visible={activeSection === "lastmile"}
             id="admin-lastmile-dispatch"
             surface="embedded"
             showHeading={false}

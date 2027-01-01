@@ -126,6 +126,8 @@ function workspace(opts: { shipments?: Row[]; orders?: Row[]; answers?: boolean[
   const confirms: string[] = []; const toasts: string[] = []; const tracks: Row[] = []; const requests: Array<{ url: string; method: string; body: any }> = [];
   /** 页面叫了几次「重拉可派送运单」 */
   let loads = 0;
+  /** 页面叫了几次「重拉派送单列表」 */
+  let orderLoads = 0;
   const answers = [...(opts.answers ?? [])]; const replies = [...(opts.replies ?? [])];
   const same = (a?: any[], b?: any[]) => !!a && !!b && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
   const react = {
@@ -139,7 +141,7 @@ function workspace(opts: { shipments?: Row[]; orders?: Row[]; answers?: boolean[
     useEffect(fn: () => any, deps?: any[]) {
       const i = cursor++; const rec = slots[i];
       if (rec && deps && same(rec.deps, deps)) return;
-      slots[i] = { deps, cleanup: rec?.cleanup };
+      slots[i] = { deps, cleanup: rec?.cleanup, effect: true };
       queued.push(() => { const r = slots[i]; if (typeof r.cleanup === "function") r.cleanup(); r.cleanup = fn(); });
     },
   };
@@ -179,13 +181,16 @@ function workspace(opts: { shipments?: Row[]; orders?: Row[]; answers?: boolean[
   let props: Row = { lmOrderList: opts.orders ?? [], lmShipments: opts.shipments ?? [], onToast: (s: string) => toasts.push(s),
     // loadSetsLoading：跟真的父页面一样，一叫重拉就把「在拉」打开（下一次画页面生效；Codex 审查第 7 轮第 9 条）
     // reloadTo：重拉一叫就回来了（下一次画页面就是这份）
-    onReloadOrders: () => {}, onLoadShipments: () => { loads += 1; if (opts.loadSetsLoading) props = { ...props, shipmentsLoading: true }; if (opts.reloadTo) props = { ...props, ...opts.reloadTo }; },
+    onReloadOrders: () => { orderLoads += 1; }, onLoadShipments: () => { loads += 1; if (opts.loadSetsLoading) props = { ...props, shipmentsLoading: true }; if (opts.reloadTo) props = { ...props, ...opts.reloadTo }; },
     canUnsign: opts.canUnsign === true, shipmentsLoading: opts.loading === true };
   let tree: any = null;
   /** 画了、还没跑的 effect（renderOnly 留下的）：下次 flush 先补跑 */
   let deferred: Array<() => void> = [];
+  /** 卸掉了（整柜那一页切页签会卸）：effect 的收尾都跑过，以后不再画 */
+  let unmounted = false;
   /** 画一遍、跑 effect；状态变了就再画，直到不变（React 也是这样收敛的） */
   const flush = () => {
+    if (unmounted) return tree;
     const late = deferred; deferred = []; late.forEach((e) => e());
     let n = 0;
     do {
@@ -206,6 +211,9 @@ function workspace(opts: { shipments?: Row[]; orders?: Row[]; answers?: boolean[
   return {
     confirms, toasts, tracks, requests, nodes: all, text: () => text(tree), node: (t: any) => text(t), button, settle, flush, submitButton,
     loads: () => loads,
+    orderLoads: () => orderLoads,
+    /** 卸掉工作台：跑每个 effect 的收尾，以后不再画（真 React 卸掉以后改状态也不画） */
+    unmount() { unmounted = true; for (const r of slots) if (r?.effect && typeof r.cleanup === "function") r.cleanup(); },
     /** 「本趟已选 N 票运单」里的 N（勾着、但这份列表里没有的那几张也算） */
     selectedCount() {
       const sum = all().find((n) => String(n.props?.className ?? "") === "lastmile-create-summary"); assert.ok(sum, "已选几票");
@@ -249,9 +257,15 @@ function workspace(opts: { shipments?: Row[]; orders?: Row[]; answers?: boolean[
 
 /* ─────────── 扣货名单面板真组件：同一套真 hooks 运行时（Codex 审查第 2 轮：原来只靠源码正则和纯函数，
    把显示号缓存整个关掉也照样全绿）。只换 I/O：拉名单、重新核对按顺序吐预备好的回话；定时器只记下不跑，tick() 手动轮一次 ─────────── */
-function holdPanel(opts: { statuses: Array<Row | Promise<Row>>; rechecks?: Array<Row | Promise<Row>> }) {
+function holdPanel(opts: { statuses: Array<Row | Promise<Row>>; rechecks?: Array<Row | Promise<Row>>; refreshes?: Array<Row | Promise<Row>>; role?: string }) {
   let cursor = 0; const slots: any[] = []; let queued: Array<() => void> = []; let dirty = false;
-  const statuses = [...opts.statuses]; const rechecks = [...(opts.rechecks ?? [])]; const asked: string[] = []; const timers: Array<() => void> = [];
+  const statuses = [...opts.statuses]; const rechecks = [...(opts.rechecks ?? [])]; const refreshes = [...(opts.refreshes ?? [])]; const asked: string[] = []; const timers: Array<() => void> = [];
+  /** 现在还活着的轮询（clearInterval 真删，第 18 轮 Codex 建议 4：原来只数排过几次，卸掉时不清定时器也照不出来） */
+  const active = new Map<number, () => void>();
+  /** 拉过几次名单 */
+  let fetched = 0;
+  /** 「立即更新名单」发过几次 */
+  let refreshed = 0;
   const same = (a?: any[], b?: any[]) => !!a && !!b && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
   const memo = (fn: () => any, deps?: any[]) => { const i = cursor++; const rec = slots[i]; if (rec && deps && same(rec.deps, deps)) return rec.v; const v = fn(); slots[i] = { v, deps }; return v; };
   const react = {
@@ -265,13 +279,13 @@ function holdPanel(opts: { statuses: Array<Row | Promise<Row>>; rechecks?: Array
     useEffect(fn: () => any, deps?: any[]) {
       const i = cursor++; const rec = slots[i];
       if (rec && deps && same(rec.deps, deps)) return;
-      slots[i] = { deps, cleanup: rec?.cleanup };
+      slots[i] = { deps, cleanup: rec?.cleanup, effect: true };
       queued.push(() => { const r = slots[i]; if (typeof r.cleanup === "function") r.cleanup(); r.cleanup = fn(); });
     },
   };
   const jsx = (type: any, props: any, key?: any) => ({ type, props: props ?? {}, key });
   const ctx = vm.createContext({ console, Error, Set, Map, Date, JSON, Promise,
-    window: { setInterval: (fn: () => void) => { timers.push(fn); return timers.length; }, clearInterval() {}, setTimeout: () => 0, addEventListener() {}, removeEventListener() {} },
+    window: { setInterval: (fn: () => void) => { timers.push(fn); active.set(timers.length, fn); return timers.length; }, clearInterval: (id: number) => { active.delete(id); }, setTimeout: () => 0, addEventListener() {}, removeEventListener() {} },
     document: { visibilityState: "visible" } });
   const dir = path.resolve(ROOT, "apps/web/src/components/finance2");
   function load(file: string): any {
@@ -280,13 +294,13 @@ function holdPanel(opts: { statuses: Array<Row | Promise<Row>>; rechecks?: Array
     vm.runInContext(`(function(require,module,exports){${code}\n})`, ctx, { filename: file })((name: string) => {
       if (name === "react") return react;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
-      if (name.endsWith("auth/auth-session")) return { getOptionalSession: () => ({ role: "staff" }) };
+      if (name.endsWith("auth/auth-session")) return { getOptionalSession: () => ({ role: opts.role ?? "staff" }) };
       if (name === "./hold-results") return load(path.resolve(dir, "hold-results.ts"));
       if (name.endsWith("services/finance2-holds-api")) return {
         FINANCE2_HOLD_EVENT: "finance2-hold-blocked",
-        fetchFinance2HoldStatus: async () => { const next = statuses.shift(); assert.ok(next, "没想到会再拉一次名单"); return next; },
+        fetchFinance2HoldStatus: async () => { fetched += 1; const next = statuses.shift(); assert.ok(next, "没想到会再拉一次名单"); return next; },
         recheckFinance2Hold: async (no: string) => { asked.push(no); const next = rechecks.shift(); assert.ok(next, `没想到会核对 ${no}`); return next; },
-        refreshFinance2HoldList: async () => { throw Error("没想到会更新名单"); },
+        refreshFinance2HoldList: async () => { refreshed += 1; const next = await refreshes.shift(); assert.ok(next, "没想到会更新名单"); if (next.fail) throw Error(String(next.fail)); return next; },
         fetchFinance2ObserveLog: async () => { throw Error("没想到会拉试运行记录"); },
       };
       throw Error(`没备桩的 import：${name}`);
@@ -306,9 +320,20 @@ function holdPanel(opts: { statuses: Array<Row | Promise<Row>>; rechecks?: Array
   flush();
   const nodes = (t: any): any[] => Array.isArray(t) ? t.flatMap(nodes) : t && typeof t === "object" ? [t, ...nodes(t.props?.children)] : [];
   const text = (t: any): string => Array.isArray(t) ? t.map(text).join("") : t && typeof t === "object" ? text(t.props?.children) : t == null || typeof t === "boolean" ? "" : String(t);
-  const settle = async () => { for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r)); flush(); };
+  /** 卸掉了：effect 的收尾都跑过，以后不再画 */
+  let gone = false;
+  const settle = async () => { for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r)); if (!gone) flush(); };
   return {
     asked, settle, text: () => text(tree),
+    /** 卸掉面板（员工端、管理员端切到别的菜单，尾端派送整块不画，这一块跟着卸） */
+    unmount() { gone = true; for (const r of slots) if (r?.effect && typeof r.cleanup === "function") r.cleanup(); },
+    /** 一共排过几次轮询 */
+    timerCount: () => timers.length,
+    /** 现在还活着的轮询有几个 */
+    activeTimers: () => active.size,
+    refreshCount: () => refreshed,
+    /** 拉过几次名单（拉多了夹具会抛「没想到会再拉一次名单」，可那一下在面板里被接住了，只能数） */
+    fetchCount: () => fetched,
     button(pattern: RegExp) { const node = nodes(tree).find((n) => n.type === "button" && pattern.test(text(n))); assert.ok(node, `找不到按钮 ${pattern}`); return node; },
     /** 同名按钮里最后一个（手输框旁边那个「重新核对」在名单那几行后面） */
     lastButton(pattern: RegExp) { const found = nodes(tree).filter((n) => n.type === "button" && pattern.test(text(n))); assert.ok(found.length > 0, `找不到按钮 ${pattern}`); return found[found.length - 1]; },
@@ -2287,6 +2312,370 @@ async function main(): Promise<void> {
     await ui.settle();
     assert.match(ui.toasts[ui.toasts.length - 1], /^WD000014 已创建（1票运单）/);
   });
+  /* 被「原单上已经开过派送单」那道拦挡下（后台回话带 blockedShipmentIds）：那句话留在建单按钮下面（2026-12-31 老板「改」：原来 2.2 秒的提示还没看完就收了） */
+  const BLOCKED_X = "这票货的原单上已经开过派送单，货可能已经跟着那张派送单送出去了，这一车都没有建：X（派送单 WD000009 已签收，开在原单上）。请先核对货是不是已经送到了：送到了的别再派，从这一车里去掉后再建。";
+  const blockedReply = (ids: unknown[] = ["x1"]) => ({ status: 409, message: BLOCKED_X, data: { reason: "CONFLICT", blockedShipmentIds: ids } });
+  await check("B45 被「原单上已经开过派送单」挡下：那句话不走提示（2.2 秒就收），留在建单按钮下面、页面怎么重画都在；不弹改派、照旧重拉列表；去掉别的不收，被挡的那张去掉了才收；再点建先收、又被挡又出来；点「知道了」收、勾选不动；建成了没有（2026-12-31 老板「改」）", async () => {
+    const list = [opt("x1", "X-1", "X", "X"), opt("n", "N", "N")];
+    const ui = workspace({ shipments: list, replies: [blockedReply(), blockedReply(), { status: 200, data: { deliveryNo: "WD000015", count: 1, moved: 0, skipped: [] } }] });
+    await ui.openCreate();
+    ui.paste("X, N");
+    assert.deepEqual(ui.checked(), ["X", "N"]);
+    await ui.submitButton().props.onClick(); await ui.settle();
+    assert.equal(ui.requests.length, 1);
+    assert.ok(!ui.toasts.includes(BLOCKED_X), "不走 2.2 秒的提示");
+    assert.equal(ui.alert("error"), `${BLOCKED_X}知道了`, "留在建单按钮下面");
+    const note = ui.nodes().find((n) => n.props?.role === "alert");
+    assert.ok(note && ui.node(note).startsWith(BLOCKED_X), "读屏软件会念（role=alert）");
+    assert.equal(ui.confirms.length, 0, "不是改派：不弹确认框");
+    assert.equal(ui.loads(), 1, "没建成：照旧重拉可派送运单");
+    ui.setProps({ lmShipments: [...list] }); ui.flush(); ui.flush();
+    assert.equal(ui.alert("error"), `${BLOCKED_X}知道了`, "列表拉回来、页面重画：还在");
+    assert.deepEqual(ui.checked(), ["X", "N"], "勾选不动");
+    ui.toggle("N");
+    assert.equal(ui.alert("error"), `${BLOCKED_X}知道了`, "去掉的不是被挡的那张：不收");
+    ui.toggle("X");
+    assert.equal(ui.alert("error"), "", "被挡的那张去掉了：收");
+    ui.toggle("X");
+    assert.equal(ui.alert("error"), "", "又勾回来：不会自己冒出来（要再点建）");
+    // 再点建：先收掉上一次的；又被挡，又出来
+    let release!: (reply: Row) => void;
+    const ui2 = workspace({ shipments: list, replies: [blockedReply(), new Promise<Row>((resolve) => { release = resolve; }), { status: 200, data: { deliveryNo: "WD000016", count: 1, moved: 0, skipped: [] } }] });
+    await ui2.openCreate();
+    ui2.toggle("X");
+    await ui2.submitButton().props.onClick(); await ui2.settle();
+    assert.equal(ui2.alert("error"), `${BLOCKED_X}知道了`);
+    ui2.submitButton().props.onClick(); await ui2.settle();
+    assert.equal(ui2.alert("error"), "", "请求在路上：上一次的先收掉");
+    release(blockedReply()); await ui2.settle();
+    assert.equal(ui2.alert("error"), `${BLOCKED_X}知道了`, "又被挡：又出来");
+    ui2.button(/^知道了$/).props.onClick(); ui2.flush();
+    assert.equal(ui2.alert("error"), "", "点「知道了」：收");
+    assert.deepEqual(ui2.checked(), ["X"], "点「知道了」勾选不动");
+    await ui2.submitButton().props.onClick(); await ui2.settle();
+    assert.equal(ui2.requests.length, 3);
+    assert.match(ui2.toasts[ui2.toasts.length - 1], /^WD000016 已创建（1票运单）/);
+    assert.equal(ui2.alert("error"), "", "建成了：没有");
+    await ui2.openCreate();
+    assert.equal(ui2.alert("error"), "", "建成了、再打开建单那块：也没有（两家审查第 15 轮 Codex 建议 5：原来只在派送任务那块看）");
+    assert.ok(!ui2.toasts.includes(BLOCKED_X), "一次都没走提示");
+  });
+  await check("B46 别的情况照旧弹提示、不留：老后台不带被挡的那几张（只有原因码 / 什么都不带）、带的不是号、被挡的那张等回话这会儿已经不勾了；「清空已选」也收；追加到已有派送单那条路一样留（2026-12-31）", async () => {
+    const list = [opt("x1", "X-1", "X", "X"), opt("n", "N", "N")];
+    for (const data of [{ reason: "CONFLICT" }, undefined, { reason: "CONFLICT", blockedShipmentIds: [7] }, { reason: "CONFLICT", blockedShipmentIds: ["gone"] }, { reason: "CONFLICT", blockedShipmentIds: "x1" }]) {
+      const ui = workspace({ shipments: list, replies: [{ status: 409, message: BLOCKED_X, data }] });
+      await ui.openCreate();
+      ui.toggle("X");
+      await ui.submitButton().props.onClick(); await ui.settle();
+      assert.equal(ui.toasts[ui.toasts.length - 1], BLOCKED_X, `照旧弹提示：${JSON.stringify(data)}`);
+      assert.equal(ui.alert("error"), "", `不留：${JSON.stringify(data)}`);
+      assert.equal(ui.confirms.length, 0);
+    }
+    // 等回话这会儿被挡的那张已经被核掉了（粘原单号整票勾的，列表上它不再是整票）：留着对不上，照旧弹提示
+    let release!: (reply: Row) => void;
+    const flying = workspace({ shipments: list, replies: [new Promise<Row>((resolve) => { release = resolve; })] });
+    await flying.openCreate();
+    flying.paste("X");
+    assert.deepEqual(flying.checked(), ["X"]);
+    flying.submitButton().props.onClick(); await flying.settle();
+    flying.setProps({ lmShipments: [opt("x1", "X-1", "X-1", "X"), opt("n", "N", "N")] });
+    release(blockedReply()); await flying.settle();
+    assert.deepEqual(flying.checked(), [], "核掉了、不勾了");
+    assert.equal(flying.toasts[flying.toasts.length - 1], BLOCKED_X, "照旧弹提示");
+    assert.equal(flying.alert("error"), "", "不留");
+    const cleared = workspace({ shipments: list, replies: [blockedReply(["x1", "n"])] });
+    await cleared.openCreate();
+    cleared.paste("X, N");
+    await cleared.submitButton().props.onClick(); await cleared.settle();
+    assert.equal(cleared.alert("error"), `${BLOCKED_X}知道了`);
+    cleared.toggle("X");
+    assert.equal(cleared.alert("error"), `${BLOCKED_X}知道了`, "被挡的两张还勾着一张：不收");
+    cleared.clearSelected();
+    assert.equal(cleared.alert("error"), "", "清空已选：收");
+    // 追加到已有派送单：同一个建单函数，一样留
+    const app = workspace({ shipments: list, orders: [wd({ status: "DELIVERING", shipmentId: "o1", trackingNo: "O-1", displayTrackingNo: "O-1" })], replies: [blockedReply()] });
+    app.button(/^追加运单$/).props.onClick(); app.flush();
+    app.toggle("X");
+    await app.submitButton().props.onClick(); await app.settle();
+    assert.equal(app.requests[0].body.deliveryNo, "WD000002");
+    assert.equal(app.alert("error"), `${BLOCKED_X}知道了`, "追加也留");
+    assert.ok(!app.toasts.includes(BLOCKED_X));
+  });
+
+  await check("B47 建单请求在路上时员工切走了（两家审查第 15 轮 Codex 第 3 条）：追加的切到「派送任务」→ 被挡那句照旧弹提示（不留在看不到的地方），再点回「创建 WD」追加的草稿清了、也没有那句；新建的切走再切回来也一样弹过提示、回来不再挂一份、勾选不动；整个尾端派送不在屏上（员工端切到别的菜单）也弹提示；一直在建单那块的照旧留（对照）", async () => {
+    const list = [opt("x1", "X-1", "X", "X"), opt("n", "N", "N")];
+    const orders = [wd({ status: "DELIVERING", shipmentId: "o1", trackingNo: "O-1", displayTrackingNo: "O-1" })];
+    const later = () => { let release!: (reply: Row) => void; const reply = new Promise<Row>((resolve) => { release = resolve; }); return { reply, release: (r: Row) => release(r) }; };
+    // 追加：请求在路上 → 切到「派送任务」→ 回话被挡
+    const a = later();
+    const app = workspace({ shipments: list, orders, replies: [a.reply] });
+    app.button(/^追加运单$/).props.onClick(); app.flush();
+    app.toggle("X");
+    app.submitButton().props.onClick(); await app.settle();
+    app.button(/^派送任务/).props.onClick(); app.flush();
+    a.release(blockedReply()); await app.settle();
+    assert.equal(app.toasts[app.toasts.length - 1], BLOCKED_X, "不在建单那块：照旧弹提示（原来什么都没有）");
+    await app.openCreate();
+    assert.deepEqual(app.checked(), [], "点回「创建 WD」：追加的草稿清了");
+    assert.equal(app.alert("error"), "", "也没有那句（已经弹过提示）");
+    assert.equal(app.toasts.filter((t) => t === BLOCKED_X).length, 1, "只弹了一次");
+    // 新建：请求在路上 → 切走 → 回话被挡 → 切回来
+    const b = later();
+    const back = workspace({ shipments: list, replies: [b.reply] });
+    await back.openCreate();
+    back.toggle("X");
+    back.submitButton().props.onClick(); await back.settle();
+    back.button(/^派送任务/).props.onClick(); back.flush();
+    b.release(blockedReply()); await back.settle();
+    assert.equal(back.toasts[back.toasts.length - 1], BLOCKED_X, "不在建单那块：照旧弹提示");
+    await back.openCreate();
+    assert.deepEqual(back.checked(), ["X"], "新建的草稿不清，勾选不动");
+    assert.equal(back.alert("error"), "", "回来不再挂一份（不出两份）");
+    // 整个尾端派送不在屏上（员工端切到别的菜单：visible=false，组件不卸、只是不画）
+    const c = later();
+    const hidden = workspace({ shipments: list, replies: [c.reply] });
+    await hidden.openCreate();
+    hidden.toggle("X");
+    hidden.submitButton().props.onClick(); await hidden.settle();
+    hidden.setProps({ visible: false });
+    c.release(blockedReply()); await hidden.settle();
+    assert.equal(hidden.toasts[hidden.toasts.length - 1], BLOCKED_X, "不在屏上：照旧弹提示");
+    hidden.setProps({ visible: true });
+    assert.equal(hidden.alert("error"), "", "回来不再挂一份");
+    // 整柜那一页切页签会把工作台卸掉：卸掉以后回话被挡 → 照旧弹提示（两家审查第 16 轮建议：原来夹具不会卸，卸掉那条路没人盯）
+    const g = later();
+    const gone = workspace({ shipments: list, replies: [g.reply] });
+    await gone.openCreate();
+    gone.toggle("X");
+    gone.submitButton().props.onClick(); await gone.settle();
+    gone.unmount();
+    g.release(blockedReply()); await gone.settle();
+    assert.equal(gone.toasts[gone.toasts.length - 1], BLOCKED_X, "卸掉了：照旧弹提示");
+    // 三处挂法（两家审查第 16 轮 dsh 第 1 条 / Codex 第 3 条）：员工端、管理员端都把「在不在屏上」传进来（管理员端那一块是外面 display:none 藏的）；整柜那一页切页签直接卸掉
+    const adminSrc = read("apps/web/src/app/admin/page.tsx");
+    const adminAt = adminSrc.indexOf("<LastmileDispatchWorkspace");
+    assert.match(adminSrc.slice(adminAt, adminSrc.indexOf("/>", adminAt)), /visible=\{activeSection === "lastmile"\}/, "管理员端要告诉工作台在不在屏上");
+    assert.match(adminSrc, /<section\n?\s*id="lastmile"[\s\S]{0,200}display: activeSection === "lastmile" \? "block" : "none"/, "管理员端那一块是 display:none 藏的");
+    assert.match(read("apps/web/src/app/staff/page.tsx"), /<StaffLastmile\n\s*visible=\{activeSection === "staff-lastmile"\}/);
+    assert.match(read("apps/web/src/components/fcl/FclContainerWorkbench.tsx"), /\{tab === "lastmile" && \(\n(?:.*\n){0,8}\s*<LastmileDispatchWorkspace/);
+    // 对照：一直在建单那块（追加），照旧留在按钮下面
+    const d = later();
+    const stay = workspace({ shipments: list, orders, replies: [d.reply] });
+    stay.button(/^追加运单$/).props.onClick(); stay.flush();
+    stay.toggle("X");
+    stay.submitButton().props.onClick(); await stay.settle();
+    d.release(blockedReply()); await stay.settle();
+    assert.equal(stay.alert("error"), `${BLOCKED_X}知道了`);
+    assert.ok(!stay.toasts.includes(BLOCKED_X));
+  });
+  await check("B48 再点建、这次在发请求之前就被拦下来（可派送运单还在加载，粘原单号勾的没法确认还是整票）：上一次被挡那句照样先收掉（老板说的「再点建就收」，两家审查第 15 轮 Codex 第 4 条 / dsh 第 4 条）", async () => {
+    const list = [opt("x1", "X-1", "X", "X"), opt("n", "N", "N")];
+    const ui = workspace({ shipments: list, loadSetsLoading: true, replies: [blockedReply()] });
+    await ui.openCreate();
+    ui.paste("X");
+    await ui.submitButton().props.onClick(); await ui.settle();
+    assert.equal(ui.alert("error"), `${BLOCKED_X}知道了`);
+    assert.equal(ui.loads(), 1, "没建成：重拉可派送运单（这会儿「在拉」）");
+    await ui.submitButton().props.onClick(); await ui.settle();
+    assert.equal(ui.requests.length, 1, "发之前就拦下了");
+    assert.equal(ui.toasts[ui.toasts.length - 1], "按原单号勾的 X：可派送运单还在加载，没法确认还是整票，请等列表加载好（或点「重新加载可派送运单」）再建");
+    assert.equal(ui.alert("error"), "", "上一次那句先收掉（原来还挂着）");
+  });
+  await check("B49 那句话的几种组合（两家审查第 15 轮 Codex 建议 5：原来 B45 / B46 照不出这三种改坏）：① 先弹改派、确认了重发才被挡 → 一样留在按钮下面、只确认一次；② 被挡两张、等回话这会儿核掉了一张、另一张还勾着 → 留；③ 留着以后自动重拉撤掉了最后一张被挡的 → 收", async () => {
+    const DELIVERING_N = "下面运单还在别的派送单里派送中：\nN（WD000007）\n请确认改派后重试，未送达的货不要点签收。";
+    const list = [opt("x1", "X-1", "X", "X"), opt("n", "N", "N")];
+    // ①
+    const resend = workspace({ shipments: list, answers: [true], replies: [{ status: 409, message: DELIVERING_N, data: { reason: "DELIVERING", delivering: [{ id: "lmN", shipmentId: "n", deliveryNo: "WD000007" }] } }, blockedReply()] });
+    await resend.openCreate();
+    resend.paste("X, N");
+    await resend.submitButton().props.onClick(); await resend.settle();
+    assert.equal(resend.confirms.length, 1);
+    assert.equal(resend.requests.length, 2);
+    assert.equal(resend.requests[0].body.confirmedMoves, undefined, "第一次没确认改派：不交");
+    assert.deepEqual(resend.requests[1].body.confirmedMoves, [{ id: "lmN", shipmentId: "n", deliveryNo: "WD000007" }], "确认了：交后台列的那一行");
+    assert.equal(resend.alert("error"), `${BLOCKED_X}知道了`, "改派重发后被挡：一样留");
+    assert.ok(!resend.toasts.includes(BLOCKED_X));
+    // ②
+    let release!: (reply: Row) => void;
+    const half = workspace({ shipments: [opt("x1", "X-1", "X", "X"), opt("y1", "Y-1", "Y", "Y"), opt("n", "N", "N")], replies: [new Promise<Row>((resolve) => { release = resolve; })] });
+    await half.openCreate();
+    half.paste("X, Y");
+    assert.deepEqual(half.checked(), ["X", "Y"]);
+    half.submitButton().props.onClick(); await half.settle();
+    half.setProps({ lmShipments: [opt("x1", "X-1", "X-1", "X"), opt("y1", "Y-1", "Y", "Y"), opt("n", "N", "N")] });
+    release(blockedReply(["x1", "y1"])); await half.settle();
+    assert.deepEqual(half.checked(), ["Y"], "X 不再是整票：核掉了");
+    assert.equal(half.alert("error"), `${BLOCKED_X}知道了`, "被挡的两张还勾着一张：留");
+    // ③
+    const gone = workspace({ shipments: list, replies: [blockedReply()] });
+    await gone.openCreate();
+    gone.paste("X");
+    await gone.submitButton().props.onClick(); await gone.settle();
+    assert.equal(gone.alert("error"), `${BLOCKED_X}知道了`);
+    gone.setProps({ lmShipments: [opt("x1", "X-1", "X-1", "X"), opt("n", "N", "N")] });
+    assert.deepEqual(gone.checked(), [], "自动重拉：X 不再是整票，撤掉了");
+    assert.equal(gone.alert("error"), "", "被挡的最后一张没了：收");
+  });
+  await check("B50 确认改派交的是确认框里列的那几行（两家审查第 15 轮 Codex 第 2 条；第 16 轮第 2 条、建议 7）：页面自己看出来要改派 → 交它列的那一行（带派送单行 id）；后台说又变了（带现在的全部）→ 再确认一次、整份换掉上一次的（不合在一起交）；第二次不确认就不发；回话回来时员工不在建单那块 → 不弹改派确认、不重发", async () => {
+    const list = [opt("x1", "X-1", "X", "X"), opt("n", "N", "N")];
+    const orders = [wd({ id: "lmN", status: "DELIVERING", shipmentId: "n", trackingNo: "N", displayTrackingNo: "N", deliveryNo: "WD000007" })];
+    const CHANGED = "确认改派以后，派送信息又变了（可能有人同时在派这几票），请重新确认。\n下面运单还在别的派送单里派送中：\nN（WD000007）\nX（WD000008）\n请确认改派后重试，未送达的货不要点签收。";
+    const changed = { status: 409, message: CHANGED, data: { reason: "DELIVERING", delivering: [{ id: "lmN", shipmentId: "n", deliveryNo: "WD000007" }, { id: "lmX", shipmentId: "x1", deliveryNo: "WD000008" }] } };
+    const ui = workspace({ shipments: list, orders, answers: [true, true], replies: [changed, { status: 200, data: { deliveryNo: "WD000020", count: 2, moved: 2, skipped: [] } }] });
+    await ui.openCreate();
+    ui.toggle("X"); ui.toggle("N");
+    await ui.submitButton().props.onClick(); await ui.settle();
+    assert.equal(ui.confirms.length, 2);
+    assert.match(ui.confirms[0], /N（WD000007）/);
+    assert.ok(ui.confirms[1].startsWith(CHANGED), "第二次确认框就是后台那句");
+    assert.equal(ui.requests[0].body.moveFromDelivering, true);
+    assert.deepEqual(ui.requests[0].body.confirmedMoves, [{ id: "lmN", shipmentId: "n", deliveryNo: "WD000007" }], "页面自己看出来的：交确认框里那一行");
+    assert.deepEqual(ui.requests[1].body.confirmedMoves, [{ id: "lmN", shipmentId: "n", deliveryNo: "WD000007" }, { id: "lmX", shipmentId: "x1", deliveryNo: "WD000008" }], "再确认一次：交后台这次列的全部");
+    assert.match(ui.toasts[ui.toasts.length - 1], /^WD000020 已创建（2票运单）；改派 2 票/);
+    const no = workspace({ shipments: list, orders, answers: [true, false], replies: [changed] });
+    await no.openCreate();
+    no.toggle("X"); no.toggle("N");
+    await no.submitButton().props.onClick(); await no.settle();
+    assert.equal(no.requests.length, 1, "第二次不确认：不发");
+    assert.deepEqual(no.checked(), ["X", "N"], "勾选不动");
+    // 整份换掉、不合在一起交：第一次确认的是 N 在 WD000007 那一行，后台说现在 N 在 WD000009（另一行）→ 第二次只交这一行
+    const moved = { status: 409, message: "确认改派以后，派送信息又变了（可能有人同时在派这几票），请重新确认。\n下面运单还在别的派送单里派送中：\nN（WD000009）\n请确认改派后重试，未送达的货不要点签收。",
+      data: { reason: "DELIVERING", delivering: [{ id: "lmN2", shipmentId: "n", deliveryNo: "WD000009" }] } };
+    const swap = workspace({ shipments: list, orders, answers: [true, true], replies: [moved, { status: 200, data: { deliveryNo: "WD000021", count: 1, moved: 1, skipped: [] } }] });
+    await swap.openCreate();
+    swap.toggle("N");
+    await swap.submitButton().props.onClick(); await swap.settle();
+    assert.deepEqual(swap.requests[1].body.confirmedMoves, [{ id: "lmN2", shipmentId: "n", deliveryNo: "WD000009" }], "第一次确认的那一行不再交（原来两次合在一起交，那行早没了、同一票又被加回 WD000007 也照样算数）");
+    // 回话回来时员工已经切到「派送任务」：不弹改派确认、不重发，说一声没建
+    let release!: (reply: Row) => void;
+    const away = workspace({ shipments: list, replies: [new Promise<Row>((resolve) => { release = resolve; })] });
+    await away.openCreate();
+    away.toggle("X");
+    away.submitButton().props.onClick(); await away.settle();
+    away.button(/^派送任务/).props.onClick(); away.flush();
+    release({ status: 409, message: "下面运单还在别的派送单里派送中：\nX（WD000008）\n请确认改派后重试，未送达的货不要点签收。", data: { reason: "DELIVERING", delivering: [{ id: "lmX", shipmentId: "x1", deliveryNo: "WD000008" }] } });
+    await away.settle();
+    assert.equal(away.confirms.length, 0, "不在建单那块：不弹改派确认（看不到要挪到哪一车）");
+    assert.equal(away.requests.length, 1, "不重发");
+    const NEW_AWAY = "这一车没有建：有运单还在别的派送单里派送中。要改派请回到「创建 WD」核对勾选、再点一次建，看清确认框再挪";
+    assert.equal(away.toasts[away.toasts.length - 1], NEW_AWAY);
+    assert.equal(away.loads(), 1, "可派送运单照样重拉（第 17 轮 Codex 建议 3）");
+    assert.equal(away.orderLoads(), 1, "派送单列表也重拉（第 18 轮 Codex 可不改 6 / dsh 建议 2：提示叫员工回派送任务看那一车）");
+    const deliveringX = () => ({ status: 409, message: "下面运单还在别的派送单里派送中：\nX（WD000008）\n请确认改派后重试，未送达的货不要点签收。", data: { reason: "DELIVERING", delivering: [{ id: "lmX", shipmentId: "x1", deliveryNo: "WD000008" }] } });
+    // 尾端派送不在屏上（员工端切到别的菜单 visible=false）、整柜那一页切走（卸掉）：一样不弹不重发（第 17 轮 Codex 建议 8）
+    for (const leave of ["hidden", "unmount"] as const) {
+      let rel!: (reply: Row) => void;
+      const ui = workspace({ shipments: list, replies: [new Promise<Row>((resolve) => { rel = resolve; })] });
+      await ui.openCreate(); ui.toggle("X");
+      ui.submitButton().props.onClick(); await ui.settle();
+      if (leave === "hidden") ui.setProps({ visible: false }); else ui.unmount();
+      rel(deliveringX()); await ui.settle();
+      assert.equal(ui.confirms.length, 0, leave);
+      assert.equal(ui.requests.length, 1, leave);
+      assert.equal(ui.toasts[ui.toasts.length - 1], NEW_AWAY, leave);
+      assert.deepEqual([ui.loads(), ui.orderLoads()], [1, 1], `${leave}：可派送运单、派送单列表都重拉（第 18 轮 Codex 建议 5、可不改 6）`);
+    }
+    // 改派重发回来又要改派、这会儿员工切走了：一样（第 17 轮 dsh 建议 2：原来照搬后台那句「请确认改派后重试」）
+    let rel2!: (reply: Row) => void;
+    const twice = workspace({ shipments: list, answers: [true], replies: [deliveringX(), new Promise<Row>((resolve) => { rel2 = resolve; })] });
+    await twice.openCreate(); twice.toggle("X");
+    twice.submitButton().props.onClick(); await twice.settle();
+    assert.deepEqual([twice.confirms.length, twice.requests.length], [1, 2]);
+    twice.button(/^派送任务/).props.onClick(); twice.flush();
+    rel2(deliveringX()); await twice.settle();
+    assert.deepEqual([twice.confirms.length, twice.requests.length], [1, 2], "不再弹、不再发");
+    assert.equal(twice.toasts[twice.toasts.length - 1], NEW_AWAY);
+    assert.deepEqual([twice.loads(), twice.orderLoads()], [1, 1]);
+    // 追加的：写明是哪一车（再点回「创建 WD」追加的草稿会清掉，要从那一车重新点「追加运单」）
+    let rel3!: (reply: Row) => void;
+    const app = workspace({ shipments: list, orders: [wd({ status: "DELIVERING", shipmentId: "o1", trackingNo: "O-1", displayTrackingNo: "O-1" })], replies: [new Promise<Row>((resolve) => { rel3 = resolve; })] });
+    app.button(/^追加运单$/).props.onClick(); app.flush(); app.toggle("X");
+    app.submitButton().props.onClick(); await app.settle();
+    app.button(/^派送任务/).props.onClick(); app.flush();
+    rel3(deliveringX()); await app.settle();
+    assert.equal(app.toasts[app.toasts.length - 1], "追加到 WD000002 的这几票没有加上：有运单还在别的派送单里派送中。要改派请回到「派送任务」，在 WD000002 点「追加运单」重新勾选，看清确认框再挪");
+    assert.deepEqual([app.loads(), app.orderLoads()], [1, 1]);
+    // 切走时回 409：请求在路上那会儿列表变过的照样用上（影子）—— 粘的 X 等回话时不再是整票、又变回整票：不悄悄勾回，回来只剩 N（第 18 轮 Codex 建议 5）
+    let rel4!: (reply: Row) => void;
+    const shadow = workspace({ shipments: list, replies: [new Promise<Row>((resolve) => { rel4 = resolve; })] });
+    await shadow.openCreate();
+    shadow.paste("X, N");
+    assert.deepEqual(shadow.checked(), ["X", "N"]);
+    shadow.submitButton().props.onClick(); await shadow.settle();
+    shadow.setProps({ lmShipments: [opt("x1", "X-1", "X-1", "X"), opt("n", "N", "N")] });
+    shadow.setProps({ lmShipments: list });
+    shadow.button(/^派送任务/).props.onClick(); shadow.flush();
+    rel4(deliveringX()); await shadow.settle();
+    await shadow.openCreate();
+    assert.deepEqual(shadow.checked(), ["N"], "X 等回话时不再是整票：撤掉了，变回整票也不悄悄勾回");
+    // 页面自己看出来的那几行：只列勾着的、还在派送的、不是要追加的这一车（第 17 轮 Codex 建议 8：把这几道筛子去掉哪一道原来都照不出来）
+    const rowsOf = [
+      wd({ id: "lmT", status: "DELIVERING", shipmentId: "o1", trackingNo: "O-1", displayTrackingNo: "O-1", deliveryNo: "WD000002" }), // 要追加的那一车（别的票）
+      wd({ id: "lmPt", status: "SIGNED", shipmentId: "p", trackingNo: "P", displayTrackingNo: "P", deliveryNo: "WD000002" }), // 勾着的 P 已经在要追加的那一车里（签收过）
+      wd({ id: "lmP", status: "DELIVERING", shipmentId: "p", trackingNo: "P", displayTrackingNo: "P", deliveryNo: "WD000008" }), // P 又在别的车上派送 → 后台照旧跳过 P，不列（第 18 轮）
+      wd({ id: "lmN", status: "DELIVERING", shipmentId: "n", trackingNo: "N", displayTrackingNo: "N", deliveryNo: "WD000007" }), // 勾着的 N 在别的车上派送 → 列
+      wd({ id: "lmNs", status: "SIGNED", shipmentId: "n", trackingNo: "N", displayTrackingNo: "N", deliveryNo: "WD000006" }), // 已签收 → 不列
+      wd({ id: "lmQ", status: "DELIVERING", shipmentId: "q", trackingNo: "Q", displayTrackingNo: "Q", deliveryNo: "WD000009" }), // 没勾的 → 不列
+      wd({ id: "lmRt", status: "DELIVERING", shipmentId: "r", trackingNo: "R", displayTrackingNo: "R", deliveryNo: "WD000002" }), // 勾着的 R 在要追加的那一车里、还在派送（第 19 轮 Codex 建议 5）
+      wd({ id: "lmR", status: "DELIVERING", shipmentId: "r", trackingNo: "R", displayTrackingNo: "R", deliveryNo: "WD000011" }), // R 又在别的车上派送（脏数据）→ 后台照旧跳过 R，不列
+    ];
+    const pick = workspace({ shipments: [...list, opt("q", "Q", "Q"), opt("p", "P", "P"), opt("r", "R", "R")], orders: rowsOf, answers: [true], replies: [{ status: 200, data: { deliveryNo: "WD000002", count: 1, moved: 1, skipped: ["P", "R"] } }] });
+    const sub = (t: any): any[] => Array.isArray(t) ? t.flatMap(sub) : t && typeof t === "object" ? (typeof t.type === "function" ? sub(t.type(t.props)) : [t, ...sub(t.props?.children)]) : [];
+    const card = pick.nodes().find((n) => n.type === "article" && sub(n).some((x) => x.type === "strong" && pick.node(x) === "WD000002"));
+    assert.ok(card, "WD000002 那张卡片");
+    sub(card).find((x) => x.type === "button" && pick.node(x) === "追加运单").props.onClick(); pick.flush();
+    pick.toggle("N"); pick.toggle("P"); pick.toggle("R");
+    await pick.submitButton().props.onClick(); await pick.settle();
+    assert.deepEqual([...pick.requests[0].body.shipmentIds].sort(), ["n", "p", "r"], "勾着的都交给后台（已在那一车里的由后台跳过，第 19 轮 Codex 建议 5）");
+    assert.equal(pick.requests[0].body.deliveryNo, "WD000002");
+    assert.match(pick.confirms[0], /^下面 1 票还在别的派送单里派送中：\nN（WD000007）\n/);
+    assert.deepEqual(pick.requests[0].body.confirmedMoves, [{ id: "lmN", shipmentId: "n", deliveryNo: "WD000007" }], "只交确认框里那一行");
+    // 新建（不是追加）时，派送单号是空的在途行（线上 1-1 只读核过 0 行，防着）：确认框不列，确认清单也不交 —— 交了后台就会把员工没看到的那一行挪走（第 19 轮 Codex 第 2 条）
+    const blankNo = workspace({ shipments: list, orders: [
+      wd({ id: "lmX0", status: "DELIVERING", shipmentId: "x1", trackingNo: "X-1", displayTrackingNo: "X", deliveryNo: "" }),
+      wd({ id: "lmN", status: "DELIVERING", shipmentId: "n", trackingNo: "N", displayTrackingNo: "N", deliveryNo: "WD000007" }),
+    ], answers: [true], replies: [{ status: 200, data: { deliveryNo: "WD000030", count: 2, moved: 1, skipped: [] } }] });
+    await blankNo.openCreate();
+    blankNo.toggle("X"); blankNo.toggle("N");
+    await blankNo.submitButton().props.onClick(); await blankNo.settle();
+    assert.match(blankNo.confirms[0], /^下面 1 票还在别的派送单里派送中：\nN（WD000007）\n/);
+    assert.deepEqual(blankNo.requests[0].body.confirmedMoves, [{ id: "lmN", shipmentId: "n", deliveryNo: "WD000007" }], "确认框列什么就交什么");
+    assert.deepEqual([...blankNo.requests[0].body.shipmentIds].sort(), ["n", "x1"], "勾着的两票都交（第 20 轮 Codex 建议 5）");
+    // 真后台：空号那一行没确认过 → 409 带现在的全部（X 空号那一行、N）→ 再确认一次交全部；取消就不发
+    const blankRows = [
+      wd({ id: "lmX0", status: "DELIVERING", shipmentId: "x1", trackingNo: "X-1", displayTrackingNo: "X", deliveryNo: "" }),
+      wd({ id: "lmN", status: "DELIVERING", shipmentId: "n", trackingNo: "N", displayTrackingNo: "N", deliveryNo: "WD000007" }),
+    ];
+    // 后台这时候已经是「确认改派以后」：话前面带那一句（跟真后台一字不差，第 21 轮 Codex 建议 3）
+    const fullList = { status: 409, message: "确认改派以后，派送信息又变了（可能有人同时在派这几票），请重新确认。\n下面运单还在别的派送单里派送中：\nX（）\nN（WD000007）\n请确认改派后重试，未送达的货不要点签收。",
+      data: { reason: "DELIVERING", delivering: [{ id: "lmX0", shipmentId: "x1", deliveryNo: "" }, { id: "lmN", shipmentId: "n", deliveryNo: "WD000007" }] } };
+    for (const second of [true, false]) {
+      const real = workspace({ shipments: list, orders: blankRows, answers: [true, second], replies: second ? [fullList, { status: 200, data: { deliveryNo: "WD000032", count: 2, moved: 2, skipped: [] } }] : [fullList] });
+      await real.openCreate();
+      real.toggle("X"); real.toggle("N");
+      await real.submitButton().props.onClick(); await real.settle();
+      assert.equal(real.confirms.length, 2, String(second));
+      // 第二次确认框里员工看到的：就是后台那句，X 空号那一行、N 都列着（第 21 轮 Codex 建议 3：原来没核员工第二次看到的是什么）
+      assert.ok(real.confirms[1].startsWith(fullList.message), String(second));
+      assert.match(real.confirms[1], /\nX（）\n/); assert.match(real.confirms[1], /\nN（WD000007）\n/);
+      assert.equal(real.requests.length, second ? 2 : 1, second ? "确认：再发一次" : "取消：不发");
+      if (second) {
+        assert.deepEqual(real.requests[1].body.confirmedMoves, fullList.data.delivering, "再确认一次：交后台列的全部");
+        assert.deepEqual([...real.requests[1].body.shipmentIds].sort(), ["n", "x1"], "重发的还是勾着的两票（第 21 轮 Codex 建议 3）");
+        assert.equal(real.requests[1].body.moveFromDelivering, true);
+      }
+    }
+    // 同一票在别的两辆车上都在派送（脏数据）：确认框两个车号都列，清单两行都交（第 20 轮 Codex 建议 5）
+    const twoCars = workspace({ shipments: list, orders: [
+      wd({ id: "lmNa", status: "DELIVERING", shipmentId: "n", trackingNo: "N", displayTrackingNo: "N", deliveryNo: "WD000007" }),
+      wd({ id: "lmNb", status: "DELIVERING", shipmentId: "n", trackingNo: "N", displayTrackingNo: "N", deliveryNo: "WD000010" }),
+    ], answers: [true], replies: [{ status: 200, data: { deliveryNo: "WD000033", count: 1, moved: 1, skipped: [] } }] });
+    await twoCars.openCreate();
+    twoCars.toggle("N");
+    await twoCars.submitButton().props.onClick(); await twoCars.settle();
+    assert.match(twoCars.confirms[0], /N（WD000007、WD000010）/);
+    assert.deepEqual(twoCars.requests[0].body.confirmedMoves, [{ id: "lmNa", shipmentId: "n", deliveryNo: "WD000007" }, { id: "lmNb", shipmentId: "n", deliveryNo: "WD000010" }]);
+  });
 
   /* ─────────── C 装柜管理页（源码） ─────────── */
   const cl = read("apps/web/src/app/staff/container-loading/page.tsx");
@@ -2641,6 +3030,63 @@ async function main(): Promise<void> {
     assert.doesNotMatch(q9.text(), /可以放/, "⑳-3 旧的可以放不冒出来");
   });
 
+  await check("D7 扣货名单面板卸掉以后（员工端、管理员端切到别的菜单，尾端派送整块不画）：迟到的「重新核对」回来不再拉名单、不再排轮询（第 17 轮 Codex 建议 4：原来卸掉以后又排上一次，一直在后台拉）", async () => {
+    const status = (recent: Row[]) => ({ mode: "enforce", listGeneratedAt: "2026-12-30T03:00:00Z", listLabel: "按名单", fetchedAt: null, lastError: null, lastErrorAt: null, lastErrorLabel: null, notice: null, recent });
+    let release!: (reply: Row) => void;
+    const hp = holdPanel({ statuses: [status([])], rechecks: [new Promise<Row>((resolve) => { release = resolve; })] });
+    await hp.settle();
+    hp.typeManual("X-1");
+    void hp.lastButton(/^重新核对$/).props.onClick(); await hp.settle();
+    assert.deepEqual(hp.asked, ["X-1"]);
+    const [timersBefore, fetchedBefore] = [hp.timerCount(), hp.fetchCount()];
+    assert.equal(hp.activeTimers(), 1, "挂着：一个轮询");
+    hp.unmount();
+    assert.equal(hp.activeTimers(), 0, "卸掉：轮询清掉（第 18 轮 Codex 建议 4）");
+    release({ blocked: false, message: "可以放", trackingNo: "X-1" }); await hp.settle();
+    assert.equal(hp.fetchCount(), fetchedBefore, "卸掉了：不再拉名单");
+    assert.equal(hp.timerCount(), timersBefore, "卸掉了：不再排轮询");
+    assert.equal(hp.activeTimers(), 0);
+    // 卸掉那一下正好有一次拉名单在路上：回来（成功 / 失败）也不排轮询（dsh 第 18 轮可不改、Codex 建议 4）
+    for (const broke of [false, true]) {
+      let back!: (r: Row) => void; let boom!: (e: Error) => void;
+      const fly = holdPanel({ statuses: [new Promise<Row>((resolve, reject) => { back = resolve; boom = reject; })] });
+      await fly.settle();
+      fly.unmount();
+      if (broke) boom(new Error("断了")); else back(status([]));
+      await fly.settle();
+      assert.deepEqual([fly.timerCount(), fly.activeTimers()], [0, 0], broke ? "失败回来" : "成功回来");
+    }
+    // 管理员挂着时「立即更新名单」：真的发出去一次；成功 → 再拉一次名单、写更新了什么；失败 → 写没取到、不多拉（第 19 轮 Codex 建议 7 / dsh 建议 1：原来只测了卸掉以后，按钮不做事也照样过）
+    const held = (no: string, shown: string, mother: string, mark = "M1") => ({ trackingNo: no, displayTrackingNo: shown, motherTrackingNo: mother, customerMark: mark, entry: "尾端派送出车", at: "2026-12-30T03:00:00Z", observed: false });
+    const okPanel = holdPanel({ role: "admin", statuses: [status([]), status([held("Z-1", "Z", "Z", "M9")])], refreshes: [{ replaced: true, holds: 2, released: 1 }] });
+    await okPanel.settle();
+    const okBefore = okPanel.fetchCount();
+    await okPanel.button(/^立即更新名单$/).props.onClick(); await okPanel.settle();
+    assert.equal(okPanel.refreshCount(), 1, "发了一次更新");
+    assert.equal(okPanel.fetchCount(), okBefore + 1, "成功：再拉一次名单");
+    assert.match(okPanel.text(), /已更新：扣 2 家，单票放行 1 票/);
+    assert.match(okPanel.text(), /Z唛头 M9/, "新名单显示出来了（第 20 轮 Codex 可不改 7：只核拉了几次，拉了不用也照样过）");
+    assert.equal(okPanel.activeTimers(), 1, "还是一个轮询");
+    const badPanel = holdPanel({ role: "admin", statuses: [status([])], refreshes: [{ fail: "没取到名单" }] });
+    await badPanel.settle();
+    const badBefore = badPanel.fetchCount();
+    await badPanel.button(/^立即更新名单$/).props.onClick(); await badPanel.settle();
+    assert.deepEqual([badPanel.refreshCount(), badPanel.fetchCount()], [1, badBefore], "失败：不多拉");
+    assert.match(badPanel.text(), /没取到名单/);
+    assert.equal(badPanel.activeTimers(), 1, "更新失败以后原来的轮询还在（第 21 轮 Codex 可不改 6）");
+    // 管理员「立即更新名单」在路上时卸掉，回来（成功 / 失败）也不拉不排（原来夹具固定员工身份，这条路没走过）
+    for (const reply of [{ replaced: true, holds: 1, released: 0 }, { fail: "没取到" }]) {
+      let done!: (r: Row) => void;
+      const ad = holdPanel({ role: "admin", statuses: [status([])], refreshes: [new Promise<Row>((resolve) => { done = resolve; })] });
+      await ad.settle();
+      void ad.button(/^立即更新名单$/).props.onClick(); await ad.settle();
+      const [t0, f0] = [ad.timerCount(), ad.fetchCount()];
+      ad.unmount();
+      done(reply); await ad.settle();
+      assert.deepEqual([ad.fetchCount(), ad.timerCount(), ad.activeTimers()], [f0, t0, 0], JSON.stringify(reply));
+    }
+  });
+
   /* ─────────── E 报关资料 ─────────── */
   const customsSource: CustomsSource = { containerNo: "C1", date: "2026-12-30", bills: [{
     id: "it1", mark: "M1", trackingNo: "X", shipmentNo: "X-1", loaded: 2, kg: 10, volume: 0.1,
@@ -2773,11 +3219,12 @@ async function main(): Promise<void> {
   });
   await check("G3 改派那句「派送中」三个字还在（前端见到 409 + 这三个字才弹改派确认）；撞号、已删的子单照旧写真号", () => {
     const ops = read("apps/api/src/modules/admin-ops/routes.ts");
-    assert.match(ops, /`运单 \$\{displayNoOr\(shown, ownShipment\.trackingNo\)\} 正在 \$\{busy\.deliveryNo\} 派送中，派送信息已变化，请重新确认改派。`/);
+    // 锁完运单以后再看一遍的那一道（12-31 第 16 轮）跟锁前用同一句话（原来循环里逐票那句「运单 X 正在 WD 派送中，派送信息已变化，请重新确认改派。」去掉了）
+    assert.ok(!ops.includes("派送信息已变化，请重新确认改派。"), "后台不再说那句（页面照旧认：老后台还会说）");
     // 老后台不带原因码：只认后台真的那两句改派原话（Codex 审查第 5、6 轮建议：原来话里有「派送中」就弹；真组件见尾端规矩第 12 条）
     const wsSrc = read("apps/web/src/modules/lastmile/LastmileDispatchWorkspace.tsx");
     assert.match(wsSrc, /message\.startsWith\("下面运单还在别的派送单里派送中："\) \|\| \/正在 \\S\+ 派送中，派送信息已变化，请重新确认改派。\$\/\.test\(message\)/);
-    assert.ok(ops.includes("下面运单还在别的派送单里派送中：") && ops.includes("派送中，派送信息已变化，请重新确认改派。"), "后台那两句原话还在");
+    assert.ok(ops.includes("下面运单还在别的派送单里派送中："), "后台那句原话还在");
     // 建单这条路别的 409 也带原因码（两家审查第 4 轮）：扣货名单拦下的是 HOLD，多级分柜等别的、重复的是 CONFLICT；新页面只认 DELIVERING 才弹改派（连库：扣货 D1、R1，5c、5e）。
     // 老后台不带原因码：照旧看「派送中」三个字，但【扣货】开头的不算（唛头里可能正好有这三个字，B28 真组件）
     assert.match(ops, /if \(isBusinessError\(e\) && e\.httpStatus === 409 && e\.data === undefined\) \{\n\s*fail\(res, 409, e\.code, e\.message, \{ reason: e instanceof HoldBlockedError \? "HOLD" : "CONFLICT" \}\);\n\s*return;\n\s*\}\n\s*throw e;/);
@@ -2785,7 +3232,8 @@ async function main(): Promise<void> {
     assert.match(wsSrc, /const delivering = reason !== undefined\n\s*\? reason === "DELIVERING"\n\s*: error instanceof Error && isDeliveringConflictText\(error\.message\);/);
     // 事务一开头那道「还在别的派送单里派送中」：页面原样放进改派确认框，号也换成显示号
     assert.match(ops, /const numbers = new Map\(shipments\.map\(\(row\) => \[row\.id, displayNoOr\(shown, row\.trackingNo\)\]\)\);/);
-    assert.match(ops, /throw new LastmileConflictError\("下面运单还在别的派送单里派送中：\\n" \+/);
+    // 确认改派以后又变了（两家审查第 15 轮 Codex 第 2 条）：前面多一句，只有新页面（交了确认的是哪几张）才碰得上，新页面认原因码
+    assert.match(ops, /return new LastmileConflictError\(\n\s*\(moveFromDelivering \? "确认改派以后，派送信息又变了（可能有人同时在派这几票），请重新确认。\\n" : ""\) \+\n\s*"下面运单还在别的派送单里派送中：\\n" \+/);
     assert.match(read("apps/api/src/modules/loading-manifests/routes.ts"), /`拆出来的子单号 \$\{childNo\} 已经被另一张运单占用了|拆出来的子单号 \$\{[a-zA-Z.]+\} 已经被另一张运单占用了/);
     assert.match(read("apps/api/src/modules/shipments/lock-shipments.ts"), /已经不存在了（刚刚被别人卸柜或删掉）/);
     assert.doesNotMatch(read("apps/api/src/modules/shipments/lock-shipments.ts"), /displayNo/, "已删的子单查不到家底，照旧写真号");
