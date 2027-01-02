@@ -25,6 +25,7 @@ import { isKnownStaffServerText, translateStaffError, translateStaffNotice } fro
 import { roleFunctionGroups, roleMenus, phoneTabs } from "../apps/web/src/modules/layout/menu-config";
 import { SHIPMENT_STATUS_ZH, shipmentStatusZh } from "../apps/web/src/modules/shipment/shipment-status";
 import { loadingModeName, loadingModeProblem } from "../packages/shared-types/loading-mode";
+import { UNDO_STEP_CHANGED_MESSAGE } from "../apps/api/src/modules/containers/undo-step";
 import { labels as CUSTOMS_LABELS } from "../packages/shared-types/customs-sheet";
 
 const ROOT = path.resolve(__dirname, "..");
@@ -241,6 +242,7 @@ function extractThrows(rel: string): string[] {
 
 /** 别处组好再抛的（变量传进来的），抽取抽不到，手写样本 */
 const HAND_SAMPLES = [
+  UNDO_STEP_CHANGED_MESSAGE, // 装柜撤销记号对不上（2027-01-02，常量在 containers/undo-step.ts，路由里按变量传）
   "THCN0001：请先为本柜选择海运或陆运，本次没有装柜",
   "THCN0001：陆运运单不能装入海运柜，请核对柜内运单",
 ];

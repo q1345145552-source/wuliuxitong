@@ -316,6 +316,10 @@ jobs:
       - name: Test container customer export
         run: npm run test:container-customer-export
 
+      # 装柜管理点「搜索」以后右边自动打开搜出来的柜（2027-01-02）：开着的不在结果里换第一个、没搜到收起来、搜索路上员工自己换了柜就不动、别的刷新照旧。不连库。
+      - name: Test container search opens result
+        run: npm run test:cl-search-open
+
       - name: Test customs sheet formulas and validation
         run: npm run test:customs-sheet
 

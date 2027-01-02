@@ -2412,6 +2412,8 @@ export async function fetchUndoPreview(id: string): Promise<{
   revertCount: number;
   /** displayTrackingNo：给人看的号（2026-12-30 第二批），确认框里写它；老后端不下发就写 trackingNo */
   keep: Array<{ trackingNo: string; displayTrackingNo?: string; reason: string }>;
+  /** 这次预览认的是哪一步（2027-01-02）：真撤时原样带回去，后台核对中途没人撤了又推回同一个状态（api/containers/undo-step.ts）；老后端不下发 */
+  undoToken?: string;
 }> {
   const response = await fetch(`${apiBaseUrl()}/admin/containers/status/undo-preview?id=${encodeURIComponent(id)}`, {
     method: "GET",
@@ -2424,8 +2426,9 @@ export async function fetchUndoPreview(id: string): Promise<{
  * 撤销这个柜子上一次的状态推进：柜子退回上一步，柜里还停在这一步的货跟着退、这一步的轨迹一起删掉。
  * 推错了整柜一次撤，不用一张张运单去删。
  * expectStatus 传页面上看到的柜子状态：对不上（别人刚撤过 / 推过）后端不撤，页面没刷新连点两下不会多撤一步。
+ * undoToken 传撤销预览给的记号（2027-01-02）：预览之后别人撤了又推回同一个状态，状态对得上、记号对不上，后端也不撤。
  */
-export async function undoContainerStatus(id: string, expectStatus?: string): Promise<{
+export async function undoContainerStatus(id: string, expectStatus?: string, undoToken?: string): Promise<{
   containerNo: string;
   undoneStatus: string;
   currentStatus: string;
@@ -2437,7 +2440,7 @@ export async function undoContainerStatus(id: string, expectStatus?: string): Pr
   const response = await fetch(`${apiBaseUrl()}/admin/containers/status/undo`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ id, ...(expectStatus ? { expectStatus } : {}) }),
+    body: JSON.stringify({ id, ...(expectStatus ? { expectStatus } : {}), ...(undoToken ? { undoToken } : {}) }),
   });
   return parseApiResponse(response);
 }

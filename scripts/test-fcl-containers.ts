@@ -403,7 +403,8 @@ check("14) 整柜不许被现有柜子操作动到：撤销已封柜 / 删柜 / 
    *   · 尾端派送候选虽然排掉了整柜，但直接调建派送单的接口仍然能给整柜建。
    */
   const ctn = read("apps/api/src/modules/containers/routes.ts");
-  assert.equal((ctn.match(/if \(container\.isFcl\)/g) ?? []).length, 3,
+  // 2027-01-02（装柜撤销第 6 轮审查 Codex 1）：撤销预览、撤销改成按「只查一次的最近一笔账本」拦（见 18），删柜照旧见整柜就拦
+  assert.equal((ctn.match(/if \(container\.isFcl && !latestBatch\)/g) ?? []).length + (ctn.match(/if \(container\.isFcl\) \{/g) ?? []).length, 3,
     "撤销预览 / 撤销 / 删柜，这三处都要拦住整柜");
   const lm = read("apps/api/src/modules/loading-manifests/routes.ts");
   const modeBlock = lm.slice(lm.indexOf('app.post("/staff/loading-manifests/transport-mode"'), lm.indexOf('app.post("/staff/loading-manifests/seal"'));
@@ -493,8 +494,19 @@ check("18) 撤销柜子状态：只拦整柜那条没账本的起点，后面的
    * 后面那些是正常推出来的、有账本，撤销是安全的。
    */
   const ctn = read("apps/api/src/modules/containers/routes.ts");
-  assert.equal((ctn.match(/const hasLedger = await prisma\.containerPushBatch\.findFirst/g) ?? []).length, 2,
+  assert.equal((ctn.match(/if \(container\.isFcl && !latestBatch\)/g) ?? []).length, 2,
     "撤销预览和撤销两处都要按「有没有账本」判，而不是见整柜就拦");
+  // 2027-01-02（装柜撤销第 6 轮审查 Codex 1）：原来先单查一次「有没有账本」、后面再查一次最近一笔，两次中间唯一那笔被人撤掉，
+  // 整柜就掉进老柜子那条路被撤回「装柜中」。现在两处都只查一次最近一笔，整柜拦不拦、走哪条路都按这一次
+  for (const route of ['app.get("/admin/containers/status/undo-preview"', 'app.post("/admin/containers/status/undo"']) {
+    const from = ctn.indexOf(route);
+    assert.ok(from > 0, `找不到 ${route}`);
+    const body = ctn.slice(from, ctn.indexOf("\n  app.", from + 10));
+    assert.equal((body.match(/prisma\.containerPushBatch\.findFirst/g) ?? []).length, 1, `${route} 里最近一笔账本只能查一次`);
+    const readAt = body.indexOf("const latestBatch = await prisma.containerPushBatch.findFirst");
+    const gateAt = body.indexOf("if (container.isFcl && !latestBatch)");
+    assert.ok(readAt > 0 && gateAt > readAt, `${route}：整柜拦不拦要按那一次查到的最近一笔判`);
+  }
   assert.match(ctn, /整柜的「已封柜」是建柜时就定下的/, "拦下来时要说清楚为什么");
   // 删柜仍然是**见整柜就拦**（删柜对整柜永远不该做）
   const delBlock = ctn.slice(ctn.indexOf('app.delete("/admin/containers"'));

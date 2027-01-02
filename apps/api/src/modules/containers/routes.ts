@@ -20,7 +20,7 @@ import { DEFAULT_STATUS_LABELS } from "../ai/ai-config-store";
 //   两个「延迟」是可跳过的中间态：正常走就是 SEALED → IN_TRANSIT → ARRIVED
 
 import { isCorrection, unloadAllItemsOfContainer } from "../shipments/unload-item";
-import { lockAndSyncParents, lockShipmentsChildrenFirst } from "../shipments/lock-shipments";
+import { lockAndSyncParents, lockShipmentsChildrenFirst, ShipmentsNotFoundError } from "../shipments/lock-shipments";
 import { Prisma, type StatusLog } from "@prisma/client";
 import { prisma } from "../../db/prisma";
 import { FCL_BLOCKED_MESSAGE } from "../core/fcl-scope";
@@ -50,6 +50,7 @@ import {
   LASTMILE_ONLY_CONTAINER_STATUSES,
 } from "./status-flow";
 import { isFutureStatusTime, parseStatusTime } from "./status-time";
+import { UNDO_STEP_CHANGED_MESSAGE, undoStepToken } from "./undo-step";
 
 /**
  * 判断状态切换是否合法（只能往前推进，不能倒退；可同状态续写）。
@@ -121,11 +122,13 @@ const PUSH_LOG_PREFIX = "sl_ctn_";
 /**
  * 没有推进账本的老柜子（2026-09-17 上线前推的步骤）：这次推进发生在什么时候、上一步是什么。
  * 整柜撤销和撤销预览共用这一份，两边口径不会走散。
+ * db：默认事务外；整柜撤销锁住柜子和柜里的运单以后传 tx 再算一遍（2027-01-02 Codex 第 5 轮，跟进门时算的比）。
  */
 async function legacyUndoPlan(
   container: { currentStatus: string; transportMode: string | null; items: Array<{ shipmentId: string }> },
   dates: Record<string, string>,
   companyId: string,
+  db: Pick<Prisma.TransactionClient, "statusLog"> = prisma,
 ): Promise<{ shipmentIds: string[]; shipmentStatusOfThisPush: string | null; prevStatus: string | null; changedAt: Date | null }> {
   const shipmentIds = container.items.map((it) => it.shipmentId);
   const shipmentStatusOfThisPush: string | null = CONTAINER_TO_SHIPMENT_STATUS[container.currentStatus] ?? null;
@@ -162,7 +165,7 @@ async function legacyUndoPlan(
   // ① 这次推进发生的时间
   let currentTs: string | null = dates[container.currentStatus] ?? null;
   if (!currentTs && shipmentStatusOfThisPush && shipmentIds.length > 0) {
-    const lastLog = await prisma.statusLog.findFirst({
+    const lastLog = await db.statusLog.findFirst({
       where: {
         companyId: companyId,
         shipmentId: { in: shipmentIds },
@@ -173,6 +176,14 @@ async function legacyUndoPlan(
       select: { changedAt: true },
     });
     if (lastLog) currentTs = lastLog.changedAt.toISOString();
+  }
+  /* 时间表里这一步的时间认不出来（2027-01-02 Codex 第 6 轮：原来带着无效日期一路往下算，算撤销记号时直接 500）：
+     不猜一个时间、不删任何记录，说清楚让技术看（线上只读查过，时间表里认不出来的时间 0 个柜） */
+  if (currentTs && Number.isNaN(new Date(currentTs).getTime())) {
+    throw new BusinessError(
+      `这个柜子「${CONTAINER_STATUS_LABEL[container.currentStatus] ?? container.currentStatus}」这一步的时间记录认不出来，没法撤销，请联系技术处理`,
+      409, "VALIDATION_ERROR",
+    );
   }
 
   // ② 上一步是哪个状态
@@ -217,6 +228,29 @@ async function legacyUndoPlan(
     }
   }
   return { shipmentIds, shipmentStatusOfThisPush, prevStatus, changedAt: currentTs ? new Date(currentTs) : null };
+}
+
+/**
+ * 老柜子这一步要撤的那批推进记录：柜里货、这次推进的时间、推到的货状态都对得上的 sl_ctn_ 记录，按 id 排好。
+ * 撤销预览（数几票跟着退）、整柜撤销（锁里删哪几条）、撤销记号（dsh 第 6 轮：记号里要有这批记录本身）共用这一份（2027-01-02）。
+ */
+async function legacyPushLogs(
+  db: Pick<Prisma.TransactionClient, "statusLog">,
+  companyId: string,
+  plan: { shipmentIds: string[]; shipmentStatusOfThisPush: string | null; changedAt: Date | null },
+): Promise<StatusLog[]> {
+  if (!plan.changedAt || !plan.shipmentStatusOfThisPush || plan.shipmentIds.length === 0) return [];
+  return db.statusLog.findMany({
+    where: {
+      companyId,
+      shipmentId: { in: plan.shipmentIds },
+      changedAt: plan.changedAt,
+      toStatus: plan.shipmentStatusOfThisPush,
+      // 只认柜子推进自己写的那条，别人写的一条都不碰（见 legacyUndoPlan 里的注释）
+      id: { startsWith: PUSH_LOG_PREFIX },
+    },
+    orderBy: { id: "asc" },
+  });
 }
 
 /** 撤销预览、撤销结果、推柜子跳过提示里给员工看的货状态中文名（名单唯一来源在 ai-config-store） */
@@ -965,33 +999,30 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       fail(res, 404, "NOT_FOUND", "找不到这个柜子");
       return;
     }
+    /* 最近一笔账本只查这一次，整柜拦不拦、走账本还是老柜子都按这一次（2027-01-02 Codex 第 6 轮）：原来整柜先单查一次「有没有账本」、
+       后面再查一次最近一笔，两次中间没锁 —— 整柜唯一那笔（同状态续写）正好在这中间被别人撤掉，第二次查到空，整柜就掉进老柜子那条路、
+       被撤回「装柜中」（下面注释说的正是要挡的那种）。现在第一次看到有账本就走账本那条路，锁里最近一笔没了照样 409 */
+    const latestBatch = await prisma.containerPushBatch.findFirst({
+      where: { containerId: container.id, companyId: auth.companyId },
+      orderBy: { seq: "desc" },
+      include: { entries: true },
+    });
     /* 整柜：**只拦没有推进账本的那一步**（2026-09-24 复核调整）。
        整柜的起点「已封柜」是建柜时直接写进去的、没有账本，撤销它会掉进 legacy 分支
        （那条路只删 sl_ctn_ 前缀的轨迹，而整柜起点那条是 sl_fcl_，一条都删不掉）
        → 柜子退回「装柜中」、货还停在「已装柜」，内部和客户看到的对不上。
        但后面那些状态是正常推出来的、**有账本**，撤销走账本路径是安全的 ——
        上一版一刀切全拦，员工推错「已到港」就再也纠正不了了，太狠。 */
-    if (container.isFcl) {
-      const hasLedger = await prisma.containerPushBatch.findFirst({
-        where: { containerId: container.id, companyId: auth.companyId },
-        select: { id: true },
-      });
-      if (!hasLedger) {
-        fail(res, 400, "VALIDATION_ERROR",
-          "整柜的「已封柜」是建柜时就定下的，不能在这里撤销；柜子建错了请在「整柜管理」里处理");
-        return;
-      }
+    if (container.isFcl && !latestBatch) {
+      fail(res, 400, "VALIDATION_ERROR",
+        "整柜的「已封柜」是建柜时就定下的，不能在这里撤销；柜子建错了请在「整柜管理」里处理");
+      return;
     }
     if (LASTMILE_ONLY_CONTAINER_STATUSES.has(container.currentStatus)) {
       fail(res, 400, "VALIDATION_ERROR", `「${CONTAINER_STATUS_LABEL[container.currentStatus] ?? container.currentStatus}」是尾端派送那边推的，不能在装柜页撤销。要退请到「尾端派送」里操作。`);
       return;
     }
     const inBox = new Set(container.items.map((it) => it.shipmentId));
-    const latestBatch = await prisma.containerPushBatch.findFirst({
-      where: { containerId: container.id, companyId: auth.companyId },
-      orderBy: { seq: "desc" },
-      include: { entries: true },
-    });
     if (latestBatch) {
       if (latestBatch.toContainerStatus !== container.currentStatus) {
         fail(res, 409, "VALIDATION_ERROR", "柜子现在的状态跟推进账本对不上，没法撤销，请联系技术处理");
@@ -1022,6 +1053,8 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         prevStatus: latestBatch.fromContainerStatus,
         revertCount: reverted.filter((r) => r.from !== r.current).length,
         keep: skipped.map((k) => ({ ...k, displayTrackingNo: displayNoOr(shownKeep, k.trackingNo) })),
+        // 这次预览认的是哪一笔（2027-01-02，undo-step.ts）：页面真撤时原样带回来，中途别人撤了又推回同一个状态就对不上、不撤
+        undoToken: undoStepToken(container, latestBatch.id, null),
       });
       return;
     }
@@ -1037,18 +1070,9 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     const keep: Array<{ trackingNo: string; reason: string }> = [];
     const legacyBacks: Array<{ trackingNo: string; parentTrackingNo: string | null; back: string }> = [];
     let legacyShips: Array<{ trackingNo: string; parentTrackingNo: string | null }> = [];
+    // 这一步要撤的那批推进记录（跟整柜撤销锁里删的同一份，撤销记号也算它）
+    const pushLogs = await legacyPushLogs(prisma, auth.companyId, plan);
     if (plan.changedAt && plan.shipmentStatusOfThisPush && plan.shipmentIds.length > 0) {
-      const pushLogs = await prisma.statusLog.findMany({
-        where: {
-          companyId: auth.companyId,
-          shipmentId: { in: plan.shipmentIds },
-          changedAt: plan.changedAt,
-          toStatus: plan.shipmentStatusOfThisPush,
-          id: { startsWith: PUSH_LOG_PREFIX },
-        },
-        orderBy: { id: "asc" },
-        select: { shipmentId: true, fromStatus: true },
-      });
       const before = new Map<string, string>();
       for (const row of pushLogs) if (!before.has(row.shipmentId)) before.set(row.shipmentId, row.fromStatus);
       const ships = await prisma.shipment.findMany({
@@ -1075,6 +1099,8 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
     ok(res, {
       mode: "legacy", currentStatus: container.currentStatus, prevStatus: plan.prevStatus, revertCount,
       keep: keep.map((k) => ({ ...k, displayTrackingNo: displayNoOr(shownLegacyKeep, k.trackingNo) })),
+      // 同上面账本那条（2027-01-02）；老柜子连「这次推进是什么时候、退到哪」、这批推进记录、封柜时间一起算（Codex 第 5、6 轮 / dsh 第 6 轮）
+      undoToken: undoStepToken(container, null, { ...plan, pushLogs }),
     });
   });
 
@@ -1097,22 +1123,23 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       fail(res, 404, "NOT_FOUND", "找不到这个柜子");
       return;
     }
+    /* 最近一笔账本只查这一次，整柜拦不拦、走账本还是老柜子都按这一次（2027-01-02 Codex 第 6 轮）：原来整柜先单查一次「有没有账本」、
+       后面再查一次最近一笔，两次中间没锁 —— 整柜唯一那笔（同状态续写）正好在这中间被别人撤掉，第二次查到空，整柜就掉进老柜子那条路、
+       被撤回「装柜中」（下面注释说的正是要挡的那种）。现在第一次看到有账本就走账本那条路，锁里最近一笔没了照样 409 */
+    const latestBatch = await prisma.containerPushBatch.findFirst({
+      where: { containerId: container.id, companyId: auth.companyId },
+      orderBy: { seq: "desc" },
+    });
     /* 整柜：**只拦没有推进账本的那一步**（2026-09-24 复核调整）。
        整柜的起点「已封柜」是建柜时直接写进去的、没有账本，撤销它会掉进 legacy 分支
        （那条路只删 sl_ctn_ 前缀的轨迹，而整柜起点那条是 sl_fcl_，一条都删不掉）
        → 柜子退回「装柜中」、货还停在「已装柜」，内部和客户看到的对不上。
        但后面那些状态是正常推出来的、**有账本**，撤销走账本路径是安全的 ——
        上一版一刀切全拦，员工推错「已到港」就再也纠正不了了，太狠。 */
-    if (container.isFcl) {
-      const hasLedger = await prisma.containerPushBatch.findFirst({
-        where: { containerId: container.id, companyId: auth.companyId },
-        select: { id: true },
-      });
-      if (!hasLedger) {
-        fail(res, 400, "VALIDATION_ERROR",
-          "整柜的「已封柜」是建柜时就定下的，不能在这里撤销；柜子建错了请在「整柜管理」里处理");
-        return;
-      }
+    if (container.isFcl && !latestBatch) {
+      fail(res, 400, "VALIDATION_ERROR",
+        "整柜的「已封柜」是建柜时就定下的，不能在这里撤销；柜子建错了请在「整柜管理」里处理");
+      return;
     }
 
     // 「派送中 / 已签收」归尾端派送推，装柜页不能撤（生产上有柜子停在「已签收」，见 LASTMILE_ONLY_CONTAINER_STATUSES）
@@ -1135,6 +1162,14 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       fail(res, 409, "VALIDATION_ERROR", `这个柜子现在是「${CONTAINER_STATUS_LABEL[container.currentStatus] ?? container.currentStatus}」，跟你页面上看到的不一样，可能刚被别人改过。请刷新后再撤销`);
       return;
     }
+    /* 2027-01-02（装柜管理撤销 Codex 第 3 轮）：页面带回撤销预览时给的记号（undo-step.ts）。预览之后别人撤了这一步、又推回同一个状态，
+       上面的状态核对照样过，撤掉的却是新推的那一笔、退到的也不是确认框里说的那一步 —— 记号对不上就不撤。老页面不带就照旧。
+       带了却是空的 / 不是字符串：不当成老页面悄悄放过（Codex 第 5 轮），直接说不对 */
+    if (body.undoToken !== undefined && (typeof body.undoToken !== "string" || !body.undoToken.trim())) {
+      fail(res, 400, "BAD_REQUEST", "撤销记号不对：请刷新页面后重新点撤销");
+      return;
+    }
+    const undoToken = typeof body.undoToken === "string" ? body.undoToken.trim() : "";
 
     /**
      * 2026-09-17（推进账本）：有账本就按账本撤 —— 撤掉最近一笔：
@@ -1142,12 +1177,14 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
      *   · 这一笔里的货，**还在这个柜里、还停在这一步**的，回到各自记下的状态，只删这些货这一步的轨迹；
      *   · 已经不在柜里、或已经走到别的状态的货不动，它们的轨迹也不删（那是真实发生过的事）。
      * 不再看日期、不再看轨迹记录，所以同一天推几步、日期填倒了、员工删过记录，都不会退错。
+     * （最近一笔在上面整柜那句之前就查好了，只查一次）
      */
-    const latestBatch = await prisma.containerPushBatch.findFirst({
-      where: { containerId: container.id, companyId: auth.companyId },
-      orderBy: { seq: "desc" },
-    });
     if (latestBatch) {
+      // 预览认的那一笔得还是最近一笔；锁里下面那句「最近一笔还是 latestBatch」接着核，等于锁里也核过记号
+      if (undoToken && undoToken !== undoStepToken(container, latestBatch.id, null)) {
+        fail(res, 409, "VALIDATION_ERROR", UNDO_STEP_CHANGED_MESSAGE);
+        return;
+      }
       const batchResult = await prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM containers WHERE id = ${container.id} FOR UPDATE`;
         const fresh = await tx.container.findUnique({ where: { id: container.id }, select: { currentStatus: true, transportMode: true } });
@@ -1157,7 +1194,8 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
           include: { entries: true },
         });
         if (!fresh || !freshBatch || freshBatch.id !== latestBatch.id || fresh.currentStatus !== container.currentStatus) {
-          throw new BusinessError("这个柜刚刚被别人改过，撤销没有执行，请刷新后再看");
+          // 409（2027-01-02 Codex 第 5 轮）：跟进门核记号对不上那句一样是「被别人抢先改了」，原来没写默认成了 400
+          throw new BusinessError("这个柜刚刚被别人改过，撤销没有执行，请刷新后再看", 409, "VALIDATION_ERROR");
         }
         if (freshBatch.toContainerStatus !== fresh.currentStatus) {
           throw new BusinessError("柜子现在的状态跟推进账本对不上，没有撤销，请联系技术处理", 409, "VALIDATION_ERROR");
@@ -1256,7 +1294,8 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       return;
     }
 
-    const { shipmentIds, shipmentStatusOfThisPush, prevStatus, changedAt } = await legacyUndoPlan(container, dates, auth.companyId);
+    const plan = await legacyUndoPlan(container, dates, auth.companyId);
+    const { shipmentStatusOfThisPush, prevStatus } = plan;
     if (!prevStatus) {
       fail(
         res,
@@ -1264,6 +1303,14 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         "VALIDATION_ERROR",
         `「${CONTAINER_STATUS_LABEL[container.currentStatus] ?? container.currentStatus}」已经是这个柜子流程里的第一步，没有上一步可以退。`,
       );
+      return;
+    }
+
+    /* 没账本的老柜子这一步是哪一步（2027-01-02 Codex 第 3、5 轮，undo-step.ts）：柜子的状态、运输方式、时间表，加上按它们和推进记录算出来的
+       「这次推进是什么时候、退到哪」。预览时按同一个口径给了记号，对不上就不撤（老页面不带记号就不比这一句）；锁里下面还会按锁后读到的再算一遍 */
+    const stepToken = undoStepToken(container, null, { ...plan, pushLogs: await legacyPushLogs(prisma, auth.companyId, plan) });
+    if (undoToken && undoToken !== stepToken) {
+      fail(res, 409, "VALIDATION_ERROR", UNDO_STEP_CHANGED_MESSAGE);
       return;
     }
 
@@ -1280,13 +1327,14 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       await tx.$queryRaw`SELECT id FROM containers WHERE id = ${container.id} FOR UPDATE`;
       const freshContainer = await tx.container.findUnique({
         where: { id: container.id },
-        select: { currentStatus: true, transportMode: true },
+        select: { currentStatus: true, transportMode: true, statusDates: true, departureDate: true, ata: true, sealedAt: true },
       });
       if (freshContainer == null) throw new BusinessError("柜子不存在", 404, "NOT_FOUND");
       const nowStatus = freshContainer.currentStatus;
       if (nowStatus !== container.currentStatus) {
         throw new BusinessError(
           `这个柜刚刚被别人改成了「${CONTAINER_STATUS_LABEL[nowStatus] ?? nowStatus}」，撤销没有执行，请刷新后再看`,
+          409, "VALIDATION_ERROR", // 被别人抢先改了，跟账本那条一样 409（2027-01-02 Codex 第 5 轮）
         );
       }
       /**
@@ -1300,8 +1348,52 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       if (freshContainer.transportMode !== container.transportMode) {
         throw new BusinessError(
           "这个柜刚刚被别人改了运输方式，撤销没有执行，请刷新后再试",
+          409, "VALIDATION_ERROR", // 同上（2027-01-02）
         );
       }
+      /* 本次请求自己前后对得上（2027-01-02 Codex 第 5 轮，不管页面带没带记号）：上面在事务外算的「撤哪一批、退到哪」，
+         到这里加上锁之间可能已经变了 ——
+           · 别人推了一笔（哪怕是同状态续写、日期填得一模一样）：老柜子推一次就有账本了，再按老柜子的算法撤，柜子和账本会记成两个状态；
+           · 别人删了一条重复的推进记录（删轨迹锁的是运单、不锁柜子）：「这次推进是什么时候」跟着变，撤的就成了另一批记录。
+         所以：有账本了就不撤；再锁住柜里的运单（删轨迹那边锁的也是运单，锁住以后它插不进来），按锁后读到的柜里货、时间表、推进记录重算一遍，
+         算出来的记号跟进门时算的（页面带了记号的话也就是预览时那个）不一样就不撤 */
+      const batchNow = await tx.containerPushBatch.findFirst({
+        where: { containerId: container.id, companyId: auth.companyId },
+        select: { id: true },
+      });
+      if (batchNow) throw new BusinessError(UNDO_STEP_CHANGED_MESSAGE, 409, "VALIDATION_ERROR");
+      const freshItems = await tx.shipmentContainerItem.findMany({ where: { containerId: container.id }, select: { shipmentId: true } });
+      /**
+       * ⚠️⚠️ **先按 id 排序把这批运单全锁住，再动它们**（2026-08-29 补）。
+       *
+       * 原来这里一把运单锁都没有，直接 deleteMany 轨迹 + updateMany 运单 ——
+       * updateMany 的行锁是 Postgres **按扫描顺序**取的，方向不固定，
+       * 而「推进柜子状态」那条路是 `[...ids].sort()` 逐个锁的（本文件 ~429 行）。
+       * 一边有序、一边随机，两个柜共用同一批运单（分柜后很常见）时会反向等待。
+       *
+       * 排序之外还有一个理由：下面「读这次推进记录里的来路和运单现在的状态、再改状态」是**先读后写**，
+       * 不锁的话，读完到写之间别人插一条轨迹，这里就会拿旧的算、把新的盖掉。
+       * 2027-01-02：挪到重算计划之前（见上面），锁的是锁后读到的柜里货。
+       */
+      // 走共用函数，理由同上（推进那条）
+      try {
+        await lockShipmentsChildrenFirst(tx, freshItems.map((it: { shipmentId: string }) => it.shipmentId), auth.companyId);
+      } catch (e) {
+        // 读完柜里货、还没锁上那一下，某票货没了（刚被别人删单 / 卸柜）：柜子的记录变了，按那句说、不撤（Codex 第 6 轮：原来会报「运单不存在」404）
+        if (e instanceof ShipmentsNotFoundError) throw new BusinessError(UNDO_STEP_CHANGED_MESSAGE, 409, "VALIDATION_ERROR");
+        throw e;
+      }
+      let freshDates: Record<string, string> = {};
+      try { freshDates = freshContainer.statusDates ? JSON.parse(freshContainer.statusDates) : {}; } catch { freshDates = {}; }
+      const freshPlan = await legacyUndoPlan({ currentStatus: nowStatus, transportMode: freshContainer.transportMode, items: freshItems }, freshDates, auth.companyId, tx);
+      // 这一步要撤的那批推进记录（运单已经锁住，删轨迹插不进来）：下面删的、退的就是这一批，记号也算它（dsh 第 6 轮）
+      const freshPushLogs = await legacyPushLogs(tx, auth.companyId, freshPlan);
+      const freshToken = undoStepToken(
+        { id: container.id, currentStatus: nowStatus, transportMode: freshContainer.transportMode, statusDates: freshContainer.statusDates, sealedAt: freshContainer.sealedAt },
+        null, { ...freshPlan, pushLogs: freshPushLogs });
+      if (freshToken !== stepToken) throw new BusinessError(UNDO_STEP_CHANGED_MESSAGE, 409, "VALIDATION_ERROR");
+      // 下面都按锁后读到的来（记号一样 = 状态、时间表、封柜时间、推进时间、退到哪、这批推进记录都跟进门时一样；柜里货按锁后读到的）
+      const { shipmentIds, changedAt } = freshPlan;
 
       {
         const crossBox = crossFlowUndoMessage({ transportMode: freshContainer.transportMode, currentStatus: nowStatus }, prevStatus, []);
@@ -1312,19 +1404,7 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
       const undoneLogIds: string[] = [];
 
       if (changedAt && shipmentStatusOfThisPush && shipmentIds.length > 0) {
-        /**
-         * ⚠️⚠️ **先按 id 排序把这批运单全锁住，再动它们**（2026-08-29 补）。
-         *
-         * 原来这里一把运单锁都没有，直接 deleteMany 轨迹 + updateMany 运单 ——
-         * updateMany 的行锁是 Postgres **按扫描顺序**取的，方向不固定，
-         * 而「推进柜子状态」那条路是 `[...ids].sort()` 逐个锁的（本文件 ~429 行）。
-         * 一边有序、一边随机，两个柜共用同一批运单（分柜后很常见）时会反向等待。
-         *
-         * 排序之外还有一个理由：下面「读这次推进记录里的来路和运单现在的状态、再改状态」是**先读后写**，
-         * 不锁的话，读完到写之间别人插一条轨迹，这里就会拿旧的算、把新的盖掉。
-         */
-        // 走共用函数，理由同上（推进那条）
-        await lockShipmentsChildrenFirst(tx, shipmentIds, auth.companyId);
+        // 这批运单上面已经锁住了（2026-08-29 那条理由见上面；2027-01-02 挪上去的）
         /**
          * ⚠️⚠️ 每张运单退回「这次推进之前的状态」= 这次推进写的那条轨迹里的 fromStatus（2026-09-17 改）。
          *
@@ -1339,19 +1419,11 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
          *   · 没有这次推进记录的（后来才装进柜的，状态是装柜时按柜子补的）不动，跟原来一样。
          * 同一票有多条匹配（同一天同一状态推过两次）取最早写的那条 —— 那才是第一次推进之前的状态。
          */
-        const pushLogWhere = {
-          companyId: auth.companyId,
-          shipmentId: { in: shipmentIds },
-          changedAt,
-          toStatus: shipmentStatusOfThisPush,
-          // 同上：只删柜子推进自己写的那条，别人写的一条都不碰
-          id: { startsWith: PUSH_LOG_PREFIX },
-        };
-        const pushLogs = await tx.statusLog.findMany({
-          where: pushLogWhere,
-          orderBy: { id: "asc" },
-        });
-        const del = await tx.statusLog.deleteMany({ where: pushLogWhere });
+        // 删的就是上面算记号用的那一批（legacyPushLogs：柜里货 + 这次推进时间 + 推到的状态 + 只认柜子推进自己写的 sl_ctn_），按 id 删（2027-01-02）
+        const pushLogs = freshPushLogs;
+        const del = pushLogs.length > 0
+          ? await tx.statusLog.deleteMany({ where: { id: { in: pushLogs.map((l) => l.id) }, companyId: auth.companyId } })
+          : { count: 0 };
         deletedLogs = del.count;
         undoneLogIds.push(...pushLogs.map((l) => l.id));
         // 员工之前删掉的、本来也是这次推进写的记录（比如重复的「已封柜」）也算撤掉了，记进撤销日志（跟账本那条路一样）
@@ -1438,20 +1510,21 @@ export function registerContainerRoutes(app: MinimalHttpApp): void {
         await lockAndSyncParents(tx, parentNos, auth.companyId, syncParentStatusFromChildren);
       }
 
-      delete dates[container.currentStatus];
+      // 时间表、开船 / 到港日期按锁后读到的改（2027-01-02：原来拿事务外那份，这期间别人改过就盖回去了）
+      delete freshDates[container.currentStatus];
       const containerUpdate: Prisma.ContainerUpdateInput = {
         currentStatus: prevStatus!,
-        statusDates: JSON.stringify(dates),
+        statusDates: JSON.stringify(freshDates),
         updatedAt: new Date(),
       };
       // 开船/到港日期如果就是这次推进写进去的，一并撤掉
       // （changedAt 为 null 表示找不到这次推进的时间，那就不敢认这个日期是它写的，不动）
-      if (changedAt && container.currentStatus === "IN_TRANSIT" && container.departureDate
-          && container.departureDate.getTime() === changedAt.getTime()) {
+      if (changedAt && container.currentStatus === "IN_TRANSIT" && freshContainer.departureDate
+          && freshContainer.departureDate.getTime() === changedAt.getTime()) {
         containerUpdate.departureDate = null;
       }
-      if (changedAt && container.currentStatus === "ARRIVED" && container.ata
-          && container.ata.getTime() === changedAt.getTime()) {
+      if (changedAt && container.currentStatus === "ARRIVED" && freshContainer.ata
+          && freshContainer.ata.getTime() === changedAt.getTime()) {
         containerUpdate.ata = null;
       }
       await tx.container.update({ where: { id: container.id }, data: containerUpdate });

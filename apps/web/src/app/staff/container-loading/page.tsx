@@ -11,6 +11,7 @@ import { createQueryGate, createRequestGate } from "../../../modules/shared/requ
 import { useLiveRefresh } from "../../../modules/realtime/useRealtime";
 import { createYieldGuard } from "../../../modules/realtime/yield-guard";
 import { useIsPhone } from "../../../modules/layout/useIsPhone";
+import { blockingDialogOpen } from "../../../modules/layout/blocking-dialog";
 import { downloadContainerCustomerWorkbook, downloadContainerDispatchWorkbook } from "../../../modules/lastmile/exportDispatchWorkbooks";
 import {
   fetchLoadingManifests,
@@ -32,6 +33,7 @@ import {
 } from "../../../services/business-api";
 import { beijingDate, beijingNowMinute } from "../../../modules/shared/beijing-date";
 import { checkPushTime } from "../../../modules/staff/container-push-time";
+import { pickContainerAfterSearch } from "../../../modules/staff/container-search-open";
 import { formatTime } from "../../../modules/shipment/track-time";
 import { Finance2HoldPanel } from "../../../components/finance2/Finance2HoldPanel";
 import { FINANCE2_HOLD_EVENT } from "../../../services/finance2-holds-api";
@@ -145,6 +147,9 @@ const statusIn = (lang: StaffLang, status: string) => containerStatusIn(lang, st
 const statusNow = (status: string) => statusIn(readStaffLang(), status);
 const modeIn = (lang: StaffLang, mode: string | null | undefined) => (lang === "th" ? loadingModeNameTh(mode) : MODE_ZH(mode));
 const warehouseIn = (lang: StaffLang, id: string) => (lang === "th" ? WAREHOUSE_TH[id] ?? WAREHOUSE_ZH[id] ?? id : WAREHOUSE_ZH[id] ?? id);
+
+/** 刷新柜子列表：silent = 有变化时悄悄重拉；fromSearch = 员工点了「搜索」，搜完右边换成搜出来的柜（2027-01-02 老板） */
+type LoadListOpts = { silent?: boolean; fromSearch?: boolean };
 
 export default function StaffContainerLoadingPage() {
   const { lang, t } = useStaffLang();
@@ -406,7 +411,7 @@ export default function StaffContainerLoadingPage() {
   /** 员工点的「搜索」还在路上时，有变化的悄悄重拉先让路（modules/realtime/yield-guard.ts） */
   const listYield = useRef(createYieldGuard()).current;
   /** silent：有变化时悄悄重拉（2026-10-05 实时推送）——不开「加载中」、失败时列表照旧不清空、不报错 */
-  const loadList = useCallback(async (opts?: { silent?: boolean }) => {
+  const loadList = useCallback(async (opts?: LoadListOpts) => {
     const silent = opts?.silent === true;
     if (silent && !listYield.allowSilent(() => void loadList({ silent: true }))) return; // 用户点的请求在路上：先让路，它回来再补（Codex 复查 2026-10-05）
     const ticket = listGate.begin();
@@ -415,6 +420,9 @@ export default function StaffContainerLoadingPage() {
       setLoading(true);
       setError("");
     }
+    /* 员工点「搜索」（2027-01-02 老板「改成搜完自动打开搜出来的柜子」）：记下出发时是第几次换柜，
+       结果回来时员工没自己换过柜才替他换；搜索路上他自己点了别的柜，就听他的 */
+    const pickedAt = opts?.fromSearch === true && !silent ? selectSeqRef.current : -1;
     const filter = silent && appliedFilterRef.current
       ? appliedFilterRef.current
       : { query: query.trim(), trackingNo: searchTrackingNo.trim(), status: statusFilter, transportMode: modeFilter };
@@ -423,7 +431,13 @@ export default function StaffContainerLoadingPage() {
       const items = await fetchLoadingManifests(filter);
       if (!listGate.isCurrent(ticket)) return; // 旧条件的响应后到，丢弃
       setList(items);
-      if (!selectedId && items.length > 0) selectManifest(items[0].id); // 2026-09-02 终审整改：走统一入口，同步认主人
+      if (pickedAt >= 0) {
+        // 右边开着的柜不在搜出来的结果里 → 换成结果第一个；一个都没搜到 → 收起来（modules/staff/container-search-open.ts）
+        const next = pickContainerAfterSearch(selectedIdRef.current, items.map((item) => item.id));
+        if (next !== null && selectSeqRef.current === pickedAt) selectManifest(next); // 没搜到收起来时手机也回列表（selectManifest 里）
+      } else if (!selectedId && !selectedIdRef.current && items.length > 0) selectManifest(items[0].id); // 2026-09-02 终审整改：走统一入口，同步认主人
+      // ↑ 再看 ref（2027-01-02 dsh 第 1 轮）：悄悄重拉让路后补发时用的是旧闭包，selectedId 可能还是空的，
+      //   其实搜索刚开了柜 —— 不看 ref 会再调一次 selectManifest 把详情清掉、卡在「加载中…」。删柜后 selectedId 是旧柜，照旧不自动开
     } catch (e) {
       if (!listGate.isCurrent(ticket)) return; // 旧请求的报错不许安到新请求头上
       if (silent) return;
@@ -441,6 +455,8 @@ export default function StaffContainerLoadingPage() {
       响应落地时核对「当前选中的柜子」还是不是出发时那个。每次渲染同步一次最新值。 */
   const selectedIdRef = useRef("");
   selectedIdRef.current = selectedId;
+  /** 第几次换柜（2027-01-02）：点「搜索」时记下，结果回来时没变才替员工换成搜出来的柜 */
+  const selectSeqRef = useRef(0);
 
   /** 2026-09-02 终审整改：换柜必须在用户点击处**同步**赋值 ref——上面那句渲染期赋值
       要等重渲染才跑，点击到重渲染之间的间隙里，旧柜的晚响应核对的还是旧值，会照样落地
@@ -448,11 +464,14 @@ export default function StaffContainerLoadingPage() {
   const selectManifest = (id: string) => {
     // 2026-09-02 复核整改：重复点当前柜子不清详情不挂加载态——selectedId 没变，
     // 下面的 useEffect 不会重发请求，挂了加载态就永远下不来；但上次加载失败时点它等于重试
-    if (id && id === selectedId && id === selectedIdRef.current) {
+    // 只认 ref（2027-01-02 dsh 第 1 轮）：ref 已经是这个柜 = 已经开着或马上开；旧闭包里的 selectedId 可能是空的，
+    // 照它判断会再走一遍换柜，把刚拉到的详情清掉、挂上加载态，selectedId 没变又不会重拉 → 卡在「加载中…」
+    if (id && id === selectedIdRef.current) {
       if (detailError) void loadDetail(id);
       return;
     }
     selectedIdRef.current = id; // 点击处同步认主人，晚到的旧响应立刻失效
+    selectSeqRef.current += 1; // 搜索路上换过柜，搜完就不再替员工换（loadList 的 pickedAt）
     // 文件名不带柜号。切柜后立即取消旧请求，哪怕 A → B → A，第一次下载也不能再生效。
     cancelCustomerExport();
     setSelectedShipments({});
@@ -465,7 +484,11 @@ export default function StaffContainerLoadingPage() {
     // 加载期间显示加载态，失败走「加载失败 + 点击重试」，两条路都不留旧详情。
     setDetail(null);
     setDetailError("");
-    if (id) setLoadingDetail(true); // 点击到 useEffect 发请求之间的间隙也显示加载态，不闪「请选择」
+    // 点击到 useEffect 发请求之间的间隙也显示加载态，不闪「请选择」；收起（id 空）时马上收掉加载态 ——
+    // 不然上一个柜的详情还在路上时，右边会一直转「加载中」到它回来（2027-01-02 Codex 第 1 轮）
+    setLoadingDetail(Boolean(id));
+    // 收起右边（没搜到、删了这个柜）时手机回到列表：手机上没有「左侧」，停在详情里只看到「选择左侧…」（Codex 第 1 轮 / dsh 第 2 轮）
+    if (!id) setPhoneShowDetail(false);
     setSelectedId(id);
   };
 
@@ -497,6 +520,8 @@ export default function StaffContainerLoadingPage() {
       if (!detailGate.isCurrent(ticket) || selectedIdRef.current !== id) return; // 号作废或用户已点到别的柜子，A 的详情不落地
       detailRevRef.current += 1;
       setDetail(d);
+      // 上一次没拉下来留下的报错：这次拉到了就清掉（悄悄重拉拉到了也算）—— 不然详情回来了页面还一直显示「加载失败」（第 5 轮审查 Codex 1）
+      setDetailError("");
     } catch (e) {
       if (!detailGate.isCurrent(ticket) || selectedIdRef.current !== id) return; // 旧柜子的报错也不弹
       if (silent && detailRef.current?.id === id) return; // 悄悄重拉失败、手上就是这个柜的详情：接着显示
@@ -520,6 +545,12 @@ export default function StaffContainerLoadingPage() {
      三样放在同一次重拉里：useLiveRefresh 保证同一时间只拉一份、拉的时候又来变化就拉完再补一次，不会叠起来。 */
   const detailRef = useRef(detail);
   detailRef.current = detail;
+  /** 页面上画出来的柜子状态换过几次（2027-01-02 Codex 第 3 轮）：按画出来的详情记，哪个柜、什么状态变了才 +1 —— A → B → A 也算变过；
+      状态没变的正常刷新不加。撤销预览回来时拿它看「等预览这一下页面上的状态动过没有」（哪怕又变回来了） */
+  const statusSeqRef = useRef({ key: "", seq: 0 });
+  if (detail && statusSeqRef.current.key !== `${detail.id}\n${detail.status}`) {
+    statusSeqRef.current = { key: `${detail.id}\n${detail.status}`, seq: statusSeqRef.current.seq + 1 };
+  }
   useLiveRefresh({
     topics: ["shipping"],
     refresh: async () => {
@@ -657,6 +688,23 @@ export default function StaffContainerLoadingPage() {
     if (selectedIdRef.current === pushId) void loadDetail(pushId, { silent: true });
   };
 
+  /** 撤销预览的门闩（2027-01-02 Codex 第 2 轮）：点撤销时领号；连点两次只认最后一次；手机上回到柜子列表、离开这一页都作废 ——
+      选中的柜没变、人却已经不在看它，预览回来再弹「撤销这个柜子的…」，员工看着列表 / 新页面里别的柜会以为问的是那个。
+      手机回列表（点「返回柜子列表」、转成竖屏）由下面「详情看不见就作废」那句管（第 5 轮起，原来按钮里那句跟它重复，删了） */
+  const undoGate = useRef(createRequestGate()).current;
+  useEffect(() => () => undoGate.cancel(), [undoGate]);
+  /* 右边详情看不见了也作废（2027-01-02 Codex 第 3 轮）：手机上停在柜子列表时详情是藏起来的 —— 横屏转竖屏（电脑宽度变成手机宽度）
+     不经过「返回柜子列表」也会直接变成列表，预览回来再弹框，员工看着列表里别的柜会以为问的是那个。渲染时同步一份，弹框前再看一眼。
+     详情区自己只剩「加载中… / 加载失败 / 请选择」也算看不见（第 5 轮审查 Codex 1 / dsh 2）：跟下面详情区的显示条件一个口径 ——
+     改运输方式、装卸货以后重拉详情那一下，右边只有「加载中」，左边列表可能已经只剩别的柜 */
+  const detailHidden = (isPhone && !phoneShowDetail) || loadingDetail || Boolean(detailError) || !detail || detail.id !== selectedId;
+  const detailShownRef = useRef(true);
+  detailShownRef.current = !detailHidden;
+  useEffect(() => { if (detailHidden) undoGate.cancel(); }, [detailHidden, undoGate]);
+  /** 页面自己的弹窗（卸柜 / 删柜、选件数）开着没有（渲染时同步）：撤销预览回来时看（全站挂在 body 上的弹窗见 blocking-dialog.ts） */
+  const ownDialogOpenRef = useRef(false);
+  ownDialogOpenRef.current = Boolean(unloadDialog || bulkPieceDialog);
+
   /** 推错了：整柜退回上一步（2026-09-17 起按推进账本撤最近一笔），柜里还停在这一步的运单跟着退、这一步的轨迹一起删掉 */
   const handleUndoStatus = async () => {
     if (!selectedId || !detail || undoing) return;
@@ -666,15 +714,38 @@ export default function StaffContainerLoadingPage() {
     const nowLabel = statusNow(detail.status);
     // 2026-09-17（推进账本）：先问后端这次撤销会怎样，写进确认框，员工点之前就知道退到哪、谁不动
     let preview: Awaited<ReturnType<typeof fetchUndoPreview>>;
+    const undoSeq = selectSeqRef.current;
+    const undoStatusSeq = statusSeqRef.current.seq;
+    const undoTicket = undoGate.begin();
+    /** 预览回来还能不能接着走：号没作废（没再点一次、没回手机列表、没离开这一页、手机上详情没被藏起来）、详情现在看得见、
+        还是这个柜、这期间没换过柜 */
+    const stillOnIt = () => undoGate.isCurrent(undoTicket) && detailShownRef.current && selectedIdRef.current === selectedId && selectSeqRef.current === undoSeq;
     try {
       preview = await fetchUndoPreview(selectedId);
     } catch (e) {
-      setError(errNow(e, "clUndoFailed"));
+      if (stillOnIt()) setError(errNow(e, "clUndoFailed")); // 人已经不在这个柜上：别把它的报错挂到别的柜上（dsh / Codex 第 2 轮）
       return;
     }
+    /* 等预览的这一下员工换了柜（手点别的柜、搜完自动打开，2027-01-02 Codex 第 1 轮）：确认框里写的是这个柜的状态，
+       屏幕上却是别的柜，点了确定撤的是这个柜 —— 换过就不弹、不撤（A → B → A 也算换过，再点一次撤销就是） */
+    if (!stillOnIt()) return;
     if (preview.currentStatus !== detail.status) {
       setError(tn("clUndoChanged"));
       await loadDetail(selectedId);
+      return;
+    }
+    // 页面上画出来的状态等预览这一下动过（Codex 第 2 轮）：实时刷新可能已经把它改了，确认框别问旧状态；
+    // 变了又变回来也算（状态记号，第 3 轮审查 Codex 3）：别人撤了这一步又推回同一个状态，预览说的「退到哪」已经不是现在这一笔了。
+    // 页面自己已经是新的了：只提示、不再重拉 —— 非静默重拉会把员工刚给下一步推进填的备注清掉（第 3 轮审查 Codex 4）。
+    // 原来还比了一句 detailRef 的状态：状态变了记号一定跟着变、详情没了上面「看不见」已经挡住，第 6 轮删了重复的那半句
+    if (statusSeqRef.current.seq !== undoStatusSeq) {
+      setError(tn("clUndoChanged"));
+      return;
+    }
+    // 页面上盖着别的弹窗（另一个柜的超方提醒、物流轨迹、卸柜 / 选件数）：这时弹确认框，员工看着那个框里的柜号 / 运单号会以为问的是它。
+    // 不弹、不撤，说一声，关了那个框再点撤销（2027-01-02 Codex 第 3 轮）
+    if (ownDialogOpenRef.current || blockingDialogOpen()) {
+      setError(tn("clUndoDialogOpen"));
       return;
     }
     const prevLabel = statusNow(preview.prevStatus);
@@ -691,7 +762,8 @@ export default function StaffContainerLoadingPage() {
     if (!ok) return;
     setUndoing(true);
     try {
-      const result = await undoContainerStatus(selectedId, detail.status);
+      // 带上预览给的记号（2027-01-02）：员工确认框里看的是哪一笔，后台就只撤那一笔，中途被别人撤了又推回来就不撤
+      const result = await undoContainerStatus(selectedId, detail.status, preview.undoToken);
       const skippedCount = result.skippedShipments?.length ?? 0;
       setToast(tn("clUndone", {
         undone: statusNow(result.undoneStatus), current: statusNow(result.currentStatus),
@@ -736,8 +808,11 @@ export default function StaffContainerLoadingPage() {
       await deleteContainer(selectedId, deletingCargo ? unloadReason ?? undefined : undefined,
         deletingCargo ? unloadDialog.cargoRevision : detail.cargoRevision);
       setToast(tn("clDeleted"));
-      selectManifest(""); // 2026-09-02 终审整改：走统一入口，同步认主人
-      setDetail(null);
+      // 删柜请求在路上时员工换了柜（手点、搜完自动打开，2027-01-02 Codex 第 1 轮）：还开着被删的这个柜才收起右边，不然会把刚打开的柜关掉
+      if (selectedIdRef.current === selectedId) {
+        selectManifest(""); // 2026-09-02 终审整改：走统一入口，同步认主人
+        setDetail(null);
+      }
       await loadList();
       await loadShipmentList();
     } catch (e) {
@@ -937,7 +1012,7 @@ export default function StaffContainerLoadingPage() {
             </select>
           );
         })()}
-        <button onClick={() => void loadList()} style={{ border: "none", borderRadius: 6, padding: "8px 16px", background: "var(--c-blue)", color: "var(--white)", fontWeight: 500, fontSize: 13, cursor: "pointer" }}>{t("clSearch")}</button>
+        <button onClick={() => void loadList({ fromSearch: true })} style={{ border: "none", borderRadius: 6, padding: "8px 16px", background: "var(--c-blue)", color: "var(--white)", fontWeight: 500, fontSize: 13, cursor: "pointer" }}>{t("clSearch")}</button>
         <button onClick={() => setShowCreate(!showCreate)} style={{ border: "1px solid var(--l-strong)", borderRadius: 6, padding: "8px 16px", background: "var(--white)", fontSize: 13, cursor: "pointer", color: "var(--t-strong)" }}>
           {showCreate ? t("clCollapse") : t("clNewContainer")}
         </button>
@@ -1060,8 +1135,11 @@ export default function StaffContainerLoadingPage() {
                           try {
                             await setManifestTransportMode(detail.id, mode);
                             setToast(tn("clMarkedMode", { no: detail.manifestNo, mode: modeIn(readStaffLang(), mode === "land" ? "land" : "sea") }));
-                            setTargetStatus("");
-                            setNextStop("");
+                            // 请求在路上时员工换了柜（2027-01-02 Codex 第 1 轮）：只清这个柜的目标状态、下一站，别把新柜刚填的清掉
+                            if (selectedIdRef.current === detail.id) {
+                              setTargetStatus("");
+                              setNextStop("");
+                            }
                             await loadDetail(detail.id);
                             await loadList();
                           } catch (err) {

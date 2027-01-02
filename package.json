@@ -83,6 +83,7 @@
     "test:sign-photos-multi": "tsx scripts/test-sign-photos-multi.ts",
     "test:search-loading": "tsx scripts/test-search-loading.ts",
     "test:container-customer-export": "tsx scripts/test-container-customer-export.ts",
+    "test:cl-search-open": "tsx scripts/test-cl-search-open.ts",
     "test:container-customer-export-db": "tsx scripts/test-container-customer-export-db.ts",
     "test:customs-sheet": "tsx scripts/test-customs-sheet.ts",
     "test:customs-sheet-db": "tsx scripts/test-customs-sheet-db.ts",

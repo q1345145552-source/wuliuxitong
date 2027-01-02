@@ -746,9 +746,11 @@ export default function RoleShell(props: {
       </div>
       {phoneTabViews.length > 0 ? <PhoneTabBar tabs={phoneTabViews} onMore={() => setSidebarOpen(true)} /> : null}
 
-      {/* 修改密码弹窗：三端共用，改的永远是当前登录的这个账号 */}
+      {/* 修改密码弹窗：三端共用，改的永远是当前登录的这个账号。
+          data-blocking-dialog：装柜页撤销预览回来时看见它盖着就不弹确认框（modules/layout/blocking-dialog.ts，2027-01-02） */}
       {pwdOpen && (
         <div
+          data-blocking-dialog=""
           style={{
             position: "fixed", inset: 0, zIndex: 60, display: "flex",
             alignItems: "center", justifyContent: "center",

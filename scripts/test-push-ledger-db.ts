@@ -1098,6 +1098,418 @@ async function main(): Promise<void> {
         assert.equal(noExpect.status, 200, noExpect.message);
       });
     } catch (e) { failures++; console.log(`  ❌ 这个场景中途出错，后面几步没跑完：${e instanceof Error ? e.message.split("\n")[0] : String(e)}`); }
+
+    console.log("\n【20 撤销预览给的记号（undoToken，2027-01-02 装柜管理撤销 Codex 第 3 轮）：预览之后别人撤了又推回同一个状态 —— 带旧记号撤 409 一个字不动，重新预览拿新记号才撤；没账本的老柜子同理；进门核对完、加锁之前那一下被改也挡；不带记号的老页面照旧】");
+    try {
+      const undoTok = (boxId: string, expectStatus: string, undoToken: unknown) =>
+        call("POST /admin/containers/status/undo", ADMIN, { id: boxId, expectStatus, undoToken });
+      const preview = (boxId: string) => call("GET /admin/containers/status/undo-preview", ADMIN, {}, { id: boxId });
+      const snap = async (boxId: string, nos: string[]) => ({
+        box: await boxStatus(boxId),
+        ships: await Promise.all(nos.map((n) => statusOf(n))),
+        batches: await pm.containerPushBatch.count({ where: { containerId: boxId } }),
+        logs: await pm.statusLog.count({ where: { companyId: CO, shipment: { trackingNo: { in: nos } } } }),
+        dates: (await pm.container.findUnique({ where: { id: boxId }, select: { statusDates: true } }))?.statusDates ?? null,
+        logIds: (await pm.statusLog.findMany({ where: { companyId: CO, shipment: { trackingNo: { in: nos } } }, select: { id: true }, orderBy: { id: "asc" } })).map((x: Row) => x.id),
+        batchIds: (await pm.containerPushBatch.findMany({ where: { containerId: boxId }, select: { id: true }, orderBy: { seq: "asc" } })).map((x: Row) => x.id),
+        when: await pm.container.findUnique({ where: { id: boxId }, select: { departureDate: true, ata: true, sealedAt: true } }).then((c: Row) => [c?.departureDate?.toISOString() ?? null, c?.ata?.toISOString() ?? null, c?.sealedAt?.toISOString() ?? null]),
+      });
+      /** 上线前推的老柜子：正常推几步再把账本删掉（时间表、运输方式留着，老柜子撤销就按这两样找上一步） */
+      const legacyAt = async (steps: Array<[string, string]>) => {
+        const pp = await seedShipment(); const bx = await newBox(); const cc = await load(bx.id, pp);
+        await pushAll(bx.id, steps);
+        await pm.containerPushBatch.deleteMany({ where: { containerId: bx.id } });
+        return { id: bx.id, nos: [pp, cc] };
+      };
+      /** 下一次开事务（撤销加锁那一下）之前先做 fn —— 模拟「进门核对完记号、还没加锁」时别人动了柜子。返回 fn 真跑过没有 */
+      const beforeNextTx = (fn: () => Promise<unknown>) => {
+        const own = Object.prototype.hasOwnProperty.call(pm, "$transaction");
+        const real = pm.$transaction;
+        const restore = () => { if (own) pm.$transaction = real; else delete pm.$transaction; };
+        let ran = false;
+        pm.$transaction = async (...args: any[]) => {
+          restore();
+          ran = true;
+          await fn();
+          return real.apply(pm, args);
+        };
+        return () => { restore(); return ran; };
+      };
+      const sea3: Array<[string, string]> = [["SEALED", "2026-08-25"], ["IN_TRANSIT", "2026-09-01"], ["ARRIVED", "2026-09-13"]];
+
+      // ① 有账本：已封柜 → 运输中。甲点撤销，预览说「退回已封柜」；乙撤了这一步、又推延迟开船、运输中 —— 状态又是运输中
+      const p1 = await seedShipment(); const box1 = await newBox(); const c1 = await load(box1.id, p1);
+      await pushAll(box1.id, [["SEALED", "2026-08-25"], ["IN_TRANSIT", "2026-09-01"]]);
+      const pv1 = await preview(box1.id);
+      const byOther = await undo(box1.id, "IN_TRANSIT");
+      await pushAll(box1.id, [["DELAY_DEPARTED", "2026-09-02"], ["IN_TRANSIT", "2026-09-03"]]);
+      const before1 = await snap(box1.id, [p1, c1]);
+      const stale1 = await undoTok(box1.id, "IN_TRANSIT", pv1.data?.undoToken);
+      const after1 = await snap(box1.id, [p1, c1]);
+      const pv1b = await preview(box1.id);
+      const fresh1 = await undoTok(box1.id, "IN_TRANSIT", pv1b.data?.undoToken);
+      const box1Now = await boxStatus(box1.id);
+      expect("有账本：别人撤了又推回运输中，带旧记号撤 409、柜子 / 货 / 账本 / 轨迹 / 时间表一个没动；重新预览说退回延迟开船，带新记号撤 200、柜子延迟开船", () => {
+        assert.equal(pv1.status, 200, pv1.message);
+        assert.equal(pv1.data.prevStatus, "SEALED");
+        assert.match(String(pv1.data.undoToken), /^ledger:cpb_/);
+        assert.equal(byOther.status, 200, byOther.message);
+        assert.equal(stale1.status, 409, stale1.message);
+        assert.match(stale1.message, /记录刚刚变了/);
+        assert.deepEqual(after1, before1);
+        assert.equal(pv1b.status, 200, pv1b.message);
+        assert.equal(pv1b.data.prevStatus, "DELAY_DEPARTED");
+        assert.notEqual(pv1b.data.undoToken, pv1.data.undoToken);
+        assert.equal(fresh1.status, 200, fresh1.message);
+        assert.equal(fresh1.data.currentStatus, "DELAY_DEPARTED");
+        assert.equal(box1Now, "DELAY_DEPARTED");
+      });
+
+      // ② 老柜子：预览是 legacy 记号；别人在这个柜上同状态续写了一句（记进账本、时间表这一格也更新）—— 柜子还是已到港，可已经不是预览认的那一步
+      const l2 = await legacyAt(sea3);
+      const pv2 = await preview(l2.id);
+      const rSame = await push(l2.id, "ARRIVED");
+      const before2 = await snap(l2.id, l2.nos);
+      const stale2 = await undoTok(l2.id, "ARRIVED", pv2.data?.undoToken);
+      const after2 = await snap(l2.id, l2.nos);
+      expect("老柜子：预览给 legacy 记号（退回运输中）；别人同状态续写了一笔，带旧记号撤 409、一个没动", () => {
+        assert.equal(pv2.status, 200, pv2.message);
+        assert.equal(pv2.data.mode, "legacy");
+        assert.equal(pv2.data.prevStatus, "IN_TRANSIT");
+        assert.match(String(pv2.data.undoToken), /^legacy:[0-9a-f]{32}$/);
+        assert.equal(rSame.status, 200, rSame.message);
+        assert.equal(stale2.status, 409, stale2.message);
+        assert.match(stale2.message, /记录刚刚变了/);
+        assert.deepEqual(after2, before2);
+      });
+
+      // ③ 老柜子，预览之后时间表变了（直接改库模拟；状态没变、还是没账本）→ 带旧记号撤 409；重新预览、带新记号撤 200，退回运输中
+      const l3 = await legacyAt(sea3);
+      const pv3 = await preview(l3.id);
+      const d3 = JSON.parse((await pm.container.findUnique({ where: { id: l3.id }, select: { statusDates: true } })).statusDates);
+      d3.SEALED = "2026-08-24T00:00:00.000Z";
+      await pm.container.update({ where: { id: l3.id }, data: { statusDates: JSON.stringify(d3) } });
+      const before3 = await snap(l3.id, l3.nos);
+      const stale3 = await undoTok(l3.id, "ARRIVED", pv3.data?.undoToken);
+      const after3 = await snap(l3.id, l3.nos);
+      const pv3b = await preview(l3.id);
+      const fresh3 = await undoTok(l3.id, "ARRIVED", pv3b.data?.undoToken);
+      const l3Now = await boxStatus(l3.id);
+      expect("老柜子：预览之后时间表变了，带旧记号撤 409、一个没动；重新预览带新记号撤 200，柜子退回运输中", () => {
+        assert.equal(stale3.status, 409, stale3.message);
+        assert.deepEqual(after3, before3);
+        assert.equal(pv3b.data.mode, "legacy");
+        assert.notEqual(pv3b.data.undoToken, pv3.data.undoToken);
+        assert.equal(fresh3.status, 200, fresh3.message);
+        assert.equal(l3Now, "IN_TRANSIT");
+      });
+
+      // ④ 进门核对记号时还对得上，加锁之前那一下别人撤了又推回来（有账本）：锁里也核出来，不撤，409（第 5 轮审查 Codex 5：原来锁里这句默认 400）
+      const p4 = await seedShipment(); const box4 = await newBox(); const c4 = await load(box4.id, p4);
+      await pushAll(box4.id, [["SEALED", "2026-08-25"], ["IN_TRANSIT", "2026-09-01"]]);
+      const pv4 = await preview(box4.id);
+      const done4 = beforeNextTx(async () => { await undo(box4.id, "IN_TRANSIT"); await pushAll(box4.id, [["IN_TRANSIT", "2026-09-02"]]); });
+      const race4 = await undoTok(box4.id, "IN_TRANSIT", pv4.data?.undoToken);
+      const ran4 = done4();
+      const state4 = await snap(box4.id, [p4, c4]);
+      const pv4b = await preview(box4.id);
+      expect("有账本、加锁前那一下被撤了又推回运输中：409 不撤（锁里核出最近一笔变了），柜子还是运输中、账本还是 2 笔", () => {
+        assert.ok(ran4, "没插进去（测试本身没测到）");
+        assert.equal(race4.status, 409, race4.message);
+        assert.match(race4.message, /刚刚被别人改过/);
+        assert.equal(state4.box, "IN_TRANSIT");
+        assert.equal(state4.batches, 2);
+        assert.equal(pv4b.data.prevStatus, "SEALED");
+      });
+
+      // ⑤ 老柜子：进门核对时还对得上，加锁之前那一下 ——
+      //   a 只改了时间表（没推、没账本）→ 锁里按锁后读到的重算，记号对不上 409（第 5 轮审查 Codex 8：单独证明时间表那道）
+      //   b 同状态续写、日期填得跟原来一样（时间表一个字没变，账本多了一笔）→ 409（单独证明「有账本了」那道）
+      //   c 跟 b 一样但页面没带记号（老页面）→ 也 409，不拿进门时算的旧计划撤（第 5 轮审查 Codex 3）
+      const l5a = await legacyAt(sea3);
+      const pv5a = await preview(l5a.id);
+      const done5a = beforeNextTx(async () => {
+        const row = await pm.container.findUnique({ where: { id: l5a.id }, select: { statusDates: true } });
+        const d = JSON.parse(row.statusDates); d.SEALED = "2026-08-24T00:00:00.000Z";
+        await pm.container.update({ where: { id: l5a.id }, data: { statusDates: JSON.stringify(d) } });
+      });
+      const race5a = await undoTok(l5a.id, "ARRIVED", pv5a.data?.undoToken);
+      const ran5a = done5a();
+      const state5a = await snap(l5a.id, l5a.nos);
+      expect("老柜子、加锁前那一下只改了时间表：409，柜子还是已到港、没有账本、货没动", () => {
+        assert.ok(ran5a, "没插进去（测试本身没测到）");
+        assert.equal(race5a.status, 409, race5a.message);
+        assert.match(race5a.message, /记录刚刚变了/);
+        assert.equal(state5a.box, "ARRIVED");
+        assert.equal(state5a.batches, 0);
+        assert.deepEqual(state5a.ships, ["arrivedPort", "arrivedPort"]);
+      });
+      for (const withToken of [true, false]) {
+        const l5 = await legacyAt(sea3);
+        const pv5 = await preview(l5.id);
+        const datesBefore = (await snap(l5.id, l5.nos)).dates;
+        const done5 = beforeNextTx(async () => { const r = await push(l5.id, "ARRIVED", "2026-09-13"); assert.equal(r.status, 200, r.message); });
+        const race5 = withToken ? await undoTok(l5.id, "ARRIVED", pv5.data?.undoToken) : await undo(l5.id, "ARRIVED");
+        const ran5 = done5();
+        const state5 = await snap(l5.id, l5.nos);
+        expect(`老柜子、加锁前那一下同状态续写（日期一样，时间表没变、账本多一笔），${withToken ? "带记号" : "老页面不带记号"}：409，柜子还是已到港、账本那 1 笔还在（没撤成「运输中 + 账本对不上」）`, () => {
+          assert.ok(ran5, "没插进去（测试本身没测到）");
+          assert.equal(state5.dates, datesBefore, "这个用例要的是时间表一个字没变（才单独证明「有账本了」那道）");
+          assert.equal(race5.status, 409, race5.message);
+          assert.match(race5.message, /记录刚刚变了/);
+          assert.equal(state5.box, "ARRIVED");
+          assert.equal(state5.batches, 1);
+          assert.deepEqual(state5.ships, ["arrivedPort", "arrivedPort"]);
+        });
+      }
+
+      // ⑤d 空柜（柜里没货）的老柜子：加锁前那一下同状态续写、日期一样 —— 没货就没有推进记录、时间表也没变，只多了一笔账本，
+      //    只有「这期间有没有推出账本」那道认得出（第 7 轮：改坏检查照出来 ⑤b 里推进记录那道也能挡，单独补空柜这种）
+      for (const withToken of [true, false]) {
+        const bx = await newBox();
+        await pushAll(bx.id, sea3);
+        await pm.containerPushBatch.deleteMany({ where: { containerId: bx.id } });
+        const pv5d = await preview(bx.id);
+        const before5d = await snap(bx.id, []);
+        const done5d = beforeNextTx(async () => { const r = await push(bx.id, "ARRIVED", "2026-09-13"); assert.equal(r.status, 200, r.message); });
+        const race5d = withToken ? await undoTok(bx.id, "ARRIVED", pv5d.data?.undoToken) : await undo(bx.id, "ARRIVED");
+        const ran5d = done5d();
+        const state5d = await snap(bx.id, []);
+        expect(`空柜老柜子、加锁前那一下同状态续写（没有推进记录、时间表没变，只多一笔账本），${withToken ? "带记号" : "老页面不带记号"}：409，柜子还是已到港、账本那 1 笔还在`, () => {
+          assert.equal(pv5d.status, 200, pv5d.message);
+          assert.ok(ran5d, "没插进去（测试本身没测到）");
+          assert.equal(state5d.dates, before5d.dates, "这个用例要的是时间表一个字没变");
+          assert.equal(race5d.status, 409, race5d.message);
+          assert.equal(state5d.box, "ARRIVED");
+          assert.equal(state5d.batches, 1);
+        });
+      }
+
+      // ⑥ 不带记号的老页面（上线那一刻还开着的）：照旧只核对状态，能撤
+      const p6 = await seedShipment(); const box6 = await newBox(); await load(box6.id, p6);
+      await pushAll(box6.id, [["SEALED", "2026-08-25"], ["IN_TRANSIT", "2026-09-01"]]);
+      const old6 = await undo(box6.id, "IN_TRANSIT");
+      const box6Now = await boxStatus(box6.id);
+      expect("不带记号（老页面）照旧撤：200、柜子退回已封柜", () => {
+        assert.equal(old6.status, 200, old6.message);
+        assert.equal(box6Now, "SEALED");
+      });
+
+      // ⑦⑧ 第 5 轮审查 Codex 2：老柜子时间表是空的（线上老柜子大多这样），「这次推进是什么时候」是去柜里货的推进记录里找最后一条。
+      //   柜里那票货有两条到港记录：真推的（运输中 → 已到港，9-13）和后来一条重复的（已到港 → 已到港，9-14）。预览认的是 9-14 那条（0 票跟着退）；
+      //   别人删掉重复那条（状态没变、还剩一条到港，删得掉）—— 柜子身上什么都没变，再撤就会删掉 9-13 那条真的、把货退回运输中
+      const legacyNoDates = async () => {
+        const bx = await legacyAt(sea3);
+        await pm.container.update({ where: { id: bx.id }, data: { statusDates: null } });
+        const child = await pm.shipment.findFirst({ where: { trackingNo: bx.nos[1], companyId: CO }, select: { id: true } });
+        const dupId = `sl_ctn_${Date.now()}_${seq++}_dup_${P}`;
+        await pm.statusLog.create({ data: {
+          id: dupId, companyId: CO, shipmentId: child.id, operatorId: STAFF.userId, operatorRole: "staff", operatorName: STAFF.name,
+          fromStatus: "arrivedPort", toStatus: "arrivedPort", remark: "重复的到港记录", changedAt: new Date("2026-09-14T00:00:00.000Z"),
+        } });
+        return { ...bx, dupId };
+      };
+      const l7 = await legacyNoDates();
+      const pv7 = await preview(l7.id);
+      const del7 = await call("POST /staff/shipments/track/delete-log", STAFF, { logId: l7.dupId });
+      const before7 = await snap(l7.id, l7.nos);
+      const stale7 = await undoTok(l7.id, "ARRIVED", pv7.data?.undoToken);
+      const after7 = await snap(l7.id, l7.nos);
+      const pv7b = await preview(l7.id);
+      const fresh7 = await undoTok(l7.id, "ARRIVED", pv7b.data?.undoToken);
+      const end7 = await snap(l7.id, l7.nos);
+      expect("老柜子时间表空：预览认重复那条（0 票跟着退）；别人删掉重复那条后带旧记号撤 409、一个没动；重新预览 1 票跟着退，带新记号撤成、柜子运输中、那票货退回运输中", () => {
+        assert.equal(pv7.status, 200, pv7.message);
+        assert.equal(pv7.data.mode, "legacy");
+        assert.equal(pv7.data.revertCount, 0, JSON.stringify(pv7.data));
+        assert.equal(del7.status, 200, del7.message);
+        assert.equal(stale7.status, 409, stale7.message);
+        assert.match(stale7.message, /记录刚刚变了/);
+        assert.deepEqual(after7, before7);
+        assert.equal(pv7b.data.revertCount, 1, JSON.stringify(pv7b.data));
+        assert.notEqual(pv7b.data.undoToken, pv7.data.undoToken);
+        assert.equal(fresh7.status, 200, fresh7.message);
+        assert.equal(end7.box, "IN_TRANSIT");
+        assert.equal(end7.ships[1], "departed");
+      });
+      for (const withToken of [true, false]) {
+        const l8 = await legacyNoDates();
+        const pv8 = await preview(l8.id);
+        const done8 = beforeNextTx(async () => { const r = await call("POST /staff/shipments/track/delete-log", STAFF, { logId: l8.dupId }); assert.equal(r.status, 200, r.message); });
+        const race8 = withToken ? await undoTok(l8.id, "ARRIVED", pv8.data?.undoToken) : await undo(l8.id, "ARRIVED");
+        const ran8 = done8();
+        const state8 = await snap(l8.id, l8.nos);
+        const realLeft = await pm.statusLog.count({ where: { companyId: CO, shipment: { trackingNo: l8.nos[1] }, toStatus: "arrivedPort", id: { startsWith: "sl_ctn_" } } });
+        expect(`老柜子时间表空、进门核完加锁前那一下别人删掉了重复那条，${withToken ? "带记号" : "老页面不带记号"}：409 不撤（锁里按锁后读到的重算，推进时间变了），9-13 那条真记录还在、货还是已到港`, () => {
+          assert.ok(ran8, "没插进去（测试本身没测到）");
+          assert.equal(race8.status, 409, race8.message);
+          assert.match(race8.message, /记录刚刚变了/);
+          assert.equal(state8.box, "ARRIVED");
+          assert.deepEqual(state8.ships, ["arrivedPort", "arrivedPort"]);
+          assert.equal(realLeft, 1, "真推的那条到港记录被删了");
+        });
+      }
+
+      // ⑨ 带了记号却是空的 / 不是字符串：400，一个字不动（第 5 轮审查 Codex 3：不当成老页面悄悄放过）
+      const l9 = await legacyAt(sea3);
+      const before9 = await snap(l9.id, l9.nos);
+      const bad9 = [await undoTok(l9.id, "ARRIVED", ""), await undoTok(l9.id, "ARRIVED", "   "), await undoTok(l9.id, "ARRIVED", 123), await undoTok(l9.id, "ARRIVED", null)];
+      const after9 = await snap(l9.id, l9.nos);
+      expect("记号是空串 / 空格 / 数字 / null：都 400、一个字不动", () => {
+        assert.deepEqual(bad9.map((r) => r.status), [400, 400, 400, 400], bad9.map((r) => r.message).join(" | "));
+        assert.deepEqual(after9, before9);
+      });
+
+      // ⑩ 整柜（第 6 轮审查 Codex 1）：最近一笔账本原来分两次查 —— 整柜唯一那笔（同状态续写）正好在两次中间被别人撤掉，第二次查到空就掉进老柜子那条路、
+      //    整柜被撤回「装柜中」。现在只查一次：测试里让撤销第一次查完账本、别人马上把那笔撤掉（替换 containerPushBatch.findFirst 插一手），老页面不带记号
+      const fcl = await pm.container.create({ data: {
+        companyId: CO, containerNo: uniq("FCL"), containerType: "40HQ", currentStatus: "SEALED", transportMode: "sea", isFcl: true,
+        statusDates: JSON.stringify({ SEALED: "2026-08-25T00:00:00.000Z" }),
+      } });
+      const rFcl = await push(fcl.id, "SEALED", "2026-08-25");
+      const afterFirstBatchRead = (fn: () => Promise<unknown>) => {
+        const d = pm.containerPushBatch;
+        const own = Object.prototype.hasOwnProperty.call(d, "findFirst");
+        const real = d.findFirst;
+        const restore = () => { if (own) d.findFirst = real; else delete d.findFirst; };
+        let ran = false;
+        d.findFirst = async (...args: any[]) => { const r = await real.apply(d, args); if (!ran) { ran = true; restore(); await fn(); } return r; };
+        return () => { restore(); return ran; };
+      };
+      const done10 = afterFirstBatchRead(async () => { const r = await undo(fcl.id, "SEALED"); assert.equal(r.status, 200, r.message); });
+      const race10 = await undo(fcl.id, "SEALED");
+      const ran10 = done10();
+      const fcl10 = await pm.container.findUnique({ where: { id: fcl.id }, select: { currentStatus: true } });
+      const fclBatches = await pm.containerPushBatch.count({ where: { containerId: fcl.id } });
+      expect("整柜：撤销第一次查完账本、唯一那笔就被别人撤了 —— 这次撤销不撤（不掉进老柜子那条路），整柜还是已封柜", () => {
+        assert.equal(rFcl.status, 200, rFcl.message);
+        assert.ok(ran10, "没插进去（测试本身没测到）");
+        assert.equal(race10.status, 409, race10.message);
+        assert.equal(fcl10?.currentStatus, "SEALED");
+        assert.equal(fclBatches, 0);
+      });
+
+      // ⑪ 单独的「封柜」接口（不记账本、不写时间表、不写推进记录，第 6 轮审查 Codex 2）：封 → 撤 → 再封（时间表成了 "{}"）→ 预览 →
+      //    别人撤了又重新封（只有封柜时间不一样）→ 旧记号 409；新预览新记号撤成
+      const p11 = await seedShipment(); const box11 = await newBox(); await load(box11.id, p11);
+      const seal11 = async () => { await new Promise((r) => setTimeout(r, 5)); return call("POST /staff/loading-manifests/seal", STAFF, {}, { id: box11.id }); };
+      const steps11 = [await seal11(), await undo(box11.id, "SEALED"), await seal11()];
+      const pv11 = await preview(box11.id);
+      steps11.push(await undo(box11.id, "SEALED"), await seal11());
+      const before11 = await snap(box11.id, [p11]);
+      const stale11 = await undoTok(box11.id, "SEALED", pv11.data?.undoToken);
+      const after11 = await snap(box11.id, [p11]);
+      const pv11b = await preview(box11.id);
+      const fresh11 = await undoTok(box11.id, "SEALED", pv11b.data?.undoToken);
+      const box11Now = await boxStatus(box11.id);
+      expect("单独封柜接口撤了又重新封：时间表、状态都一样，只有封柜时间变了 —— 旧记号 409、一个没动；新预览新记号撤成、柜子装柜中", () => {
+        assert.deepEqual(steps11.map((r) => r.status), [200, 200, 200, 200, 200], steps11.map((r) => r.message).join(" | "));
+        assert.equal(pv11.status, 200, pv11.message);
+        assert.equal(pv11.data.mode, "legacy");
+        assert.equal(before11.dates, "{}", "这个用例要的是时间表一样（才单独证明封柜时间那一项）");
+        assert.equal(stale11.status, 409, stale11.message);
+        assert.match(stale11.message, /记录刚刚变了/);
+        assert.deepEqual(after11, before11);
+        assert.notEqual(pv11b.data.undoToken, pv11.data.undoToken);
+        assert.equal(fresh11.status, 200, fresh11.message);
+        assert.equal(box11Now, "LOADING");
+      });
+
+      // ⑫ 同一个推进时间两条记录（dsh 第 6 轮）：老柜子时间表空，柜里那票货有两条时间完全一样的到港记录 —— 真推的（运输中 → 已到港）和一条重复的（已到港 → 已到港），
+      //    重复那条 id 排在前面：预览按 id 取到重复那条（0 票跟着退）；别人删掉重复那条，推进时间没变、退到哪没变，旧记号也得 409
+      const l12 = await legacyAt(sea3);
+      await pm.container.update({ where: { id: l12.id }, data: { statusDates: null } });
+      const child12 = await pm.shipment.findFirst({ where: { trackingNo: l12.nos[1], companyId: CO }, select: { id: true } });
+      const real12 = await pm.statusLog.findFirst({ where: { shipmentId: child12.id, toStatus: "arrivedPort", id: { startsWith: "sl_ctn_" } }, select: { id: true, changedAt: true } });
+      const dup12 = `sl_ctn_0000_dup_${seq++}_${P}`;
+      await pm.statusLog.create({ data: {
+        id: dup12, companyId: CO, shipmentId: child12.id, operatorId: STAFF.userId, operatorRole: "staff", operatorName: STAFF.name,
+        fromStatus: "arrivedPort", toStatus: "arrivedPort", remark: "同一时间的重复到港记录", changedAt: real12.changedAt,
+      } });
+      const pv12 = await preview(l12.id);
+      const del12 = await call("POST /staff/shipments/track/delete-log", STAFF, { logId: dup12 });
+      const before12 = await snap(l12.id, l12.nos);
+      const stale12 = await undoTok(l12.id, "ARRIVED", pv12.data?.undoToken);
+      const after12 = await snap(l12.id, l12.nos);
+      expect("同一推进时间两条到港记录、重复那条 id 在前：预览 0 票跟着退；删掉重复那条后推进时间、退到哪都没变，旧记号照样 409、一个没动", () => {
+        assert.ok(real12 && dup12 < real12.id, "测试要的是重复那条 id 排在真记录前面");
+        assert.equal(pv12.data.revertCount, 0, JSON.stringify(pv12.data));
+        assert.equal(del12.status, 200, del12.message);
+        assert.equal(stale12.status, 409, stale12.message);
+        assert.deepEqual(after12, before12);
+      });
+
+      // ⑬ 对照（第 6 轮审查 Codex 6）：⑦ 那样的数据没人删重复那条，员工照预览确认 —— 老柜子原来的推算规则：认最后那条（重复的），0 票跟着退
+      const l13 = await legacyNoDates();
+      const pv13 = await preview(l13.id);
+      const ok13 = await undoTok(l13.id, "ARRIVED", pv13.data?.undoToken);
+      const end13 = await snap(l13.id, l13.nos);
+      const left13 = await pm.statusLog.findMany({ where: { companyId: CO, shipment: { trackingNo: l13.nos[1] }, toStatus: "arrivedPort", id: { startsWith: "sl_ctn_" } }, select: { id: true } });
+      expect("对照：没人删重复那条，照预览确认 —— 预览 0 票跟着退、撤成，柜子运输中、那票货还是已到港（跟预览说的一样），删的是重复那条、真推的那条还在", () => {
+        assert.equal(pv13.data.revertCount, 0, JSON.stringify(pv13.data));
+        assert.equal(ok13.status, 200, ok13.message);
+        assert.equal(end13.box, "IN_TRANSIT");
+        assert.equal(end13.ships[1], "arrivedPort");
+        assert.equal(left13.length, 1);
+        assert.notEqual(left13[0].id, l13.dupId);
+      });
+
+      // ⑬b 进门核完、加锁之前管理员把一条更晚的推进记录从删除存底里恢复回来（第 7 轮：锁里重算计划那一道，单独只有它认得出）：
+      //     先删掉 9-14 那条重复的（现在推进时间是 9-13、1 票跟着退）→ 预览 → 加锁前恢复 9-14 那条 → 推进时间又成了 9-14，不撤
+      const l13b = await legacyNoDates();
+      const del13b = await call("POST /staff/shipments/track/delete-log", STAFF, { logId: l13b.dupId });
+      const pv13b = await preview(l13b.id);
+      const list13b = await call("GET /admin/shipments/track/deleted-logs", ADMIN, {}, { trackingNo: l13b.nos[1] });
+      const audit13b = (list13b.data?.items ?? []).find((i: Row) => i.log?.id === l13b.dupId);
+      const done13b = beforeNextTx(async () => { const r = await call("POST /admin/shipments/track/restore-log", ADMIN, { auditId: audit13b?.auditId ?? "x" }); assert.equal(r.status, 200, r.message); });
+      const race13b = await undoTok(l13b.id, "ARRIVED", pv13b.data?.undoToken);
+      const ran13b = done13b();
+      const state13b = await snap(l13b.id, l13b.nos);
+      const back13b = await pm.statusLog.count({ where: { id: l13b.dupId } });
+      expect("加锁前管理员恢复了一条更晚的推进记录：推进时间变了（9-13 → 9-14），409 不撤，货还是已到港、两条到港记录都在", () => {
+        assert.equal(del13b.status, 200, del13b.message);
+        assert.equal(pv13b.data.revertCount, 1, JSON.stringify(pv13b.data));
+        assert.ok(audit13b, JSON.stringify(list13b.data));
+        assert.ok(ran13b, "没插进去（测试本身没测到）");
+        assert.equal(race13b.status, 409, race13b.message);
+        assert.equal(state13b.box, "ARRIVED");
+        assert.deepEqual(state13b.ships, ["arrivedPort", "arrivedPort"]);
+        assert.equal(back13b, 1, "9-14 那条该已经恢复回来");
+      });
+
+      // ⑭ 时间表里这一步的时间认不出来（线上只读查过 0 个柜，Codex 第 6 轮：原来算撤销记号直接 500）：预览、撤销都说清楚、不撤
+      const l14 = await legacyAt(sea3);
+      const d14 = JSON.parse((await pm.container.findUnique({ where: { id: l14.id }, select: { statusDates: true } })).statusDates);
+      d14.ARRIVED = "bad";
+      await pm.container.update({ where: { id: l14.id }, data: { statusDates: JSON.stringify(d14) } });
+      const before14 = await snap(l14.id, l14.nos);
+      const pv14 = await preview(l14.id);
+      const u14 = await undo(l14.id, "ARRIVED");
+      const after14 = await snap(l14.id, l14.nos);
+      expect("时间认不出来：预览、撤销都 409「时间记录认不出来」，不 500、一个没动", () => {
+        assert.equal(pv14.status, 409, pv14.message);
+        assert.match(pv14.message, /时间记录认不出来/);
+        assert.equal(u14.status, 409, u14.message);
+        assert.match(u14.message, /时间记录认不出来/);
+        assert.deepEqual(after14, before14);
+      });
+
+      // ⑮ 进门核完、加锁之前别人改了到港日期（第 6 轮审查 Codex 8）：到港日期不在记号里，照撤；但按锁后读到的日期判断要不要清，不拿进门时那份把别人新填的清掉
+      const l15 = await legacyAt(sea3);
+      const ata15Before = (await pm.container.findUnique({ where: { id: l15.id }, select: { ata: true } }))?.ata ?? null;
+      const pv15 = await preview(l15.id);
+      const newAta = new Date("2026-09-20T00:00:00.000Z");
+      const done15 = beforeNextTx(async () => { await pm.container.update({ where: { id: l15.id }, data: { ata: newAta } }); });
+      const r15 = await undoTok(l15.id, "ARRIVED", pv15.data?.undoToken);
+      const ran15 = done15();
+      const ata15 = (await pm.container.findUnique({ where: { id: l15.id }, select: { ata: true } }))?.ata ?? null;
+      expect("进门后别人改了到港日期：照撤，但别人新填的到港日期留着（没拿进门时那份清掉）", () => {
+        assert.ok(ran15, "没插进去（测试本身没测到）");
+        assert.equal(ata15Before?.toISOString(), "2026-09-13T00:00:00.000Z", "测试要的是推到港时写的到港日期正好是这次推进的时间（不改的话撤销会清掉它）");
+        assert.equal(r15.status, 200, r15.message);
+        assert.equal(ata15?.toISOString(), newAta.toISOString());
+      });
+    } catch (e) { failures++; console.log(`  ❌ 这个场景中途出错，后面几步没跑完：${e instanceof Error ? e.message.split("\n")[0] : String(e)}`); }
   } finally {
     await cleanup();
     const left = (await pm.shipment.count({ where: { companyId: CO } })) + (await pm.container.count({ where: { companyId: CO } }))
